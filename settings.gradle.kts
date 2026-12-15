@@ -1,0 +1,22 @@
+plugins {
+    id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
+}
+
+rootProject.name = "pekko-agents"
+
+// Durable Agents: an open-source Java library on Apache Pekko.
+// It lives in this repository as a set of modules until its API settles
+// (see docs/Durable Agents for Apache Pekko functional spec.md, "Release plan").
+val durableAgentsModules = mapOf(
+    "durable-agents-core" to "durable-agents/core",
+    "durable-agents-postgres" to "durable-agents/postgres",
+    "durable-agents-langchain4j" to "durable-agents/langchain4j",
+    "durable-agents-mcp" to "durable-agents/mcp",
+    "durable-agents-grpc" to "durable-agents/grpc",
+    "durable-agents-viewer" to "durable-agents/viewer",
+    "durable-agents-example" to "durable-agents/example",
+)
+durableAgentsModules.forEach { (name, dir) ->
+    include(name)
+    project(":$name").projectDir = file(dir)
+}

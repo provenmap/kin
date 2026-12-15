@@ -1,0 +1,305 @@
+package io.durableagents.viewer;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.durableagents.DurableAgents;
+import io.durableagents.agent.internal.AgentSessionEntity;
+import io.durableagents.json.Json;
+import io.durableagents.replay.JournalReader;
+import io.durableagents.replay.Replay;
+import io.durableagents.replay.ReplayOptions;
+import io.durableagents.replay.ReplayReport;
+import io.durableagents.workflow.GraphSpecs;
+import io.durableagents.workflow.internal.WorkflowEntity;
+import org.apache.pekko.actor.typed.ActorSystem;
+import org.apache.pekko.actor.typed.receptionist.Receptionist;
+import org.apache.pekko.actor.typed.javadsl.AskPattern;
+import org.apache.pekko.cluster.Member;
+import org.apache.pekko.cluster.sharding.ShardRegion;
+import org.apache.pekko.cluster.sharding.typed.GetClusterShardingStats;
+import org.apache.pekko.cluster.sharding.typed.javadsl.ClusterSharding;
+import org.apache.pekko.cluster.typed.Cluster;
+import org.apache.pekko.http.javadsl.Http;
+import org.apache.pekko.http.javadsl.ServerBinding;
+import org.apache.pekko.http.javadsl.model.ContentType;
+import org.apache.pekko.http.javadsl.model.ContentTypes;
+import org.apache.pekko.http.javadsl.model.HttpEntities;
+import org.apache.pekko.http.javadsl.model.HttpResponse;
+import org.apache.pekko.http.javadsl.model.MediaTypes;
+import org.apache.pekko.http.javadsl.model.StatusCodes;
+import org.apache.pekko.http.javadsl.model.sse.ServerSentEvent;
+import org.apache.pekko.http.javadsl.server.AllDirectives;
+import org.apache.pekko.http.javadsl.server.PathMatchers;
+import org.apache.pekko.http.javadsl.server.Route;
+import org.apache.pekko.http.javadsl.unmarshalling.Unmarshaller;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+
+import static org.apache.pekko.http.javadsl.marshalling.sse.EventStreamMarshalling.toEventStream;
+
+/**
+ * The dev viewer: a read-only page that shows running workflows, sessions, events and replay results, fed over
+ * server-sent events. For development and demos; leave this module out of production builds.
+ *
+ * <pre>{@code
+ * DevViewer.start(runtime, DevViewer.Options.local(8090));
+ * }</pre>
+ *
+ * Nothing on the page changes the application's state. Running a replay writes only a report. In demo mode the
+ * cluster view can stop a node (see {@link DemoNode}).
+ */
+public final class DevViewer extends AllDirectives {
+
+    /**
+     * @param demoMode shows the "stop node" button; also install {@link DemoNode} on every node
+     */
+    public record Options(String host, int port, boolean demoMode, String title) {
+        public static Options local(int port) {
+            return new Options("127.0.0.1", port, false, "Durable Agents");
+        }
+
+        public Options withDemoMode(boolean on) {
+            return new Options(host, port, on, title);
+        }
+
+        public Options withTitle(String t) {
+            return new Options(host, port, demoMode, t);
+        }
+    }
+
+    private static final Logger log = LoggerFactory.getLogger(DevViewer.class);
+
+    private final DurableAgents runtime;
+    private final Options options;
+    private final ActorSystem<?> system;
+    private final ActivityHub hub;
+    private final JournalReader journal;
+
+    private DevViewer(DurableAgents runtime, Options options) {
+        this.runtime = runtime;
+        this.options = options;
+        this.system = runtime.system();
+        this.hub = new ActivityHub(system, runtime.activity());
+        this.journal = new JournalReader(system);
+    }
+
+    /** Starts the viewer and completes with its HTTP binding. */
+    public static CompletionStage<ServerBinding> start(DurableAgents runtime, Options options) {
+        DevViewer v = new DevViewer(runtime, options);
+        DemoNode.install(runtime.system(), options.demoMode());
+        return Http.get(runtime.system()).newServerAt(options.host(), options.port()).bind(v.route())
+                .thenApply(b -> {
+                    log.info("Dev viewer at http://{}:{}/{}", options.host(), b.localAddress().getPort(),
+                            options.demoMode() ? " (demo mode: nodes can be stopped from the page)" : "");
+                    return b;
+                });
+    }
+
+    Route route() {
+        return concat(
+                pathSingleSlash(() -> get(() -> resource("index.html", ContentTypes.TEXT_HTML_UTF8))),
+                path("app.js", () -> get(() -> resource("app.js",
+                        ContentTypes.create(MediaTypes.APPLICATION_JAVASCRIPT, org.apache.pekko.http.javadsl.model.HttpCharsets.UTF_8)))),
+                path("app.css", () -> get(() -> resource("app.css",
+                        ContentTypes.create(MediaTypes.TEXT_CSS, org.apache.pekko.http.javadsl.model.HttpCharsets.UTF_8)))),
+                pathPrefix("api", () -> concat(
+                        path("info", () -> get(() -> json(info()))),
+                        path("recent", () -> get(() -> json(hub.recentJson()))),
+                        path("stream", () -> get(() -> completeOK(hub.stream()
+                                .map(a -> ServerSentEvent.create(Json.write(ActivityHub.json(a))))
+                                .keepAlive(Duration.ofSeconds(15), ServerSentEvent::heartbeat), toEventStream()))),
+                        path("cluster", () -> get(() -> jsonAsync(cluster()))),
+                        pathPrefix("workflows", () -> concat(
+                                pathEnd(() -> get(() -> jsonAsync(listEntities("workflow", WorkflowEntity.TYPE_KEY.name())))),
+                                pathPrefix(PathMatchers.segment(), id -> concat(
+                                        pathEnd(() -> get(() -> jsonAsync(workflow(id)))),
+                                        path("events", () -> get(() -> jsonAsync(events(Replay.PersistenceIds.workflow(id)))))))
+                        )),
+                        pathPrefix("sessions", () -> concat(
+                                pathEnd(() -> get(() -> jsonAsync(listEntities("session", AgentSessionEntity.TYPE_KEY.name())))),
+                                pathPrefix(PathMatchers.segment().slash(PathMatchers.segment()), (type, id) ->
+                                        path("events", () -> get(() -> jsonAsync(events(Replay.PersistenceIds.session(type, id)))))))),
+                        pathPrefix("replays", () -> concat(
+                                pathEnd(() -> concat(
+                                        get(() -> json(replays())),
+                                        post(() -> entity(Unmarshaller.entityToString(), body -> jsonAsync(runReplay(body)))))),
+                                path(PathMatchers.segment(), id -> get(() -> runtime.replay().report(id)
+                                        .map(r -> json(Json.toJson(r)))
+                                        .orElseGet(() -> complete(StatusCodes.NOT_FOUND)))))),
+                        path(PathMatchers.segment("demo").slash("stop-node"), () -> post(() ->
+                                entity(Unmarshaller.entityToString(), body -> stopNode(body))))
+                )));
+    }
+
+    // ------------------------------------------------------------------------------------------------
+
+    private JsonNode info() {
+        return Json.object().put("node", Cluster.get(system).selfMember().address().toString())
+                .put("demoMode", options.demoMode()).put("title", options.title())
+                .put("agents", String.join(", ", runtime.registry().types()));
+    }
+
+    private CompletionStage<JsonNode> cluster() {
+        ObjectNode out = Json.object().put("self", Cluster.get(system).selfMember().address().toString())
+                .put("demoMode", options.demoMode());
+        ArrayNode members = out.putArray("members");
+        for (Member m : Cluster.get(system).state().getMembers()) {
+            ObjectNode o = members.addObject().put("address", m.address().toString()).put("status", m.status().toString());
+            ArrayNode roles = o.putArray("roles");
+            m.getRoles().forEach(r -> { if (!r.startsWith("dc-")) roles.add(r); });
+        }
+        ArrayNode unreachable = out.putArray("unreachable");
+        Cluster.get(system).state().getUnreachable().forEach(m -> unreachable.add(m.address().toString()));
+        out.set("entities", hub.entitiesJson(null));
+        CompletableFuture<JsonNode> sessions = shardStats(AgentSessionEntity.TYPE_KEY.name(), AgentSessionEntity.TYPE_KEY);
+        CompletableFuture<JsonNode> workflows = shardStats(WorkflowEntity.TYPE_KEY.name(), WorkflowEntity.TYPE_KEY);
+        return sessions.thenCombine(workflows, (s, w) -> {
+            out.set("sessionCounts", s);
+            out.set("workflowCounts", w);
+            return out;
+        });
+    }
+
+    private CompletableFuture<JsonNode> shardStats(String name,
+                                                   org.apache.pekko.cluster.sharding.typed.javadsl.EntityTypeKey<?> key) {
+        Duration timeout = Duration.ofSeconds(2);
+        return AskPattern.<org.apache.pekko.cluster.sharding.typed.ClusterShardingQuery, ShardRegion.ClusterShardingStats>ask(
+                        ClusterSharding.get(system).shardState(),
+                        replyTo -> new GetClusterShardingStats(key, timeout, replyTo), timeout.plusSeconds(1), system.scheduler())
+                .<JsonNode>thenApply(stats -> {
+                    ObjectNode o = Json.object();
+                    stats.getRegions().forEach((addr, region) -> {
+                        int n = 0;
+                        for (Object c : region.getStats().values()) n += ((Number) c).intValue();
+                        o.put(addr.toString(), n);
+                    });
+                    return o;
+                })
+                .exceptionally(e -> Json.object())
+                .toCompletableFuture();
+    }
+
+    private CompletionStage<JsonNode> listEntities(String entityType, String typeName) {
+        return journal.persistenceIds(2000).exceptionally(e -> List.of()).thenApply(ids -> {
+            String prefix = typeName + "|";
+            for (String pid : ids) {
+                if (pid.startsWith(prefix)) hub.known(entityType, pid.substring(prefix.length()));
+            }
+            return hub.entitiesJson(entityType);
+        });
+    }
+
+    private CompletionStage<JsonNode> workflow(String instanceId) {
+        return runtime.workflows().status(instanceId).thenCompose(status -> {
+            ObjectNode out = Json.object();
+            out.set("status", Json.toJson(status));
+            if (status.workflowId() == null) return CompletableFuture.completedFuture((JsonNode) out);
+            return runtime.workflows().spec(status.workflowId(), status.version())
+                    .thenApply(spec -> {
+                        out.set("spec", GraphSpecs.toJson(spec));
+                        return (JsonNode) out;
+                    })
+                    .exceptionally(e -> out);
+        });
+    }
+
+    private CompletionStage<JsonNode> events(String persistenceId) {
+        return journal.events(persistenceId).thenApply(list -> {
+            ArrayNode a = Json.mapper().createArrayNode();
+            for (Object e : list) a.add(EventJson.event(e));
+            return a;
+        });
+    }
+
+    private JsonNode replays() {
+        ArrayNode a = Json.mapper().createArrayNode();
+        List<ReplayReport> all = new ArrayList<>(runtime.replay().reports());
+        java.util.Collections.reverse(all);
+        for (ReplayReport r : all) {
+            a.addObject().put("id", r.id()).put("mode", r.mode()).put("target", r.target()).put("model", r.model())
+                    .put("matched", r.matched()).put("compared", r.compared()).put("diverged", r.diverged())
+                    .put("startedAt", String.valueOf(r.startedAt()));
+        }
+        return a;
+    }
+
+    /** Body: {"target":"session","agentType":..,"sessionId":..} or {"target":"workflow","instanceId":..}, plus mode and model. */
+    private CompletionStage<JsonNode> runReplay(String body) {
+        JsonNode b = Json.parse(body);
+        String model = b.path("model").asText("");
+        ReplayOptions opts = model.isBlank() ? ReplayOptions.sameModel() : ReplayOptions.model(model);
+        String prompt = b.path("promptVersion").asText("");
+        if (!prompt.isBlank()) opts = opts.withPromptVersion(prompt);
+        CompletionStage<ReplayReport> r;
+        if ("workflow".equals(b.path("target").asText())) {
+            r = runtime.replay().runReplayWorkflow(b.path("instanceId").asText(), opts);
+        } else if ("run".equals(b.path("mode").asText())) {
+            r = runtime.replay().runReplay(b.path("agentType").asText(), b.path("sessionId").asText(), opts);
+        } else {
+            r = runtime.replay().stepReplay(b.path("agentType").asText(), b.path("sessionId").asText(), opts);
+        }
+        return r.thenApply(Json::toJson);
+    }
+
+    private Route stopNode(String body) {
+        if (!options.demoMode()) return complete(StatusCodes.FORBIDDEN, "Demo mode is off");
+        String address = Json.parse(body).path("address").asText("");
+        if (address.equals(Cluster.get(system).selfMember().address().toString())) {
+            return complete(StatusCodes.BAD_REQUEST, "The viewer cannot stop the node it runs on");
+        }
+        CompletionStage<HttpResponse> done = AskPattern.<Receptionist.Command, Receptionist.Listing>ask(system.receptionist(),
+                        replyTo -> Receptionist.find(DemoNode.KEY, replyTo), Duration.ofSeconds(3), system.scheduler())
+                .thenApply(listing -> {
+                    for (var ref : listing.getServiceInstances(DemoNode.KEY)) {
+                        if (ref.path().address().toString().equals(address)) {
+                            ref.tell(new DemoNode.Halt(Cluster.get(system).selfMember().address().toString()));
+                            log.warn("Dev viewer: asked node {} to halt (demo mode)", address);
+                            return HttpResponse.create().withStatus(StatusCodes.ACCEPTED);
+                        }
+                    }
+                    return HttpResponse.create().withStatus(StatusCodes.NOT_FOUND)
+                            .withEntity("No demo agent on " + address + "; start that node in demo mode");
+                });
+        return completeWithFuture(done);
+    }
+
+    // ------------------------------------------------------------------------------------------------
+
+    private Route json(JsonNode body) {
+        return complete(HttpResponse.create().withEntity(HttpEntities.create(ContentTypes.APPLICATION_JSON, Json.write(body))));
+    }
+
+    private Route jsonAsync(CompletionStage<JsonNode> body) {
+        return completeWithFuture(body.handle((b, err) -> {
+            if (err != null) {
+                Throwable e = err.getCause() != null ? err.getCause() : err;
+                return HttpResponse.create().withStatus(StatusCodes.INTERNAL_SERVER_ERROR)
+                        .withEntity(HttpEntities.create(ContentTypes.APPLICATION_JSON,
+                                Json.write(Json.object().put("error", String.valueOf(e.getMessage())))));
+            }
+            return HttpResponse.create().withEntity(HttpEntities.create(ContentTypes.APPLICATION_JSON, Json.write(b)));
+        }));
+    }
+
+    private Route resource(String name, ContentType type) {
+        try (InputStream in = DevViewer.class.getResourceAsStream("/io/durableagents/viewer/" + name)) {
+            if (in == null) return complete(StatusCodes.NOT_FOUND);
+            // no-cache: a browser left open across a restart picks up the new page files.
+            return complete(HttpResponse.create()
+                    .addHeader(org.apache.pekko.http.javadsl.model.headers.RawHeader.create("Cache-Control", "no-cache"))
+                    .withEntity(HttpEntities.create(type, in.readAllBytes())));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+}

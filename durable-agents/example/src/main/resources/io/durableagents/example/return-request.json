@@ -1,0 +1,54 @@
+{
+  "schemaVersion": "1",
+  "id": "return-request",
+  "name": "Return request",
+  "description": "Classifies a return, refunds small ones at once, asks the returns desk about large ones, then books the carrier pickup and waits for the parcel.",
+  "inputSchema": {
+    "type": "object",
+    "required": ["orderId", "reason", "amount"],
+    "properties": {
+      "orderId": {"type": "string"},
+      "reason": {"type": "string"},
+      "amount": {"type": "number"}
+    }
+  },
+  "start": "classify",
+  "nodes": [
+    {"id": "classify", "type": "agent", "name": "Classify the return", "agent": "returns-classifier", "session": "step",
+     "input": "{'orderId': input.orderId, 'reason': input.reason, 'amount': input.amount}",
+     "retry": {"maxAttempts": 2, "backoff": "PT1S"}, "next": "route"},
+    {"id": "route", "type": "decision", "name": "Refundable?",
+     "branches": [
+       {"when": "state.classify.refundable = true and input.amount <= 50", "next": "refund"},
+       {"when": "state.classify.refundable = true", "next": "review"}
+     ],
+     "otherwise": "decline"},
+    {"id": "review", "type": "human", "name": "Returns desk review", "role": "returns-desk",
+     "title": "Approve a large refund", "input": "{'orderId': input.orderId, 'amount': input.amount, 'category': state.classify.category}",
+     "timeout": "PT2M", "escalateTo": "returns-lead", "next": "approved"},
+    {"id": "approved", "type": "decision", "name": "Approved?",
+     "branches": [{"when": "state.review.decision = 'REJECT'", "next": "decline"}], "otherwise": "refund"},
+    {"id": "refund", "type": "tool", "name": "Issue the refund", "tool": "issue_refund",
+     "input": "{'orderId': input.orderId, 'amount': input.amount}", "retry": {"maxAttempts": 3, "backoff": "PT1S"},
+     "compensate": "undo_refund", "next": "prepare"},
+    {"id": "prepare", "type": "parallel", "name": "Prepare the pickup", "paths": ["label", "tell_customer"], "join": "ready"},
+    {"id": "label", "type": "tool", "name": "Return label (MCP)", "tool": "warehouse_create_return_label",
+     "input": "{'orderId': input.orderId}", "next": "ready"},
+    {"id": "tell_customer", "type": "tool", "name": "Tell the customer", "tool": "notify_customer",
+     "input": "{'orderId': input.orderId, 'message': 'Your refund is on its way. A courier will collect the parcel.'}", "next": "ready"},
+    {"id": "ready", "type": "join", "next": "pickup"},
+    {"id": "pickup", "type": "external", "name": "Carrier pickup", "system": "carrier",
+     "input": "{'orderId': input.orderId, 'label': state.label.labelId}", "timeout": "PT1M",
+     "retry": {"maxAttempts": 3, "backoff": "PT2S"}, "next": "received"},
+    {"id": "received", "type": "event", "name": "Parcel received", "event": "parcel-received",
+     "correlation": "input.orderId", "timeout": "PT2M", "next": "settle"},
+    {"id": "settle", "type": "timer", "name": "Settle", "duration": "PT3S", "next": "done"},
+    {"id": "done", "type": "end", "name": "Refunded",
+     "result": "{'outcome': 'refunded', 'orderId': input.orderId, 'category': state.classify.category, 'label': state.label.labelId}"},
+    {"id": "undo_refund", "type": "tool", "name": "Reverse the refund", "tool": "reverse_refund",
+     "input": "{'orderId': input.orderId, 'refundId': state.refund.refundId}"},
+    {"id": "decline", "type": "tool", "name": "Tell the customer (declined)", "tool": "notify_customer",
+     "input": "{'orderId': input.orderId, 'message': 'We cannot refund this return.'}", "output": "declined", "next": "declined"},
+    {"id": "declined", "type": "end", "name": "Declined", "result": "{'outcome': 'declined', 'orderId': input.orderId, 'category': state.classify.category}"}
+  ]
+}

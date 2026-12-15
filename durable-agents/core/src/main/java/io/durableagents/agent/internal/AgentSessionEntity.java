@@ -1,0 +1,1245 @@
+package io.durableagents.agent.internal;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.durableagents.agent.AgentDefinition;
+import io.durableagents.agent.AgentReply;
+import io.durableagents.agent.Budget;
+import io.durableagents.agent.Guardrail;
+import io.durableagents.agent.Overrides;
+import io.durableagents.agent.PromptTemplate;
+import io.durableagents.agent.ReplyTarget;
+import io.durableagents.agent.ToolGrant;
+import io.durableagents.agent.TurnResult;
+import io.durableagents.agent.internal.SessionCommand.*;
+import io.durableagents.agent.internal.SessionEvent.*;
+import io.durableagents.agent.internal.SessionState.*;
+import io.durableagents.approval.ApprovalMode;
+import io.durableagents.approval.ApprovalRule;
+import io.durableagents.approval.Decision;
+import io.durableagents.inbox.HumanTask;
+import io.durableagents.internal.Services;
+import io.durableagents.json.Json;
+import io.durableagents.json.SchemaValidator;
+import io.durableagents.model.ChatMessage;
+import io.durableagents.model.ModelException;
+import io.durableagents.model.ModelRequest;
+import io.durableagents.model.ModelResponse;
+import io.durableagents.model.TokenListener;
+import io.durableagents.model.TokenUsage;
+import io.durableagents.model.ToolCallRequest;
+import io.durableagents.model.ToolSpec;
+import io.durableagents.payload.PayloadRef;
+import io.durableagents.payload.PayloadStore.Payload;
+import io.durableagents.tool.Tool;
+import io.durableagents.tool.ToolException;
+import io.durableagents.tool.ToolInvocation;
+import io.opentelemetry.api.trace.Span;
+import org.apache.pekko.actor.typed.ActorRef;
+import org.apache.pekko.actor.typed.Behavior;
+import org.apache.pekko.actor.typed.PostStop;
+import org.apache.pekko.actor.typed.SupervisorStrategy;
+import org.apache.pekko.actor.typed.javadsl.ActorContext;
+import org.apache.pekko.actor.typed.javadsl.Behaviors;
+import org.apache.pekko.actor.typed.javadsl.TimerScheduler;
+import org.apache.pekko.cluster.sharding.typed.javadsl.ClusterSharding;
+import org.apache.pekko.cluster.sharding.typed.javadsl.EntityContext;
+import org.apache.pekko.cluster.sharding.typed.javadsl.EntityTypeKey;
+import org.apache.pekko.cluster.sharding.typed.ShardingEnvelope;
+import org.apache.pekko.persistence.typed.PersistenceId;
+import org.apache.pekko.persistence.typed.RecoveryCompleted;
+import org.apache.pekko.persistence.typed.javadsl.CommandHandler;
+import org.apache.pekko.persistence.typed.javadsl.Effect;
+import org.apache.pekko.persistence.typed.javadsl.EventHandler;
+import org.apache.pekko.persistence.typed.javadsl.EventSourcedBehavior;
+import org.apache.pekko.persistence.typed.javadsl.RetentionCriteria;
+import org.apache.pekko.persistence.typed.javadsl.SignalHandler;
+
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
+
+/**
+ * One agent session: an event-sourced entity, identified by agent type and session id, sharded across the cluster.
+ *
+ * <p>The entity never acts and then records. Every step follows the same pattern: decide the next action from the
+ * state, write any payload text to the payload store, persist the event, and only then perform the action. After a
+ * crash the same {@link #drive} method reads the recovered state and carries on:
+ * <ul>
+ *   <li>a model call that finished is read from the journal, never made again (rule 2);</li>
+ *   <li>a model call that started and did not finish is made again; it changes nothing outside (rule 3);</li>
+ *   <li>a tool call that started and did not finish is retried only if the tool is idempotent, with the same
+ *       idempotency key; otherwise it goes to a person (rules 3 and 4).</li>
+ * </ul>
+ */
+public final class AgentSessionEntity extends EventSourcedBehavior<SessionCommand, SessionEvent, SessionState> {
+
+    public static final EntityTypeKey<SessionCommand> TYPE_KEY = EntityTypeKey.create(SessionCommand.class, "durable-agents-session");
+
+    public static String entityId(String agentType, String sessionId) {
+        return agentType + "|" + sessionId;
+    }
+
+    public static String taskId(String entityId, String toolCallId) {
+        return io.durableagents.inbox.TaskIds.session(entityId, toolCallId);
+    }
+
+    public static Behavior<SessionCommand> create(EntityContext<SessionCommand> ec, Services services) {
+        return Behaviors.setup(ctx -> Behaviors.withTimers(timers ->
+                new AgentSessionEntity(ctx, timers, ec.getShard(), ec.getEntityId(), services)));
+    }
+
+    private final ActorContext<SessionCommand> ctx;
+    private final TimerScheduler<SessionCommand> timers;
+    private final ActorRef<ClusterSharding.ShardCommand> shard;
+    private final String entityId;
+    private final String agentType;
+    private final String sessionId;
+    private final Services svc;
+
+    // In-memory only: lost on crash and rebuilt from the journal and the payload store.
+    private final Map<String, JsonNode> cache = new HashMap<>();
+    private final Set<String> issued = new HashSet<>();
+    private final Set<String> tasksReopened = new HashSet<>();
+    private final Set<String> summaryTried = new HashSet<>();
+    private boolean hydrated = false;
+    private String busy = null;
+
+    private AgentSessionEntity(ActorContext<SessionCommand> ctx, TimerScheduler<SessionCommand> timers,
+                               ActorRef<ClusterSharding.ShardCommand> shard, String entityId, Services services) {
+        super(PersistenceId.ofUniqueId(TYPE_KEY.name() + "|" + entityId),
+                SupervisorStrategy.restartWithBackoff(Duration.ofMillis(200), Duration.ofSeconds(5), 0.2));
+        this.ctx = ctx;
+        this.timers = timers;
+        this.shard = shard;
+        this.entityId = entityId;
+        int bar = entityId.indexOf('|');
+        this.agentType = entityId.substring(0, bar);
+        this.sessionId = entityId.substring(bar + 1);
+        this.svc = services;
+    }
+
+    @Override
+    public SessionState emptyState() {
+        return SessionState.empty(agentType, sessionId);
+    }
+
+    @Override
+    public RetentionCriteria retentionCriteria() {
+        return RetentionCriteria.snapshotEvery(100, 2);
+    }
+
+    @Override
+    public EventHandler<SessionState, SessionEvent> eventHandler() {
+        return newEventHandlerBuilder().forAnyState().onAnyEvent(SessionState::apply);
+    }
+
+    @Override
+    public SignalHandler<SessionState> signalHandler() {
+        return newSignalHandlerBuilder()
+                .onSignal(RecoveryCompleted.instance(), this::onRecovered)
+                .onSignal(PostStop.instance(), s -> svc.activity.publish("session", entityId, "EntityStopped", null))
+                .build();
+    }
+
+    @Override
+    public CommandHandler<SessionCommand, SessionEvent, SessionState> commandHandler() {
+        return newCommandHandlerBuilder().forAnyState().onAnyCommand(this::onCommand);
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Commands
+    // ------------------------------------------------------------------------------------------------
+
+    private Effect<SessionEvent, SessionState> onCommand(SessionState s, SessionCommand cmd) {
+        return switch (cmd) {
+            case StartTurn c -> (!hydrated || busy != null) ? Effect().stash() : onStartTurn(s, c);
+            case Decide c -> (!hydrated || busy != null) ? Effect().stash() : onDecide(s, c);
+            case PauseSession c -> (!hydrated || busy != null) ? Effect().stash()
+                    : s.paused() ? Effect().none()
+                    : persistNow(List.of(new SessionPaused(turnIdOf(s), c.by(), "operator", now())), ns -> {});
+            case ResumeSession c -> (!hydrated || busy != null) ? Effect().stash()
+                    : !s.paused() ? Effect().none()
+                    : persistNow(List.of(new SessionResumed(turnIdOf(s), c.by(), now())), ns -> {});
+            case Wake c -> {
+                if (!hydrated || busy != null) yield Effect().stash();
+                if (s.paused() && "agent-type".equals(s.pauseReason()) && !svc.control.isPaused(agentType)) {
+                    yield persistNow(List.of(new SessionResumed(turnIdOf(s), "agent-type", now())), ns -> {});
+                }
+                yield Effect().none();
+            }
+            case GetView c -> {
+                c.replyTo().tell(view(s));
+                yield Effect().none();
+            }
+            case SimulateCrash c -> {
+                if (svc.allowSimulatedCrash) throw new IllegalStateException("Simulated crash of session " + entityId);
+                yield Effect().none();
+            }
+            case BudgetChecked c -> onBudgetChecked(s, c);
+            case ModelReplied c -> onModelReplied(s, c);
+            case SummaryReplied c -> onSummaryReplied(s, c);
+            case ToolReplied c -> onToolReplied(s, c);
+            case Stored c -> onStored(s, c);
+            case StoreAgain c -> {
+                pipeStore(c.payloads(), c.events(), c.after(), c.attempt());
+                yield Effect().none();
+            }
+            case Hydrated c -> onHydrated(s, c);
+            case Redeliver c -> {
+                deliver(c.record(), c.output(), c.target());
+                yield Effect().none();
+            }
+            case RetryTick c -> {
+                drive(s);
+                yield Effect().none();
+            }
+            case ApprovalTimeout c -> onApprovalTimeout(s, c);
+            case Idle c -> {
+                if (s.turn() == null && busy == null) shard.tell(new ClusterSharding.Passivate<>(ctx.getSelf()));
+                yield Effect().none();
+            }
+        };
+    }
+
+    private Effect<SessionEvent, SessionState> onStartTurn(SessionState s, StartTurn c) {
+        TurnRecord done = s.recentTurn(c.turnId());
+        if (done != null) {
+            // Never re-run a finished turn: answer again from the record.
+            ReplyTarget target = c.replyTo();
+            if (done.outputRef() == null) {
+                ctx.getSelf().tell(new Redeliver(done, null, target));
+            } else {
+                ctx.pipeToSelf(svc.payloads.get(done.outputRef()),
+                        (o, err) -> new Redeliver(done, o == null ? null : o.orElse(null), target));
+            }
+            return Effect().none();
+        }
+        if (s.turn() != null) {
+            if (s.turn().turnId().equals(c.turnId())) return Effect().none(); // already running
+            TurnResult busyResult = new TurnResult(agentType, sessionId, c.turnId(), TurnResult.Status.FAILED, null,
+                    "BUSY", "The session is running turn " + s.turn().turnId(), 0, 0, BigDecimal.ZERO, null, null);
+            deliverResult(busyResult, c.replyTo());
+            return Effect().none();
+        }
+        String version = c.overrides() != null && c.overrides().agentVersion() != null ? c.overrides().agentVersion()
+                : svc.control.activeVersion(agentType);
+        AgentDefinition def = version == null ? svc.agents.latest(agentType).orElse(null)
+                : svc.agents.get(agentType, version).orElse(null);
+        if (def == null) {
+            deliverResult(new TurnResult(agentType, sessionId, c.turnId(), TurnResult.Status.FAILED, null, "UNKNOWN_AGENT",
+                    "No agent definition for " + agentType + (version == null ? "" : " version " + version), 0, 0,
+                    BigDecimal.ZERO, version, null), c.replyTo());
+            return Effect().none();
+        }
+        Overrides ov = c.overrides() == null ? Overrides.NONE : c.overrides();
+        String promptVersion = ov.promptVersion() != null ? ov.promptVersion() : def.prompt().version();
+        if (svc.agents.prompt(def.prompt().id(), promptVersion).isEmpty()) {
+            deliverResult(new TurnResult(agentType, sessionId, c.turnId(), TurnResult.Status.FAILED, null, "UNKNOWN_PROMPT",
+                    "No prompt " + def.prompt().id() + " version " + promptVersion, 0, 0, BigDecimal.ZERO,
+                    def.version(), null), c.replyTo());
+            return Effect().none();
+        }
+        String model = ov.model() != null ? ov.model() : def.model().primary();
+        ObjectNode inputBody = Json.object();
+        inputBody.set("input", c.input() == null ? Json.text("") : c.input());
+        PayloadRef ref = PayloadRef.of(inputBody);
+        String subject = c.subjectId();
+        TurnStarted ev = new TurnStarted(c.turnId(), def.version(), def.prompt().id(), promptVersion, model, ref.id(),
+                ref.hash(), subject, c.replyTo() == null ? new ReplyTarget.None() : c.replyTo(), ov, now());
+        storeAndPersist(List.of(ref.payload(subject, inputBody)), List.of(ev), ns -> publish("TurnStarted",
+                Json.object().put("turnId", c.turnId()).put("agentVersion", def.version()).put("model", model)));
+        return Effect().none();
+    }
+
+    private Effect<SessionEvent, SessionState> onDecide(SessionState s, Decide c) {
+        ActiveTurn t = s.turn();
+        ToolItem item = t == null ? null : t.tool(c.toolCallId());
+        if (item == null || !(item.status() == ToolStatus.AWAITING_APPROVAL || item.status() == ToolStatus.OUTCOME_UNKNOWN)) {
+            c.replyTo().tell(new DecisionAck(false, "Nothing is waiting for a decision on call " + c.toolCallId()));
+            return Effect().none();
+        }
+        Decision d = c.decision();
+        String by = d.decidedBy() == null ? "unknown" : d.decidedBy();
+        List<Payload> payloads = new ArrayList<>();
+        List<SessionEvent> events = new ArrayList<>();
+        Instant at = now();
+        if (item.status() == ToolStatus.AWAITING_APPROVAL) {
+            Set<Decision.Kind> allowed = item.mode() == ApprovalMode.PROPOSE_ONLY
+                    ? Set.of(Decision.Kind.PERFORMED, Decision.Kind.REJECT)
+                    : Set.of(Decision.Kind.APPROVE, Decision.Kind.EDIT_AND_APPROVE, Decision.Kind.REJECT);
+            if (!allowed.contains(d.kind())) {
+                c.replyTo().tell(new DecisionAck(false, d.kind() + " is not a valid decision here; expected one of " + allowed));
+                return Effect().none();
+            }
+            switch (d.kind()) {
+                case APPROVE -> events.add(new ApprovalDecided(t.turnId(), item.toolCallId(), d.kind(), by, d.note(),
+                        item.argsRef(), null, null, at));
+                case EDIT_AND_APPROVE -> {
+                    Tool tool = svc.tools.get(item.tool()).orElse(null);
+                    List<String> errors = tool == null ? List.of()
+                            : SchemaValidator.validate(tool.descriptor().inputSchema(), d.data());
+                    if (d.data() == null || !errors.isEmpty()) {
+                        c.replyTo().tell(new DecisionAck(false, "Edited arguments are not valid: " + errors));
+                        return Effect().none();
+                    }
+                    PayloadRef ref = PayloadRef.of(d.data());
+                    payloads.add(ref.payload(t.subjectId(), d.data()));
+                    events.add(new ApprovalDecided(t.turnId(), item.toolCallId(), d.kind(), by, d.note(), ref.id(),
+                            null, null, at));
+                }
+                case REJECT -> {
+                    ObjectNode body = Json.object().put("rejected", true)
+                            .put("reason", d.note() == null ? "Rejected by " + by : d.note());
+                    PayloadRef ref = PayloadRef.of(body);
+                    payloads.add(ref.payload(t.subjectId(), body));
+                    events.add(new ApprovalDecided(t.turnId(), item.toolCallId(), d.kind(), by, d.note(), null,
+                            ref.id(), ref.hash(), at));
+                }
+                case PERFORMED -> {
+                    ObjectNode body = Json.object().put("performedByHuman", true).put("by", by)
+                            .put("note", d.note() == null ? "" : d.note());
+                    PayloadRef ref = PayloadRef.of(body);
+                    payloads.add(ref.payload(t.subjectId(), body));
+                    events.add(new ApprovalDecided(t.turnId(), item.toolCallId(), d.kind(), by, d.note(), null,
+                            ref.id(), ref.hash(), at));
+                }
+                default -> throw new IllegalStateException();
+            }
+        } else {
+            Set<Decision.Kind> allowed = Set.of(Decision.Kind.MARK_DONE, Decision.Kind.RETRY, Decision.Kind.FAIL);
+            if (!allowed.contains(d.kind())) {
+                c.replyTo().tell(new DecisionAck(false, d.kind() + " is not a valid decision here; expected one of " + allowed));
+                return Effect().none();
+            }
+            switch (d.kind()) {
+                case MARK_DONE -> {
+                    JsonNode body = d.data() == null ? Json.object().put("status", "done").put("confirmedBy", by) : d.data();
+                    PayloadRef ref = PayloadRef.of(body);
+                    payloads.add(ref.payload(t.subjectId(), body));
+                    events.add(new ToolOutcomeResolved(t.turnId(), item.toolCallId(), d.kind(), by, ref.id(), ref.hash(), at));
+                }
+                case RETRY -> events.add(new ToolOutcomeResolved(t.turnId(), item.toolCallId(), d.kind(), by, null, null, at));
+                case FAIL -> {
+                    events.add(new ToolOutcomeResolved(t.turnId(), item.toolCallId(), d.kind(), by, null, null, at));
+                    events.add(failEvent(t, "TOOL_FAILURE",
+                            "Tool " + item.tool() + " marked as failed by " + by + (d.note() == null ? "" : ": " + d.note())));
+                }
+                default -> throw new IllegalStateException();
+            }
+        }
+        String taskId = item.taskId();
+        storeAndPersist(payloads, events, ns -> {
+            svc.closeTask(taskId, by);
+            c.replyTo().tell(new DecisionAck(true, null));
+            publish("Decided", Json.object().put("toolCallId", item.toolCallId()).put("decision", d.kind().name())
+                    .put("by", by));
+            afterTurnEnded(s, ns);
+        });
+        return Effect().none();
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Recovery
+    // ------------------------------------------------------------------------------------------------
+
+    private void onRecovered(SessionState s) {
+        svc.activity.publish("session", entityId, "EntityStarted", Json.object()
+                .put("agentType", agentType).put("sessionId", sessionId)
+                .put("activeTurn", s.turn() == null ? null : s.turn().turnId()));
+        Set<String> ids = s.referencedPayloads();
+        if (ids.isEmpty()) {
+            ctx.getSelf().tell(new Hydrated(Map.of(), Set.of(), null));
+        } else {
+            ctx.pipeToSelf(svc.payloads.getAll(ids), (m, err) -> new Hydrated(m, ids, err));
+        }
+    }
+
+    private Effect<SessionEvent, SessionState> onHydrated(SessionState s, Hydrated c) {
+        if (c.error() != null) {
+            ctx.getLog().warn("Session {} could not read its payloads, retrying: {}", entityId, c.error().toString());
+            Set<String> ids = c.requested();
+            timers.startSingleTimer("hydrate", new RetryTick(), Duration.ofSeconds(1));
+            ctx.pipeToSelf(CompletableFuture.supplyAsync(() -> null,
+                            CompletableFuture.delayedExecutor(1, TimeUnit.SECONDS))
+                    .thenCompose(x -> svc.payloads.getAll(ids)), (m, err) -> new Hydrated(m, ids, err));
+            return Effect().none();
+        }
+        cache.putAll(c.loaded());
+        hydrated = true;
+        Set<String> missing = new HashSet<>(c.requested());
+        missing.removeAll(c.loaded().keySet());
+        if (!missing.isEmpty() && s.turn() != null) {
+            // The data of this session was erased while a turn was open: it cannot continue.
+            ActiveTurn t = s.turn();
+            return persistNow(List.of(failEvent(t, "ERASED", "The session's data was erased")),
+                    ns -> afterTurnEnded(s, ns)).thenUnstashAll();
+        }
+        drive(s);
+        return Effect().unstashAll();
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // The driver: decides the next step from the state
+    // ------------------------------------------------------------------------------------------------
+
+    private void drive(SessionState s) {
+        if (!hydrated || busy != null) return;
+        ActiveTurn t = s.turn();
+        if (t == null) {
+            ctx.setReceiveTimeout(svc.sessionIdleTimeout, new Idle());
+            return;
+        }
+        ctx.cancelReceiveTimeout();
+        if (s.paused()) return;
+        AgentDefinition def = svc.agents.get(agentType, t.agentVersion()).orElse(null);
+        if (def == null) {
+            storeAndPersist(List.of(), List.of(failEvent(t, "UNKNOWN_AGENT",
+                    "Agent version " + t.agentVersion() + " is no longer registered")), ns -> afterTurnEnded(s, ns));
+            return;
+        }
+        switch (t.phase()) {
+            case READY -> {
+                if (t.retryAt() != null && t.retryAt().isAfter(now())) {
+                    armRetry(t.retryAt());
+                    return;
+                }
+                if (svc.control.isPaused(agentType)) {
+                    storeAndPersist(List.of(), List.of(new SessionPaused(t.turnId(), "agent-type", "agent-type", now())),
+                            ns -> svc.registerWaitingSession(agentType, entityId));
+                    return;
+                }
+                if (needsSummary(s, t, def)) {
+                    startSummary(s, t, def);
+                    return;
+                }
+                startModelCall(s, t, def);
+            }
+            case MODEL_IN_FLIGHT -> {
+                if (!issued.contains(t.inFlightCallId())) {
+                    // Recovery: the call started before a crash and has no recorded result. Make it again.
+                    JsonNode req = cache.get(t.inFlightRequestRef());
+                    if (req == null) {
+                        storeAndPersist(List.of(), List.of(failEvent(t, "ERASED", "The model request was erased")),
+                                ns -> afterTurnEnded(s, ns));
+                        return;
+                    }
+                    if (t.replyTo() instanceof ReplyTarget.ToActor a) {
+                        a.ref().tell(new AgentReply.DiscardPartial(t.turnId(), t.inFlightCallId()));
+                    }
+                    issueModelCall(t, def, t.inFlightCallId(), Json.fromJson(req, ModelRequest.class));
+                }
+            }
+            case FINAL -> finishTurn(s, t, def);
+            case TOOLS -> {
+                for (ToolItem item : t.tools()) {
+                    if (item.status() == ToolStatus.DONE) continue;
+                    driveTool(s, t, def, item);
+                    return;
+                }
+            }
+        }
+    }
+
+    private void driveTool(SessionState s, ActiveTurn t, AgentDefinition def, ToolItem item) {
+        switch (item.status()) {
+            case PENDING -> handleToolRequest(t, def, item);
+            case AWAITING_APPROVAL -> {
+                if (!tasksReopened.contains(item.taskId())) {
+                    tasksReopened.add(item.taskId());
+                    svc.reopenTask(item.taskId());
+                }
+                if (item.deadline() != null) {
+                    String key = "approval-" + item.toolCallId();
+                    if (!timers.isTimerActive(key)) {
+                        long ms = Math.max(0, Duration.between(now(), item.deadline()).toMillis());
+                        timers.startSingleTimer(key, new ApprovalTimeout(item.toolCallId(), item.deadline()),
+                                Duration.ofMillis(ms));
+                    }
+                }
+            }
+            case APPROVED -> startTool(t, def, item, item.execArgsRef() == null ? item.argsRef() : item.execArgsRef());
+            case WAITING_RETRY -> {
+                if (item.retryAt() != null && item.retryAt().isAfter(now())) {
+                    armRetry(item.retryAt());
+                } else {
+                    startTool(t, def, item, item.execArgsRef());
+                }
+            }
+            case RUNNING -> {
+                if (issued.contains(item.callId())) return;
+                // Recovery: the call started before a crash and has no recorded result.
+                if (item.idempotent()) {
+                    issueTool(t, def, item, item.callId(), item.execArgsRef());
+                } else {
+                    outcomeUnknown(t, item, "The node stopped while the call was running");
+                }
+            }
+            case OUTCOME_UNKNOWN -> {
+                if (!tasksReopened.contains(item.taskId())) {
+                    tasksReopened.add(item.taskId());
+                    svc.reopenTask(item.taskId());
+                }
+            }
+            case DONE -> { }
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Model calls
+    // ------------------------------------------------------------------------------------------------
+
+    private void startModelCall(SessionState s, ActiveTurn t, AgentDefinition def) {
+        if (t.modelCalls() >= def.maxModelCallsPerTurn()) {
+            storeAndPersist(List.of(), List.of(failEvent(t, "STEP_LIMIT",
+                    "The turn made " + t.modelCalls() + " model calls without finishing")), ns -> afterTurnEnded(s, ns));
+            return;
+        }
+        PromptTemplate prompt = svc.agents.prompt(t.promptId(), t.promptVersion()).orElse(def.prompt());
+        ModelRequest request = buildRequest(s, def, prompt, t.model());
+        Budget b = def.budget();
+        long estIn = estimateTokens(request);
+        long maxOut = 1024;
+        if (b.maxTokensPerCall() > 0) {
+            if (estIn >= b.maxTokensPerCall()) {
+                budgetExceeded(s, t, "CALL", "The request needs about " + estIn
+                        + " tokens; the per-call budget is " + b.maxTokensPerCall());
+                return;
+            }
+            maxOut = Math.min(4096, b.maxTokensPerCall() - estIn);
+            request = new ModelRequest(request.model(), request.messages(), request.tools(), request.outputSchema(),
+                    (int) maxOut);
+        }
+        BigDecimal estCost = svc.prices.cost(t.model(), new TokenUsage(estIn, maxOut));
+        if (b.maxSpendPerCall() != null && b.maxSpendPerCall().signum() > 0 && estCost.compareTo(b.maxSpendPerCall()) > 0) {
+            budgetExceeded(s, t, "CALL", "The call may cost " + estCost.toPlainString()
+                    + "; the per-call budget is " + b.maxSpendPerCall().toPlainString());
+            return;
+        }
+        // Session and day limits are checked against what is known before the call: the input. The output of
+        // the last call that starts within the limit can take the total over it; the next call is then refused.
+        BigDecimal inputCost = svc.prices.cost(t.model(), new TokenUsage(estIn, 0));
+        long sessionTokens = s.inputTokens() + s.outputTokens();
+        if (b.maxTokensPerSession() > 0 && sessionTokens + estIn > b.maxTokensPerSession()) {
+            budgetExceeded(s, t, "SESSION", "The session has used " + sessionTokens
+                    + " tokens; its budget is " + b.maxTokensPerSession());
+            return;
+        }
+        if (b.maxSpendPerSession() != null && b.maxSpendPerSession().signum() > 0
+                && s.cost().add(inputCost).compareTo(b.maxSpendPerSession()) > 0) {
+            budgetExceeded(s, t, "SESSION", "The session has spent " + s.cost().toPlainString()
+                    + "; its budget is " + b.maxSpendPerSession().toPlainString());
+            return;
+        }
+        String callId = t.turnId() + ":m" + (s.seq() + 1);
+        final ModelRequest req = request;
+        final long estTotal = estIn;
+        final BigDecimal dayCost = inputCost;
+        if (!b.hasDailyLimit()) {
+            ctx.getSelf().tell(new BudgetChecked(callId, req, new BudgetEntity.Reservation(callId, true, null), null,
+                    estTotal, dayCost));
+        } else {
+            busy = "budget";
+            ctx.pipeToSelf(svc.reserveDailyBudget(agentType, callId, estTotal, dayCost, b),
+                    (r, err) -> new BudgetChecked(callId, req, r, err, estTotal, dayCost));
+            return;
+        }
+        busy = "budget";
+    }
+
+    private Effect<SessionEvent, SessionState> onBudgetChecked(SessionState s, BudgetChecked c) {
+        busy = null;
+        ActiveTurn t = s.turn();
+        if (t == null || t.phase() != Phase.READY) return Effect().unstashAll();
+        if (c.error() != null) {
+            ctx.getLog().warn("Session {} could not reach the daily budget, retrying: {}", entityId, c.error().toString());
+            armRetry(now().plusSeconds(1));
+            return Effect().unstashAll();
+        }
+        if (!c.reservation().granted()) {
+            budgetExceeded(s, t, "DAY", c.reservation().reason());
+            return Effect().none();
+        }
+        JsonNode body = Json.toJson(c.request());
+        PayloadRef ref = PayloadRef.of(body);
+        cache.put(ref.id(), body);
+        ModelCallStarted ev = new ModelCallStarted(t.turnId(), c.callId(), t.model(), t.agentVersion(),
+                t.promptVersion(), ref.id(), ref.hash(), t.modelAttempt() + 1, now());
+        AgentDefinition def = svc.agents.get(agentType, t.agentVersion()).orElseThrow();
+        storeAndPersist(List.of(ref.payload(t.subjectId(), body)), List.of(ev), ns -> {
+            publish("ModelCallStarted", Json.object().put("turnId", t.turnId()).put("callId", c.callId())
+                    .put("model", t.model()).put("attempt", ev.attempt()));
+            issueModelCall(ns.turn(), def, c.callId(), c.request());
+        });
+        return Effect().none();
+    }
+
+    private void issueModelCall(ActiveTurn t, AgentDefinition def, String callId, ModelRequest request) {
+        issued.add(callId);
+        TokenListener listener = TokenListener.NONE;
+        if (t.replyTo() instanceof ReplyTarget.ToActor a) {
+            ActorRef<AgentReply> ref = a.ref();
+            String turnId = t.turnId();
+            listener = token -> ref.tell(new AgentReply.Token(turnId, callId, token));
+        }
+        Span span = svc.telemetry.startModelCall(agentType, sessionId, request.model());
+        long started = System.nanoTime();
+        CompletableFuture<ModelResponse> f;
+        try {
+            f = svc.models.call(request, listener).toCompletableFuture()
+                    .orTimeout(def.modelTimeout().toMillis(), TimeUnit.MILLISECONDS);
+        } catch (RuntimeException e) {
+            f = CompletableFuture.failedFuture(e);
+        }
+        ctx.pipeToSelf(f, (r, err) -> {
+            TokenUsage u = r == null ? TokenUsage.ZERO : r.usage();
+            svc.telemetry.endModelCall(span, agentType, request.model(), u.inputTokens(), u.outputTokens(),
+                    r == null ? BigDecimal.ZERO : svc.prices.cost(request.model(), u), started, err);
+            return new ModelReplied(callId, r, unwrap(err));
+        });
+    }
+
+    private Effect<SessionEvent, SessionState> onModelReplied(SessionState s, ModelReplied c) {
+        ActiveTurn t = s.turn();
+        if (t == null || t.phase() != Phase.MODEL_IN_FLIGHT || !c.callId().equals(t.inFlightCallId())) {
+            return Effect().none(); // a reply to a call this turn no longer waits for
+        }
+        AgentDefinition def = svc.agents.get(agentType, t.agentVersion()).orElseThrow();
+        if (c.error() != null) {
+            svc.settleDailyBudget(agentType, c.callId(), 0, BigDecimal.ZERO, def.budget());
+            onModelFailure(s, t, def, c.callId(), c.error());
+            return Effect().none();
+        }
+        ModelResponse r = c.response();
+        String model = r.model() == null ? t.model() : r.model();
+        BigDecimal cost = svc.prices.cost(model, r.usage());
+        svc.settleDailyBudget(agentType, c.callId(), r.usage().total(), cost, def.budget());
+        JsonNode body = Json.toJson(new ModelResponse(r.text(), r.toolCalls(), r.usage(), model));
+        PayloadRef ref = PayloadRef.of(body);
+        List<Payload> payloads = new ArrayList<>();
+        payloads.add(ref.payload(t.subjectId(), body));
+        List<ToolCallRef> calls = new ArrayList<>();
+        int n = 0;
+        for (ToolCallRequest tc : r.toolCalls()) {
+            String id = tc.id() == null || tc.id().isBlank() ? c.callId() + "-t" + n : tc.id();
+            JsonNode args = tc.arguments() == null ? Json.object() : tc.arguments();
+            PayloadRef argsRef = PayloadRef.of(args);
+            payloads.add(argsRef.payload(t.subjectId(), args));
+            calls.add(new ToolCallRef(id, tc.name(), argsRef.id(), argsRef.hash()));
+            n++;
+        }
+        ModelCallFinished ev = new ModelCallFinished(t.turnId(), c.callId(), ref.id(), ref.hash(), calls,
+                r.usage().inputTokens(), r.usage().outputTokens(), cost, model, now());
+        storeAndPersist(payloads, List.of(ev), ns -> publish("ModelCallFinished", Json.object()
+                .put("turnId", t.turnId()).put("callId", c.callId()).put("model", model)
+                .put("inputTokens", r.usage().inputTokens()).put("outputTokens", r.usage().outputTokens())
+                .put("cost", cost.toPlainString()).put("toolCalls", calls.size())));
+        return Effect().none();
+    }
+
+    private void onModelFailure(SessionState s, ActiveTurn t, AgentDefinition def, String callId, Throwable error) {
+        boolean retryable = error instanceof TimeoutException
+                || (error instanceof ModelException me && me.retryable())
+                || !(error instanceof ModelException);
+        String kind = error instanceof ModelException me ? me.kind().name()
+                : error instanceof TimeoutException ? "TIMEOUT" : "TRANSIENT";
+        int attemptsSoFar = t.modelAttempt() + 1;
+        String fallback = t.overrides() != null && t.overrides().model() != null ? null : def.model().fallback();
+        Instant at = now();
+        if (retryable && attemptsSoFar < def.modelRetries().maxAttempts()) {
+            Instant retryAt = at.plus(def.modelRetries().backoff(attemptsSoFar));
+            storeAndPersist(List.of(), List.of(new ModelCallFailed(t.turnId(), callId, kind, error.getMessage(), true,
+                    false, null, retryAt, at)), ns -> publish("ModelCallFailed",
+                    Json.object().put("callId", callId).put("kind", kind).put("willRetry", true)));
+        } else if (fallback != null && !t.usingFallback()) {
+            storeAndPersist(List.of(), List.of(new ModelCallFailed(t.turnId(), callId, kind, error.getMessage(), true,
+                    true, fallback, at, at)), ns -> publish("ModelCallFailed",
+                    Json.object().put("callId", callId).put("kind", kind).put("fallback", fallback)));
+        } else {
+            storeAndPersist(List.of(), List.of(
+                    new ModelCallFailed(t.turnId(), callId, kind, error.getMessage(), false, false, null, null, at),
+                    failEvent(t, "MODEL_FAILURE", "Model call failed: " + kind + ": " + error.getMessage())),
+                    ns -> afterTurnEnded(s, ns));
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Summaries
+    // ------------------------------------------------------------------------------------------------
+
+    private boolean needsSummary(SessionState s, ActiveTurn t, AgentDefinition def) {
+        int after = def.memory().summariseAfter();
+        return after > 0 && t.modelCalls() == 0 && s.history().size() > after && !summaryTried.contains(t.turnId());
+    }
+
+    private void startSummary(SessionState s, ActiveTurn t, AgentDefinition def) {
+        summaryTried.add(t.turnId());
+        List<HistoryItem> h = s.history();
+        int keep = Math.max(1, def.memory().keepAfterSummary());
+        int cut = Math.max(0, h.size() - keep);
+        while (cut > 0 && h.get(cut).kind() != ItemKind.USER) cut--;   // keep whole exchanges
+        if (cut <= 1) {
+            drive(s);
+            return;
+        }
+        List<ChatMessage> msgs = new ArrayList<>();
+        msgs.add(ChatMessage.system("You summarise conversations for an assistant's own later use. Keep facts, "
+                + "decisions, ids and open questions. Write plain text, at most 200 words."));
+        msgs.addAll(toMessages(h.subList(0, cut)));
+        msgs.add(ChatMessage.user("Summarise the conversation above."));
+        ModelRequest req = new ModelRequest(t.model(), sanitize(msgs), List.of(), null, 512);
+        busy = "summary";
+        int replaced = cut;
+        ctx.pipeToSelf(svc.models.call(req).toCompletableFuture()
+                        .orTimeout(def.modelTimeout().toMillis(), TimeUnit.MILLISECONDS),
+                (r, err) -> new SummaryReplied(t.turnId(), replaced, r, unwrap(err)));
+    }
+
+    private Effect<SessionEvent, SessionState> onSummaryReplied(SessionState s, SummaryReplied c) {
+        busy = null;
+        ActiveTurn t = s.turn();
+        if (t == null || !t.turnId().equals(c.turnId())) return Effect().unstashAll();
+        if (c.error() != null || c.response() == null || c.response().text() == null) {
+            ctx.getLog().info("Session {} could not summarise its history; continuing without a summary", entityId);
+            drive(s);
+            return Effect().unstashAll();
+        }
+        ModelResponse r = c.response();
+        ObjectNode body = Json.object().put("summary", r.text());
+        PayloadRef ref = PayloadRef.of(body);
+        String model = r.model() == null ? t.model() : r.model();
+        BigDecimal cost = svc.prices.cost(model, r.usage());
+        storeAndPersist(List.of(ref.payload(t.subjectId(), body)), List.of(new HistorySummarised(t.turnId(), ref.id(),
+                        ref.hash(), c.replacedItems(), r.usage().inputTokens(), r.usage().outputTokens(), cost, model, now())),
+                ns -> publish("HistorySummarised", Json.object().put("replacedItems", c.replacedItems())));
+        return Effect().unstashAll();
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Final answer
+    // ------------------------------------------------------------------------------------------------
+
+    private void finishTurn(SessionState s, ActiveTurn t, AgentDefinition def) {
+        JsonNode resp = cache.get(t.lastResponseRef());
+        String text = resp == null ? null : resp.path("text").isNull() ? null : resp.path("text").asText(null);
+        JsonNode output;
+        String problem = null;
+        if (def.outputSchema() != null) {
+            output = Json.parseLenient(text);
+            if (output == null) {
+                problem = "The answer is not a JSON document.";
+            } else {
+                List<String> errors = SchemaValidator.validate(def.outputSchema(), output);
+                if (!errors.isEmpty()) problem = "The answer does not match the output schema: " + String.join("; ", errors);
+            }
+        } else {
+            output = Json.object().put("text", text == null ? "" : text);
+        }
+        if (problem == null) {
+            for (Guardrail g : def.guardrails()) {
+                Guardrail.Result gr = g.check(agentType, output);
+                if (gr.outcome() == Guardrail.Outcome.BLOCK) {
+                    storeAndPersist(List.of(), List.of(failEvent(t, "GUARDRAIL", "Blocked: " + gr.reason())),
+                            ns -> afterTurnEnded(s, ns));
+                    return;
+                }
+                if (gr.outcome() == Guardrail.Outcome.REJECT) {
+                    problem = "The answer was not accepted: " + gr.reason();
+                    break;
+                }
+            }
+        }
+        if (problem != null) {
+            if (t.outputRetries() >= def.outputRetries()) {
+                storeAndPersist(List.of(), List.of(failEvent(t, "INVALID_OUTPUT", problem)), ns -> afterTurnEnded(s, ns));
+                return;
+            }
+            ObjectNode fb = Json.object().put("text", problem + " Reply again"
+                    + (def.outputSchema() != null ? " with only a JSON document that matches the schema." : "."));
+            PayloadRef ref = PayloadRef.of(fb);
+            String reason = problem;
+            storeAndPersist(List.of(ref.payload(t.subjectId(), fb)),
+                    List.of(new OutputRejected(t.turnId(), problem, ref.id(), ref.hash(), now())),
+                    ns -> publish("OutputRejected", Json.object().put("turnId", t.turnId()).put("reason", reason)));
+            return;
+        }
+        PayloadRef ref = PayloadRef.of(output);
+        TurnCompleted ev = new TurnCompleted(t.turnId(), ref.id(), ref.hash(), t.inputTokens(), t.outputTokens(),
+                t.cost(), t.agentVersion(), t.model(), now());
+        storeAndPersist(List.of(ref.payload(t.subjectId(), output)), List.of(ev), ns -> afterTurnEnded(s, ns));
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Tool calls
+    // ------------------------------------------------------------------------------------------------
+
+    private void handleToolRequest(ActiveTurn t, AgentDefinition def, ToolItem item) {
+        Tool tool = svc.tools.get(item.tool()).orElse(null);
+        ToolGrant grant = def.grant(item.tool()).orElse(null);
+        if (tool == null || grant == null) {
+            toolResultNow(t, item, Json.object().put("error", "Tool " + item.tool() + " is not available to this agent"), true);
+            return;
+        }
+        JsonNode args = cache.get(item.argsRef());
+        List<String> errors = SchemaValidator.validate(tool.descriptor().inputSchema(), args == null ? Json.object() : args);
+        if (!errors.isEmpty()) {
+            toolResultNow(t, item, Json.object().put("error", "Invalid arguments: " + String.join("; ", errors)), true);
+            return;
+        }
+        if (tool.descriptor().readOnly()) {
+            startTool(t, def, item, item.argsRef());
+            return;
+        }
+        ApprovalRule rule = svc.approvals.ruleFor(agentType, item.tool(),
+                grant.approval() == null ? ApprovalRule.never() : grant.approval());
+        boolean ask = switch (rule.mode()) {
+            case NEVER_ASK -> false;
+            case ALWAYS_ASK, PROPOSE_ONLY -> true;
+            case ASK_ABOVE_LIMIT -> {
+                ObjectNode ctxDoc = Json.object();
+                ctxDoc.set("args", args);
+                ctxDoc.set("limits", svc.approvals.limits(agentType));
+                try {
+                    yield rule.condition() == null || svc.expressions.evaluateBoolean(rule.condition(), ctxDoc);
+                } catch (RuntimeException e) {
+                    ctx.getLog().warn("Approval condition of {} failed, asking a person: {}", item.tool(), e.getMessage());
+                    yield true;
+                }
+            }
+        };
+        if (!ask) {
+            startTool(t, def, item, item.argsRef());
+            return;
+        }
+        String taskId = taskId(entityId, item.toolCallId());
+        JsonNode resp = cache.get(t.lastResponseRef());
+        ObjectNode details = Json.object().put("agentType", agentType).put("sessionId", sessionId)
+                .put("tool", item.tool()).put("toolDescription", tool.descriptor().description())
+                .put("mode", rule.mode().name());
+        details.set("args", args);
+        details.put("reason", resp == null ? "" : resp.path("text").asText(""));
+        PayloadRef ref = PayloadRef.of(details);
+        Instant at = now();
+        Instant deadline = rule.timeout() == null ? null : at.plus(rule.timeout());
+        String role = rule.role() == null ? "operator" : rule.role();
+        ApprovalRequested ev = new ApprovalRequested(t.turnId(), item.toolCallId(), item.tool(), taskId, rule.mode(),
+                role, rule.escalateTo(), rule.timeout() == null ? null : rule.timeout().toMillis(), deadline, ref.id(), at);
+        HumanTask task = new HumanTask(taskId,
+                rule.mode() == ApprovalMode.PROPOSE_ONLY ? HumanTask.Kind.PROPOSAL : HumanTask.Kind.APPROVAL, role,
+                (rule.mode() == ApprovalMode.PROPOSE_ONLY ? "Proposed: " : "Approve: ") + item.tool() + " (" + agentType + ")",
+                ref.id(), t.subjectId(), "agent:" + agentType + "/" + sessionId, at, deadline,
+                rule.mode() == ApprovalMode.PROPOSE_ONLY ? List.of(Decision.Kind.PERFORMED, Decision.Kind.REJECT)
+                        : List.of(Decision.Kind.APPROVE, Decision.Kind.EDIT_AND_APPROVE, Decision.Kind.REJECT));
+        storeAndPersist(List.of(ref.payload(t.subjectId(), details)), List.of(ev), ns -> {
+            tasksReopened.add(taskId);
+            svc.openTask(task);
+            if (t.replyTo() instanceof ReplyTarget.ToActor a) {
+                a.ref().tell(new AgentReply.ApprovalPending(t.turnId(), taskId, item.tool()));
+            }
+            publish("ApprovalRequested", Json.object().put("turnId", t.turnId()).put("tool", item.tool())
+                    .put("taskId", taskId).put("role", role).put("mode", rule.mode().name()));
+        });
+    }
+
+    private void toolResultNow(ActiveTurn t, ToolItem item, JsonNode body, boolean isError) {
+        PayloadRef ref = PayloadRef.of(body);
+        storeAndPersist(List.of(ref.payload(t.subjectId(), body)), List.of(new ToolCallFinished(t.turnId(),
+                item.toolCallId(), null, item.tool(), ref.id(), ref.hash(), isError, now())),
+                ns -> publish("ToolCallFinished", Json.object().put("tool", item.tool()).put("isError", isError)));
+    }
+
+    private void startTool(ActiveTurn t, AgentDefinition def, ToolItem item, String execArgsRef) {
+        Tool tool = svc.tools.get(item.tool()).orElse(null);
+        if (tool == null) {
+            toolResultNow(t, item, Json.object().put("error", "Tool " + item.tool() + " is not available"), true);
+            return;
+        }
+        String callId = item.toolCallId() + "#" + (item.attempt() + 1);
+        String idemKey = entityId + "/" + t.turnId() + "/" + item.toolCallId();
+        boolean idempotent = tool.descriptor().idempotent();
+        ToolCallStarted ev = new ToolCallStarted(t.turnId(), item.toolCallId(), callId, item.tool(), idemKey, idempotent,
+                execArgsRef, item.attempt(), now());
+        storeAndPersist(List.of(), List.of(ev), ns -> {
+            publish("ToolCallStarted", Json.object().put("turnId", t.turnId()).put("tool", item.tool())
+                    .put("callId", callId).put("idempotent", idempotent));
+            issueTool(ns.turn(), def, ns.turn().tool(item.toolCallId()), callId, execArgsRef);
+        });
+    }
+
+    private void issueTool(ActiveTurn t, AgentDefinition def, ToolItem item, String callId, String execArgsRef) {
+        issued.add(callId);
+        Tool tool = svc.tools.get(item.tool()).orElseThrow();
+        JsonNode args = cache.get(execArgsRef);
+        String idemKey = entityId + "/" + t.turnId() + "/" + item.toolCallId();
+        ToolInvocation inv = new ToolInvocation(item.tool(), args, idemKey, "agent:" + agentType, t.subjectId());
+        Span span = svc.telemetry.startToolCall("agent:" + agentType, item.tool());
+        long started = System.nanoTime();
+        CompletableFuture<JsonNode> f;
+        try {
+            f = tool.invoke(inv).toCompletableFuture().orTimeout(def.toolTimeout().toMillis(), TimeUnit.MILLISECONDS);
+        } catch (RuntimeException e) {
+            f = CompletableFuture.failedFuture(e);
+        }
+        String toolCallId = item.toolCallId();
+        ctx.pipeToSelf(f, (r, err) -> {
+            svc.telemetry.endToolCall(span, item.tool(), started, err);
+            return new ToolReplied(toolCallId, callId, r, unwrap(err));
+        });
+    }
+
+    private Effect<SessionEvent, SessionState> onToolReplied(SessionState s, ToolReplied c) {
+        ActiveTurn t = s.turn();
+        ToolItem item = t == null ? null : t.tool(c.toolCallId());
+        if (item == null || item.status() != ToolStatus.RUNNING || !c.callId().equals(item.callId())) {
+            return Effect().none();
+        }
+        AgentDefinition def = svc.agents.get(agentType, t.agentVersion()).orElseThrow();
+        Throwable err = c.error();
+        if (err == null) {
+            JsonNode body = c.result() == null ? Json.object() : c.result();
+            PayloadRef ref = PayloadRef.of(body);
+            storeAndPersist(List.of(ref.payload(t.subjectId(), body)), List.of(new ToolCallFinished(t.turnId(),
+                    item.toolCallId(), c.callId(), item.tool(), ref.id(), ref.hash(), false, now())),
+                    ns -> publish("ToolCallFinished", Json.object().put("tool", item.tool()).put("isError", false)));
+            return Effect().none();
+        }
+        if (err instanceof ToolException te && te.kind() == ToolException.Kind.REJECTED) {
+            JsonNode body = Json.object().put("error", te.getMessage());
+            PayloadRef ref = PayloadRef.of(body);
+            storeAndPersist(List.of(ref.payload(t.subjectId(), body)), List.of(new ToolCallFinished(t.turnId(),
+                    item.toolCallId(), c.callId(), item.tool(), ref.id(), ref.hash(), true, now())),
+                    ns -> publish("ToolCallFinished", Json.object().put("tool", item.tool()).put("isError", true)));
+            return Effect().none();
+        }
+        if (err instanceof TimeoutException && !item.idempotent()) {
+            // The call may have taken effect; only a person can tell.
+            outcomeUnknown(t, item, "The call timed out after " + def.toolTimeout().toSeconds() + "s");
+            return Effect().none();
+        }
+        boolean retryable = err instanceof TimeoutException
+                || (err instanceof ToolException te2 && te2.kind() == ToolException.Kind.TRANSIENT);
+        String kind = err instanceof ToolException te3 ? te3.kind().name()
+                : err instanceof TimeoutException ? "TIMEOUT" : "FATAL";
+        int attemptsSoFar = item.attempt() + 1;
+        Instant at = now();
+        if (retryable && attemptsSoFar < def.toolRetries().maxAttempts()) {
+            Instant retryAt = at.plus(def.toolRetries().backoff(attemptsSoFar));
+            storeAndPersist(List.of(), List.of(new ToolCallFailed(t.turnId(), item.toolCallId(), c.callId(), item.tool(),
+                    kind, err.getMessage(), true, retryAt, at)), ns -> publish("ToolCallFailed",
+                    Json.object().put("tool", item.tool()).put("kind", kind).put("willRetry", true)));
+        } else {
+            storeAndPersist(List.of(), List.of(
+                    new ToolCallFailed(t.turnId(), item.toolCallId(), c.callId(), item.tool(), kind, err.getMessage(),
+                            false, null, at),
+                    failEvent(t, "TOOL_FAILURE", "Tool " + item.tool() + " failed: " + kind + ": " + err.getMessage())),
+                    ns -> afterTurnEnded(s, ns));
+        }
+        return Effect().none();
+    }
+
+    private void outcomeUnknown(ActiveTurn t, ToolItem item, String reason) {
+        String taskId = taskId(entityId, item.toolCallId());
+        ObjectNode details = Json.object().put("agentType", agentType).put("sessionId", sessionId)
+                .put("tool", item.tool()).put("reason", reason)
+                .put("idempotencyKey", entityId + "/" + t.turnId() + "/" + item.toolCallId());
+        details.set("args", cache.get(item.execArgsRef()));
+        PayloadRef ref = PayloadRef.of(details);
+        Instant at = now();
+        HumanTask task = new HumanTask(taskId, HumanTask.Kind.OUTCOME_UNKNOWN, "operator",
+                "Did " + item.tool() + " take effect? (" + agentType + ")", ref.id(), t.subjectId(),
+                "agent:" + agentType + "/" + sessionId, at, null,
+                List.of(Decision.Kind.MARK_DONE, Decision.Kind.RETRY, Decision.Kind.FAIL));
+        storeAndPersist(List.of(ref.payload(t.subjectId(), details)), List.of(new ToolOutcomeUnknown(t.turnId(),
+                item.toolCallId(), item.callId(), item.tool(), taskId, ref.id(), reason, at)), ns -> {
+            tasksReopened.add(taskId);
+            svc.openTask(task);
+            if (t.replyTo() instanceof ReplyTarget.ToActor a) {
+                a.ref().tell(new AgentReply.ApprovalPending(t.turnId(), taskId, item.tool()));
+            }
+            publish("ToolOutcomeUnknown", Json.object().put("tool", item.tool()).put("taskId", taskId));
+        });
+    }
+
+    private Effect<SessionEvent, SessionState> onApprovalTimeout(SessionState s, ApprovalTimeout c) {
+        ActiveTurn t = s.turn();
+        ToolItem item = t == null ? null : t.tool(c.toolCallId());
+        if (item == null || item.status() != ToolStatus.AWAITING_APPROVAL || item.deadline() == null
+                || !item.deadline().equals(c.deadline())) {
+            return Effect().none();
+        }
+        if (busy != null || !hydrated) {
+            timers.startSingleTimer("approval-" + item.toolCallId(), c, Duration.ofMillis(200));
+            return Effect().none();
+        }
+        Instant at = now();
+        if (item.escalateTo() != null && !item.escalated()) {
+            Instant deadline = item.timeoutMillis() == null ? null : at.plusMillis(item.timeoutMillis());
+            String role = item.escalateTo();
+            String taskId = item.taskId();
+            storeAndPersist(List.of(), List.of(new ApprovalEscalated(t.turnId(), item.toolCallId(), role, deadline, at)),
+                    ns -> {
+                        svc.escalateTask(taskId, role, deadline);
+                        publish("ApprovalEscalated", Json.object().put("taskId", taskId).put("role", role));
+                    });
+            return Effect().none();
+        }
+        ObjectNode body = Json.object().put("rejected", true).put("reason", "No decision before the deadline");
+        PayloadRef ref = PayloadRef.of(body);
+        String taskId = item.taskId();
+        storeAndPersist(List.of(ref.payload(t.subjectId(), body)), List.of(new ApprovalDecided(t.turnId(),
+                item.toolCallId(), Decision.Kind.REJECT, "system:timeout", "No decision before the deadline", null,
+                ref.id(), ref.hash(), at)), ns -> svc.closeTask(taskId, "system:timeout"));
+        return Effect().none();
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Ending a turn
+    // ------------------------------------------------------------------------------------------------
+
+    private void budgetExceeded(SessionState s, ActiveTurn t, String scope, String message) {
+        storeAndPersist(List.of(), List.of(new BudgetExceeded(t.turnId(), scope, message, now()),
+                failEvent(t, "BUDGET", message)), ns -> {
+            svc.controlEvent("agent:" + agentType + "/" + sessionId, "BudgetExceeded", scope + ": " + message);
+            afterTurnEnded(s, ns);
+        });
+    }
+
+    private TurnFailed failEvent(ActiveTurn t, String kind, String message) {
+        return new TurnFailed(t.turnId(), kind, message, t.inputTokens(), t.outputTokens(), t.cost(), now());
+    }
+
+    /** Delivers the result of a turn that has just ended. Does nothing if the turn is still open. */
+    private void afterTurnEnded(SessionState before, SessionState after) {
+        if (before.turn() == null || after.turn() != null) return;
+        TurnRecord rec = after.recentTurn(before.turn().turnId());
+        if (rec == null) return;
+        JsonNode output = rec.outputRef() == null ? null : cache.get(rec.outputRef());
+        publish(rec.completed() ? "TurnCompleted" : "TurnFailed", Json.object().put("turnId", rec.turnId())
+                .put("failureKind", rec.failureKind()).put("inputTokens", rec.inputTokens())
+                .put("outputTokens", rec.outputTokens()).put("cost", rec.cost().toPlainString()));
+        for (ToolItem item : before.turn().tools()) {
+            if (item.taskId() != null && (item.status() == ToolStatus.AWAITING_APPROVAL
+                    || item.status() == ToolStatus.OUTCOME_UNKNOWN)) {
+                svc.closeTask(item.taskId(), "system:turn-ended");
+            }
+        }
+        deliver(rec, output, rec.replyTo());
+    }
+
+    private void deliver(TurnRecord rec, JsonNode output, ReplyTarget target) {
+        TurnResult result = new TurnResult(agentType, sessionId, rec.turnId(),
+                rec.completed() ? TurnResult.Status.COMPLETED : TurnResult.Status.FAILED, output, rec.failureKind(),
+                rec.message(), rec.inputTokens(), rec.outputTokens(), rec.cost(), rec.agentVersion(), rec.model());
+        deliverResult(result, target);
+        svc.listener.onTurnFinished(result);
+    }
+
+    private void deliverResult(TurnResult result, ReplyTarget target) {
+        if (target instanceof ReplyTarget.ToActor a) {
+            a.ref().tell(new AgentReply.Finished(result));
+        } else if (target instanceof ReplyTarget.ToWorkflow w) {
+            svc.deliverToWorkflow(w.instanceId(), w.stepKey(), w.attempt(), result);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Store payloads, then persist events, then act
+    // ------------------------------------------------------------------------------------------------
+
+    private void storeAndPersist(List<Payload> payloads, List<SessionEvent> events, Consumer<SessionState> after) {
+        busy = "store";
+        for (Payload p : payloads) cache.put(p.id(), p.body());
+        pipeStore(payloads, events, after, 1);
+    }
+
+    private void pipeStore(List<Payload> payloads, List<SessionEvent> events, Consumer<SessionState> after, int attempt) {
+        if (payloads.isEmpty()) {
+            ctx.getSelf().tell(new Stored(payloads, events, after, null, attempt));
+            return;
+        }
+        ctx.pipeToSelf(svc.payloads.putAll(payloads), (ok, err) -> new Stored(payloads, events, after, unwrap(err), attempt));
+    }
+
+    private Effect<SessionEvent, SessionState> onStored(SessionState s, Stored c) {
+        if (c.error() != null) {
+            if (c.attempt() >= 5) {
+                throw new IllegalStateException("Payload store failed " + c.attempt() + " times", c.error());
+            }
+            ctx.getLog().warn("Session {} could not write payloads (attempt {}): {}", entityId, c.attempt(),
+                    c.error().toString());
+            timers.startSingleTimer("store-again", new StoreAgain(c.payloads(), c.events(), c.after(), c.attempt() + 1),
+                    Duration.ofMillis(250L * c.attempt()));
+            return Effect().none();
+        }
+        return persistNow(c.events(), c.after()).thenUnstashAll();
+    }
+
+    private org.apache.pekko.persistence.typed.javadsl.EffectBuilder<SessionEvent, SessionState> persistNow(
+            List<SessionEvent> events, Consumer<SessionState> after) {
+        return Effect().persist(events).thenRun(ns -> {
+            busy = null;
+            after.accept(ns);
+            drive(ns);
+        });
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Building model requests from history
+    // ------------------------------------------------------------------------------------------------
+
+    private ModelRequest buildRequest(SessionState s, AgentDefinition def, PromptTemplate prompt, String model) {
+        StringBuilder system = new StringBuilder(prompt.text());
+        if (def.outputSchema() != null) {
+            system.append("\n\nWhen you give your final answer, reply with only a JSON document that matches this JSON Schema:\n")
+                    .append(Json.write(def.outputSchema()));
+        }
+        List<HistoryItem> items = s.history();
+        for (HistoryItem h : items) {
+            if (h.kind() == ItemKind.SUMMARY) {
+                JsonNode body = cache.get(h.ref());
+                if (body != null) system.append("\n\nSummary of the conversation so far:\n").append(body.path("summary").asText());
+            }
+        }
+        int max = def.memory().maxMessages();
+        if (max > 0 && items.size() > max) {
+            int start = items.size() - max;
+            while (start > 0 && items.get(start).kind() != ItemKind.USER) start--;
+            items = items.subList(start, items.size());
+        }
+        List<ChatMessage> msgs = new ArrayList<>();
+        msgs.add(ChatMessage.system(system.toString()));
+        msgs.addAll(toMessages(items));
+        List<ToolSpec> specs = new ArrayList<>();
+        for (ToolGrant g : def.tools()) {
+            svc.tools.get(g.tool()).ifPresent(tool -> specs.add(tool.descriptor().toSpec()));
+        }
+        return new ModelRequest(model, sanitize(msgs), specs, def.outputSchema(), 0);
+    }
+
+    private List<ChatMessage> toMessages(List<HistoryItem> items) {
+        List<ChatMessage> msgs = new ArrayList<>();
+        for (HistoryItem h : items) {
+            JsonNode body = cache.get(h.ref());
+            if (body == null) continue; // erased
+            switch (h.kind()) {
+                case USER -> {
+                    JsonNode in = body.path("input");
+                    msgs.add(ChatMessage.user(in.isTextual() ? in.asText() : Json.write(in)));
+                }
+                case FEEDBACK -> msgs.add(ChatMessage.user(body.path("text").asText()));
+                case ASSISTANT -> {
+                    ModelResponse r = Json.fromJson(body, ModelResponse.class);
+                    msgs.add(ChatMessage.assistant(r.text(), r.toolCalls()));
+                }
+                case TOOL -> msgs.add(ChatMessage.toolResult(h.toolCallId(), h.toolName(),
+                        body.isTextual() ? body.asText() : Json.write(body)));
+                case SUMMARY -> { }
+            }
+        }
+        return msgs;
+    }
+
+    /**
+     * Makes the conversation well formed for providers that require every tool call to have a result:
+     * a tool call left without one (a failed turn) gets a result saying it was not run.
+     */
+    private static List<ChatMessage> sanitize(List<ChatMessage> msgs) {
+        List<ChatMessage> out = new ArrayList<>();
+        for (int i = 0; i < msgs.size(); i++) {
+            ChatMessage m = msgs.get(i);
+            out.add(m);
+            if (!m.toolCalls().isEmpty()) {
+                Set<String> answered = new HashSet<>();
+                int j = i + 1;
+                while (j < msgs.size() && msgs.get(j).role() == io.durableagents.model.Role.TOOL) {
+                    answered.add(msgs.get(j).toolCallId());
+                    out.add(msgs.get(j));
+                    j++;
+                }
+                for (ToolCallRequest tc : m.toolCalls()) {
+                    if (!answered.contains(tc.id())) {
+                        out.add(ChatMessage.toolResult(tc.id(), tc.name(), "{\"error\":\"not run\"}"));
+                    }
+                }
+                i = j - 1;
+            }
+        }
+        return out;
+    }
+
+    private static long estimateTokens(ModelRequest r) {
+        long chars = 0;
+        for (ChatMessage m : r.messages()) {
+            chars += m.content() == null ? 0 : m.content().length();
+            for (ToolCallRequest tc : m.toolCalls()) chars += tc.arguments() == null ? 0 : tc.arguments().toString().length();
+        }
+        for (ToolSpec t : r.tools()) chars += t.description().length() + t.inputSchema().toString().length();
+        return chars / 4 + 16;
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Helpers
+    // ------------------------------------------------------------------------------------------------
+
+    private void armRetry(Instant at) {
+        long ms = Math.max(10, Duration.between(now(), at).toMillis());
+        timers.startSingleTimer("retry", new RetryTick(), Duration.ofMillis(ms));
+    }
+
+    private void publish(String kind, ObjectNode data) {
+        data.put("agentType", agentType).put("sessionId", sessionId);
+        svc.activity.publish("session", entityId, kind, data);
+    }
+
+    private static String turnIdOf(SessionState s) {
+        return s.turn() == null ? null : s.turn().turnId();
+    }
+
+    private Instant now() {
+        return svc.clock.instant();
+    }
+
+    private static Throwable unwrap(Throwable t) {
+        while (t instanceof CompletionException && t.getCause() != null) t = t.getCause();
+        return t;
+    }
+
+    private SessionView view(SessionState s) {
+        List<PendingDecision> pending = new ArrayList<>();
+        if (s.turn() != null) {
+            for (ToolItem i : s.turn().tools()) {
+                if (i.status() == ToolStatus.AWAITING_APPROVAL || i.status() == ToolStatus.OUTCOME_UNKNOWN) {
+                    pending.add(new PendingDecision(i.toolCallId(), i.tool(), i.taskId(), i.status().name()));
+                }
+            }
+        }
+        List<TurnSummary> turns = new ArrayList<>();
+        for (TurnRecord r : s.recentTurns()) {
+            turns.add(new TurnSummary(r.turnId(), r.completed() ? "COMPLETED" : "FAILED", r.failureKind(),
+                    r.inputTokens(), r.outputTokens(), r.cost(), r.agentVersion(), r.model(), r.at()));
+        }
+        return new SessionView(agentType, sessionId, turnIdOf(s), s.turn() == null ? "IDLE" : s.turn().phase().name(),
+                s.history().size(), s.inputTokens(), s.outputTokens(), s.cost(), s.paused(), pending, turns);
+    }
+
+    /** Envelope helper for callers outside sharding. */
+    public static ShardingEnvelope<SessionCommand> envelope(String agentType, String sessionId, SessionCommand c) {
+        return new ShardingEnvelope<>(entityId(agentType, sessionId), c);
+    }
+
+    static String newTurnId() {
+        return UUID.randomUUID().toString();
+    }
+}

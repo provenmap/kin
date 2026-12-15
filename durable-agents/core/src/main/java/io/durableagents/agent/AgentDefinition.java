@@ -1,0 +1,129 @@
+package io.durableagents.agent;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import io.durableagents.approval.ApprovalRule;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * One agent: a single LLM task with a fixed purpose. Definitions are code, registered on every node;
+ * they are not persisted. Each turn records the agent version it ran with.
+ *
+ * <pre>{@code
+ * AgentDefinition.builder("customer-service", "1")
+ *     .purpose("Handles returns and refunds")
+ *     .prompt("cs-prompt", "1", "You are a customer service agent ...")
+ *     .tool("lookup_order")
+ *     .tool("issue_refund", ApprovalRule.above("args.amount > limits.refundLimit", "finance"))
+ *     .model("openai:gpt-4o-mini", "ollama:llama3.2")
+ *     .build();
+ * }</pre>
+ */
+public record AgentDefinition(String type, String version, String purpose, PromptTemplate prompt,
+                              List<ToolGrant> tools, JsonNode outputSchema, ModelChoice model, Budget budget,
+                              MemoryPolicy memory, RetryPolicy modelRetries, RetryPolicy toolRetries,
+                              int maxModelCallsPerTurn, int outputRetries, Duration modelTimeout,
+                              Duration toolTimeout, List<Guardrail> guardrails) {
+
+    public AgentDefinition {
+        tools = List.copyOf(tools);
+        guardrails = List.copyOf(guardrails);
+    }
+
+    public Optional<ToolGrant> grant(String tool) {
+        return tools.stream().filter(g -> g.tool().equals(tool)).findFirst();
+    }
+
+    public static Builder builder(String type, String version) {
+        return new Builder(type, version);
+    }
+
+    public static final class Builder {
+        private final String type;
+        private final String version;
+        private String purpose = "";
+        private PromptTemplate prompt;
+        private final List<ToolGrant> tools = new ArrayList<>();
+        private JsonNode outputSchema;
+        private ModelChoice model;
+        private Budget budget = Budget.UNLIMITED;
+        private MemoryPolicy memory = MemoryPolicy.KEEP_ALL;
+        private RetryPolicy modelRetries = RetryPolicy.DEFAULT;
+        private RetryPolicy toolRetries = RetryPolicy.DEFAULT;
+        private int maxModelCallsPerTurn = 12;
+        private int outputRetries = 2;
+        private Duration modelTimeout = Duration.ofSeconds(120);
+        private Duration toolTimeout = Duration.ofSeconds(30);
+        private final List<Guardrail> guardrails = new ArrayList<>();
+
+        private Builder(String type, String version) {
+            if (type == null || type.isBlank() || type.contains("|")) {
+                throw new IllegalArgumentException("Agent type must be non-empty and contain no '|'");
+            }
+            this.type = type;
+            this.version = version;
+        }
+
+        public Builder purpose(String p) { this.purpose = p; return this; }
+
+        public Builder prompt(String id, String promptVersion, String text) {
+            this.prompt = new PromptTemplate(id, promptVersion, text);
+            return this;
+        }
+
+        public Builder prompt(PromptTemplate p) { this.prompt = p; return this; }
+
+        /** A tool that runs without approval (read-only tools never need one). */
+        public Builder tool(String name) { return tool(name, ApprovalRule.never()); }
+
+        public Builder tool(String name, ApprovalRule rule) {
+            tools.add(new ToolGrant(name, null, rule));
+            return this;
+        }
+
+        public Builder tool(ToolGrant grant) { tools.add(grant); return this; }
+
+        public Builder outputSchema(JsonNode schema) { this.outputSchema = schema; return this; }
+
+        public Builder outputType(Class<?> recordType) {
+            this.outputSchema = io.durableagents.json.JsonSchemas.forType(recordType);
+            return this;
+        }
+
+        public Builder model(String primary) { return model(primary, null); }
+
+        public Builder model(String primary, String fallback) {
+            this.model = new ModelChoice(primary, fallback);
+            return this;
+        }
+
+        public Builder budget(Budget b) { this.budget = b; return this; }
+
+        public Builder memory(MemoryPolicy m) { this.memory = m; return this; }
+
+        public Builder modelRetries(RetryPolicy r) { this.modelRetries = r; return this; }
+
+        public Builder toolRetries(RetryPolicy r) { this.toolRetries = r; return this; }
+
+        public Builder maxModelCallsPerTurn(int n) { this.maxModelCallsPerTurn = n; return this; }
+
+        public Builder outputRetries(int n) { this.outputRetries = n; return this; }
+
+        public Builder modelTimeout(Duration d) { this.modelTimeout = d; return this; }
+
+        public Builder toolTimeout(Duration d) { this.toolTimeout = d; return this; }
+
+        public Builder guardrail(Guardrail g) { guardrails.add(g); return this; }
+
+        public AgentDefinition build() {
+            if (prompt == null) throw new IllegalStateException("Agent " + type + " needs a prompt");
+            if (model == null) throw new IllegalStateException("Agent " + type + " needs a model");
+            return new AgentDefinition(type, version, purpose, prompt, tools, outputSchema, model, budget, memory,
+                    modelRetries, toolRetries, maxModelCallsPerTurn, outputRetries, modelTimeout, toolTimeout,
+                    guardrails);
+        }
+    }
+}

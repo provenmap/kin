@@ -1,0 +1,64 @@
+[versions]
+pekko = "1.7.1"
+pekko-http = "1.4.2"
+pekko-r2dbc = "1.2.0"
+pekko-management = "1.2.1"
+jackson = "2.21.6"
+jsonata = "0.9.11"
+json-schema = "1.5.9"
+opentelemetry = "1.69.0"
+langchain4j = "1.25.0"
+grpc = "1.86.0"
+protobuf = "4.37.0"
+r2dbc-postgresql = "1.1.3.RELEASE"
+embedded-postgres = "2.2.3"
+postgres-binaries = "18.7.0"
+postgresql-jdbc = "42.7.15"
+logback = "1.6.8"
+junit = "6.1.3"
+assertj = "3.27.7"
+
+[libraries]
+pekko-bom = { module = "org.apache.pekko:pekko-bom_2.13", version.ref = "pekko" }
+pekko-actor-typed = { module = "org.apache.pekko:pekko-actor-typed_2.13" }
+pekko-cluster-typed = { module = "org.apache.pekko:pekko-cluster-typed_2.13" }
+pekko-cluster-sharding-typed = { module = "org.apache.pekko:pekko-cluster-sharding-typed_2.13" }
+pekko-persistence-typed = { module = "org.apache.pekko:pekko-persistence-typed_2.13" }
+pekko-persistence-query = { module = "org.apache.pekko:pekko-persistence-query_2.13" }
+pekko-serialization-jackson = { module = "org.apache.pekko:pekko-serialization-jackson_2.13" }
+pekko-stream = { module = "org.apache.pekko:pekko-stream_2.13" }
+pekko-slf4j = { module = "org.apache.pekko:pekko-slf4j_2.13" }
+pekko-discovery = { module = "org.apache.pekko:pekko-discovery_2.13" }
+pekko-actor-testkit-typed = { module = "org.apache.pekko:pekko-actor-testkit-typed_2.13" }
+pekko-persistence-testkit = { module = "org.apache.pekko:pekko-persistence-testkit_2.13" }
+pekko-http = { module = "org.apache.pekko:pekko-http_2.13", version.ref = "pekko-http" }
+pekko-http-jackson = { module = "org.apache.pekko:pekko-http-jackson_2.13", version.ref = "pekko-http" }
+pekko-persistence-r2dbc = { module = "org.apache.pekko:pekko-persistence-r2dbc_2.13", version.ref = "pekko-r2dbc" }
+r2dbc-postgresql = { module = "org.postgresql:r2dbc-postgresql", version.ref = "r2dbc-postgresql" }
+jackson-databind = { module = "com.fasterxml.jackson.core:jackson-databind", version.ref = "jackson" }
+jsonata = { module = "com.dashjoin:jsonata", version.ref = "jsonata" }
+json-schema-validator = { module = "com.networknt:json-schema-validator", version.ref = "json-schema" }
+otel-api = { module = "io.opentelemetry:opentelemetry-api", version.ref = "opentelemetry" }
+langchain4j = { module = "dev.langchain4j:langchain4j", version.ref = "langchain4j" }
+langchain4j-open-ai = { module = "dev.langchain4j:langchain4j-open-ai", version.ref = "langchain4j" }
+langchain4j-ollama = { module = "dev.langchain4j:langchain4j-ollama", version.ref = "langchain4j" }
+grpc-netty-shaded = { module = "io.grpc:grpc-netty-shaded", version.ref = "grpc" }
+grpc-protobuf = { module = "io.grpc:grpc-protobuf", version.ref = "grpc" }
+grpc-stub = { module = "io.grpc:grpc-stub", version.ref = "grpc" }
+grpc-inprocess = { module = "io.grpc:grpc-inprocess", version.ref = "grpc" }
+protobuf-java = { module = "com.google.protobuf:protobuf-java", version.ref = "protobuf" }
+protobuf-java-util = { module = "com.google.protobuf:protobuf-java-util", version.ref = "protobuf" }
+javax-annotation = { module = "javax.annotation:javax.annotation-api", version = "1.3.2" }
+embedded-postgres = { module = "io.zonky.test:embedded-postgres", version.ref = "embedded-postgres" }
+postgres-binaries-darwin-arm64 = { module = "io.zonky.test.postgres:embedded-postgres-binaries-darwin-arm64v8" }
+postgres-binaries-linux-arm64 = { module = "io.zonky.test.postgres:embedded-postgres-binaries-linux-arm64v8" }
+postgres-binaries-bom = { module = "io.zonky.test.postgres:embedded-postgres-binaries-bom", version.ref = "postgres-binaries" }
+postgresql-jdbc = { module = "org.postgresql:postgresql", version.ref = "postgresql-jdbc" }
+logback = { module = "ch.qos.logback:logback-classic", version.ref = "logback" }
+junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
+junit-launcher = { module = "org.junit.platform:junit-platform-launcher" }
+assertj = { module = "org.assertj:assertj-core", version.ref = "assertj" }
+
+[plugins]
+protobuf = { id = "com.google.protobuf", version = "0.10.1" }
