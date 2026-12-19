@@ -291,7 +291,7 @@ The library does not wait for the whole kit. Version 1 ships when the kit's firs
 
 **Out of scope for versions 1 to 1.2**
 
-- A hosted service or management console (applications build their own; the commerce kit has its ops console). The dev viewer is read-only and is not one.
+- A hosted service. Changed 2026-12-20: a management console is now in scope as the module `durable-agents-console` (approvals, agents, policies with previews, second review and scheduled changes, workflows, participants, audit and erasure); see [governance-console-plan.md](governance-console-plan.md). The commerce kit's ops console builds on it. The dev viewer stays read-only.
 - Its own model provider integrations (LangChain4j covers these)
 - Stream processing for agents, A2A support and a visual builder of its own
 - A Scala API (Java first; Scala users can call the Java API)
