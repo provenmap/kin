@@ -178,6 +178,10 @@ public final class Services {
     public void openTask(HumanTask task) {
         sharding.entityRefFor(TaskEntity.TYPE_KEY, task.taskId()).tell(new TaskEntity.Open(task));
         activity.publish("inbox", task.taskId(), "TaskOpened", Json.object().put("role", task.role())
+                .put("from", task.source() == null ? null : task.source().startsWith("workflow:")
+                        ? "workflow:" + task.source().substring(9).replaceFirst("/.*$", "")
+                        : task.source().startsWith("agent:") ? task.source().replaceFirst("/.*$", "") : null)
+                .put("to", task.assignee() != null ? task.assignee().toString() : "role:" + task.role())
                 .put("assignee", task.assignee() == null ? null : task.assignee().toString())
                 .put("kind", task.kind().name()).put("title", task.title()).put("source", task.source()));
         try {

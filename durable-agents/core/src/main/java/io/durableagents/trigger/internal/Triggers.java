@@ -108,7 +108,8 @@ public final class Triggers {
         }
         String by = "trigger:" + t.name();
         svc.activity.publish("trigger", t.name(), "TriggerFired", Json.object().put("target", t.target().name())
-                .put("name", t.targetName()).put("id", id));
+                .put("name", t.targetName()).put("id", id).put("from", "trigger:" + t.name())
+                .put("to", (t.target() == Trigger.Target.WORKFLOW ? "workflow:" : "agent:") + t.targetName()));
         if (t.target() == Trigger.Target.WORKFLOW) {
             JsonNode in = input;
             return svc.sharding().entityRefFor(WorkflowEntity.TYPE_KEY, id)

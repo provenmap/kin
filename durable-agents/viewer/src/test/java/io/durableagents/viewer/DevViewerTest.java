@@ -123,7 +123,15 @@ class DevViewerTest {
         HttpResponse<String> page = get("");
         assertThat(page.statusCode()).isEqualTo(200);
         assertThat(page.body()).contains("dev viewer");
-        assertThat(get("app.js").body()).contains("drawGraph");
+        assertThat(get("app.js").body()).contains("startRouter");
+        for (String module : List.of("ui", "router", "floor", "workflow", "session", "participants", "replay")) {
+            HttpResponse<String> js = get("js/" + module + ".js");
+            assertThat(js.statusCode()).as(module).isEqualTo(200);
+            assertThat(js.headers().firstValue("Content-Type").orElse("")).contains("javascript");
+        }
+        assertThat(get("js/workflow.js").body()).contains("drawGraph");
+        assertThat(get("js/app.css").statusCode()).isEqualTo(404);
+        assertThat(get("js/Missing.js").statusCode()).isEqualTo(404);
         assertThat(get("app.css").headers().firstValue("Content-Type").orElse("")).startsWith("text/css");
 
         JsonNode info = getJson("api/info");
@@ -145,6 +153,20 @@ class DevViewerTest {
 
         JsonNode cluster = getJson("api/cluster");
         assertThat(cluster.path("members").size()).isEqualTo(1);
+
+        // The floor: counters, 15 minutes of ten-second buckets, and live entities with their node and state.
+        JsonNode overview = getJson("api/overview");
+        assertThat(overview.path("members").size()).isEqualTo(1);
+        assertThat(overview.path("counters").path("workflowsRunning").asInt()).isEqualTo(1);
+        assertThat(overview.path("counters").path("tasksWaiting").asInt()).isEqualTo(1);
+        assertThat(overview.path("counters").path("tokensPerMinute").asLong()).isGreaterThan(0);
+        assertThat(overview.path("series").path("spendToday").size()).isEqualTo(90);
+        JsonNode hello = null;
+        for (JsonNode e : overview.path("entities")) if ("hello-1".equals(e.get(1).asText())) hello = e;
+        assertThat(hello).isNotNull();
+        assertThat(hello.get(0).asText()).isEqualTo("w");
+        assertThat(hello.get(2).asText()).isEqualTo(info.path("node").asText());
+        assertThat(hello.get(3).asText()).isEqualTo("waiting");
 
         HttpResponse<String> replay = http.send(HttpRequest.newBuilder(URI.create(base + "api/replays"))
                 .POST(HttpRequest.BodyPublishers.ofString("{\"target\":\"session\",\"agentType\":\"greeter\",\"sessionId\":\"v-1\",\"mode\":\"step\"}"))

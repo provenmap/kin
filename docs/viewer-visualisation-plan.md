@@ -1,6 +1,15 @@
 # Dev viewer visualisation: plan
 
-Status: proposal, 2026-12-19. Not built.
+Status: phase 1 built, 2026-12-19. Phases 2–5 not built yet.
+
+Phase 1, as built:
+- `app.js` is split into ES modules under `viewer/js/`: `ui.js`, `router.js`, `floor.js`, `workflow.js`, `session.js`, `participants.js` and `replay.js`. `app.js` stays as the entry point. The viewer serves `js/<name>.js` for plain lower-case names only.
+- The live floor replaces the Cluster tab, which is gone; `#cluster` opens the floor. Node bands carry the per-node counts and, in demo mode, **Stop node**. Entities whose node has left the cluster wait in a "No node yet" band until they start on another node.
+- `api/overview` returns the counters, 15 minutes of ten-second buckets per counter, cluster members, shard counts and every live entity as `[type, id, node, state, name, at, subjectId]`. The hub derives each entity's state from its activity notices. Counters cover only what the viewer's node has heard since it started; spend today counts from midnight UTC.
+- The live stream is batched: one server-sent event every 250 ms holds an array of notices.
+- Activity notices that move work now carry `from` and `to` (workflow started, step started, task assigned, task opened, tool call started, trigger fired; agent calls and hand-offs already did). The work map in phase 2 reads them.
+- Search covers ids, workflow and agent names, and subject ids. It does not search start input, since payloads can hold customer data.
+- `#/floor?simulate=N` draws N simulated entities on three fake nodes, with a working Stop node. With 1,000 entities the floor drew at 119 frames per second in Chromium on the development machine.
 
 The dev viewer is how people first see Durable Agents. This plan makes it show the whole system at once, show work moving between agents, people and robots, and make a node failure visible. It also covers the features in [agent-calls-plan.md](agent-calls-plan.md): calls between agents, hand-offs and call trees.
 

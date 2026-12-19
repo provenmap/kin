@@ -105,6 +105,9 @@ public final class DevViewer extends AllDirectives {
                 });
     }
 
+    /** Module files the page may load from js/: plain names only, so no path can leave the folder. */
+    private static final java.util.regex.Pattern MODULE = java.util.regex.Pattern.compile("[a-z][a-z0-9-]*\\.js");
+
     Route route() {
         return concat(
                 pathSingleSlash(() -> get(() -> resource("index.html", ContentTypes.TEXT_HTML_UTF8))),
@@ -112,11 +115,20 @@ public final class DevViewer extends AllDirectives {
                         ContentTypes.create(MediaTypes.APPLICATION_JAVASCRIPT, org.apache.pekko.http.javadsl.model.HttpCharsets.UTF_8)))),
                 path("app.css", () -> get(() -> resource("app.css",
                         ContentTypes.create(MediaTypes.TEXT_CSS, org.apache.pekko.http.javadsl.model.HttpCharsets.UTF_8)))),
+                path(PathMatchers.segment("js").slash(PathMatchers.segment(MODULE)), name -> get(() -> resource("js/" + name,
+                        ContentTypes.create(MediaTypes.APPLICATION_JAVASCRIPT, org.apache.pekko.http.javadsl.model.HttpCharsets.UTF_8)))),
                 pathPrefix("api", () -> concat(
                         path("info", () -> get(() -> json(info()))),
                         path("recent", () -> get(() -> json(hub.recentJson()))),
+                        path("overview", () -> get(() -> jsonAsync(overview()))),
+                        // Batched: at high traffic a page gets one message every 250 ms, not one per notice.
                         path("stream", () -> get(() -> completeOK(hub.stream()
-                                .map(a -> ServerSentEvent.create(Json.write(ActivityHub.json(a))))
+                                .groupedWithin(500, Duration.ofMillis(250))
+                                .map(batch -> {
+                                    ArrayNode arr = Json.mapper().createArrayNode();
+                                    for (var a : batch) arr.add(ActivityHub.json(a));
+                                    return ServerSentEvent.create(Json.write(arr));
+                                })
                                 .keepAlive(Duration.ofSeconds(15), ServerSentEvent::heartbeat), toEventStream()))),
                         path("cluster", () -> get(() -> jsonAsync(cluster()))),
                         pathPrefix("workflows", () -> concat(
@@ -152,6 +164,29 @@ public final class DevViewer extends AllDirectives {
         return Json.object().put("node", Cluster.get(system).selfMember().address().toString())
                 .put("demoMode", options.demoMode()).put("title", options.title())
                 .put("agents", String.join(", ", runtime.registry().types()));
+    }
+
+    /** The live floor: cluster members, the hub's counters and live entities, and shard counts per node. */
+    private CompletionStage<JsonNode> overview() {
+        ObjectNode out = hub.overviewJson();
+        out.put("self", Cluster.get(system).selfMember().address().toString()).put("demoMode", options.demoMode());
+        ArrayNode members = out.putArray("members");
+        var state = Cluster.get(system).state();
+        java.util.Set<String> unreachable = new java.util.HashSet<>();
+        state.getUnreachable().forEach(m -> unreachable.add(m.address().toString()));
+        for (Member m : state.getMembers()) {
+            ObjectNode o = members.addObject().put("address", m.address().toString()).put("status", m.status().toString())
+                    .put("unreachable", unreachable.contains(m.address().toString()));
+            ArrayNode roles = o.putArray("roles");
+            m.getRoles().forEach(r -> { if (!r.startsWith("dc-")) roles.add(r); });
+        }
+        CompletableFuture<JsonNode> sessions = shardStats(AgentSessionEntity.TYPE_KEY.name(), AgentSessionEntity.TYPE_KEY);
+        CompletableFuture<JsonNode> workflows = shardStats(WorkflowEntity.TYPE_KEY.name(), WorkflowEntity.TYPE_KEY);
+        return sessions.thenCombine(workflows, (s, w) -> {
+            out.set("sessionCounts", s);
+            out.set("workflowCounts", w);
+            return out;
+        });
     }
 
     private CompletionStage<JsonNode> cluster() {

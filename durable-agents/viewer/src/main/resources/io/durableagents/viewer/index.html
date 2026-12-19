@@ -17,13 +17,19 @@
     <span class="sub">dev viewer · read-only</span>
   </div>
   <nav class="tabs" role="tablist">
-    <button role="tab" data-tab="workflows" class="active">Workflows</button>
-    <button role="tab" data-tab="cluster">Cluster</button>
-    <button role="tab" data-tab="sessions">Sessions</button>
-    <button role="tab" data-tab="participants">Participants</button>
-    <button role="tab" data-tab="replay">Replay</button>
+    <button role="tab" data-tab="floor" class="active" title="Live floor (1)">Floor</button>
+    <button role="tab" data-tab="workflows" title="Workflows (2)">Workflows</button>
+    <button role="tab" data-tab="sessions" title="Sessions (3)">Sessions</button>
+    <button role="tab" data-tab="participants" title="Participants (4)">Participants</button>
+    <button role="tab" data-tab="replay" title="Replay (5)">Replay</button>
   </nav>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search ids, names, subjects  /" aria-label="Search" autocomplete="off">
+    <ul id="search-results" hidden></ul>
+  </div>
   <div class="status">
+    <button id="pause" class="hbtn" type="button" aria-pressed="false" title="Hold the screen still (p)">Pause</button>
+    <button id="theme" class="hbtn" type="button" aria-pressed="false" title="Projector theme: dark, larger text (t)">Projector</button>
     <span id="demo" class="badge warn" hidden>demo mode</span>
     <span id="node" class="mono dim"></span>
     <span id="live" class="live off" title="Live feed">●</span>
@@ -31,7 +37,30 @@
 </header>
 
 <main>
-  <section id="tab-workflows" class="tab active">
+  <section id="tab-floor" class="tab active">
+    <div class="detail wide floor">
+      <div id="floor-counters" class="counters"></div>
+      <div class="floor-head">
+        <div class="legend">
+          <span><i class="sw running"></i>running</span>
+          <span><i class="sw waiting"></i>waiting for a person, system, robot or timer</span>
+          <span><i class="sw retrying"></i>retrying</span>
+          <span><i class="sw failed"></i>failed</span>
+          <span><i class="sw finished"></i>finished</span>
+          <span><i class="sw idle"></i>idle</span>
+          <span><i class="sw ring"></i>just moved to another node</span>
+        </div>
+        <span id="floor-sim" class="badge warn" hidden>simulation</span>
+      </div>
+      <p id="floor-note" class="hint"></p>
+      <div class="floor-wrap">
+        <canvas id="floor-canvas" aria-label="Every live session, workflow instance and robot, by cluster node"></canvas>
+        <div id="floor-tip" class="tip" hidden></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-workflows" class="tab">
     <aside class="list">
       <div class="list-head">Workflow instances <span id="wf-count" class="dim"></span></div>
       <ul id="wf-list"></ul>
@@ -69,16 +98,6 @@
           <tbody></tbody>
         </table>
       </div>
-    </div>
-  </section>
-
-  <section id="tab-cluster" class="tab">
-    <div class="detail wide">
-      <div class="detail-head">
-        <h2>Cluster</h2>
-        <span class="dim" id="cluster-note">Each node, and the sessions and workflow instances it holds. Entities move when a node stops.</span>
-      </div>
-      <div id="nodes" class="nodes"></div>
     </div>
   </section>
 
@@ -193,6 +212,11 @@
   <ol id="log"></ol>
 </footer>
 
-<script src="app.js"></script>
+<div id="keys" class="keys" hidden role="dialog" aria-label="Keyboard shortcuts">
+  <b>Keys</b>
+  <div><kbd>1</kbd>–<kbd>5</kbd> views · <kbd>/</kbd> search · <kbd>p</kbd> pause · <kbd>t</kbd> projector theme · <kbd>?</kbd> this list · <kbd>Esc</kbd> close</div>
+</div>
+
+<script type="module" src="app.js"></script>
 </body>
 </html>

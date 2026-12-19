@@ -344,7 +344,9 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
                 String who = c.participant() != null ? c.participant() : "role|" + fallbackRole(t, node);
                 storeAndPersist(List.of(), List.of(new TaskAssigned(t.stepKey(), who, c.reason(), now())), ns -> {
                     publish("TaskAssigned", Json.object().put("stepKey", t.stepKey()).put("nodeId", node.id())
-                            .put("participant", who).put("reason", c.reason()));
+                            .put("participant", who).put("reason", c.reason())
+                            .put("from", "workflow:" + s.workflowId())
+                            .put("to", who == null ? null : who.startsWith("role|") ? "role:" + who.substring(5) : who));
                     offer(ns, ns.token(t.stepKey()), node);
                 });
                 yield Effect().none();
@@ -605,7 +607,12 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
         storeAndPersist(toStore,
                 List.of(ev), ns -> {
                     if (start.replyTo() != null) start.replyTo().tell(new StartAck(true, sp.version(), null));
-                    publish("WorkflowStarted", Json.object().put("version", sp.version()));
+                    publish("WorkflowStarted", Json.object().put("version", sp.version())
+                            .put("subjectId", start.subjectId()).put("startedBy", start.startedBy())
+                            .put("from", start.startedBy() == null ? null
+                                    : start.startedBy().replaceFirst("^trigger:([^/]+).*$", "trigger:$1")
+                                            .replaceFirst("^plan:.*$", "workflow:" + sp.id()))
+                            .put("to", "workflow:" + sp.id()));
                 });
         return Effect().none();
     }
@@ -825,7 +832,8 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
                 instanceId + "/" + t.stepKey(), taskId, dueAt, at);
         storeAndPersist(List.of(ref.payload(s.subjectId(), input)), List.of(ev), ns -> {
             publish("StepStarted", Json.object().put("stepKey", t.stepKey()).put("nodeId", node.id())
-                    .put("type", node.type()).put("attempt", t.attempt()).put("branch", t.branch()));
+                    .put("type", node.type()).put("attempt", t.attempt()).put("branch", t.branch())
+                    .put("from", "workflow:" + s.workflowId()).put("to", stepTarget(node)));
             issue(ns, ns.token(t.stepKey()), node);
         });
     }
@@ -1454,6 +1462,18 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
     private void armRetry(Instant at) {
         long ms = Math.max(10, Duration.between(now(), at).toMillis());
         timers.startSingleTimer("retry", new RetryTick(), Duration.ofMillis(ms));
+    }
+
+    /** Who a step hands work to, for the viewer's work map; null for steps that stay inside the workflow. */
+    private static String stepTarget(NodeSpec node) {
+        return switch (node.type()) {
+            case "agent", "plan" -> node.agent() == null ? null : "agent:" + node.agent();
+            case "tool" -> "tool:" + node.tool();
+            case "human" -> "role:" + node.role();
+            case "external" -> "system:" + node.system();
+            case "subflow" -> "workflow:" + node.workflow();
+            default -> null;
+        };
     }
 
     private void publish(String kind, ObjectNode data) {

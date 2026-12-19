@@ -333,7 +333,7 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
                 def.skillSet());
         storeAndPersist(List.of(ref.payload(subject, inputBody)), List.of(ev), ns -> publish("TurnStarted",
                 Json.object().put("turnId", c.turnId()).put("agentVersion", def.version()).put("model", model)
-                        .put("skills", String.join(", ", def.skillSet()))));
+                        .put("skills", String.join(", ", def.skillSet())).put("subjectId", subject)));
     }
 
     private Effect<SessionEvent, SessionState> onDecide(SessionState s, Decide c) {
@@ -1149,7 +1149,8 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
                 execArgsRef, item.attempt(), now());
         storeAndPersist(List.of(), List.of(ev), ns -> {
             publish("ToolCallStarted", Json.object().put("turnId", t.turnId()).put("tool", item.tool())
-                    .put("callId", callId).put("idempotent", idempotent));
+                    .put("callId", callId).put("idempotent", idempotent)
+                    .put("from", "agent:" + agentType).put("to", "tool:" + item.tool()));
             issueTool(ns.turn(), def, ns.turn().tool(item.toolCallId()), callId, execArgsRef);
         });
     }
