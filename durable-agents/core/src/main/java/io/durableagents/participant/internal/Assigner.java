@@ -36,6 +36,8 @@ public final class Assigner {
     private final ExpressionEngine expressions;
     private final AssignmentPolicy policy;
     private final Duration timeout;
+    /** Participants that get no new tasks, such as robots an operator paused. */
+    public volatile java.util.function.Predicate<ParticipantId> paused = id -> false;
 
     public Assigner(ClusterSharding sharding, PresenceStore presence, ExpressionEngine expressions,
                     AssignmentPolicy policy, Duration timeout) {
@@ -78,7 +80,8 @@ public final class Assigner {
                 declined++;
                 continue;
             }
-            if (id.kind() != ParticipantId.Kind.AGENT && presence.known(id) && presence.get(id).state() != Presence.State.AVAILABLE) {
+            if (paused.test(id) || (id.kind() != ParticipantId.Kind.AGENT && presence.known(id)
+                    && presence.get(id).state() != Presence.State.AVAILABLE)) {
                 away++;
                 continue;
             }

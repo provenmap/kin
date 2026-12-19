@@ -443,17 +443,101 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
                     c.replyTo().tell(new Ack(false, "The workflow is not running"));
                     yield Effect().none();
                 }
-                List<String> openTasks = new ArrayList<>();
-                for (Token t : s.tokens()) if (t.taskId() != null) openTasks.add(t.taskId());
+                List<Token> open = new ArrayList<>(s.tokens());
                 storeAndPersist(List.of(), List.of(new WorkflowCancelled(c.by(), c.reason(), now())), ns -> {
-                    for (String id : openTasks) svc.closeTask(id, c.by());
+                    for (Token t : open) stopStepWork(t, c.by(), "the workflow was cancelled: " + c.reason());
                     c.replyTo().tell(new Ack(true, null));
                     onFinished(ns);
                 });
                 yield Effect().none();
             }
+            case RetryStep c -> {
+                Token t = s.token(c.stepKey());
+                String refused = operable(s, t, c.stepKey());
+                if (refused != null) {
+                    c.replyTo().tell(new Ack(false, refused));
+                    yield Effect().none();
+                }
+                NodeSpec node = node(t.nodeId());
+                stopStepWork(t, c.by(), "retried by " + c.by() + ": " + c.reason());
+                Instant at = now();
+                storeAndPersist(List.of(), List.of(new StepFailed(t.stepKey(), node.id(), t.branch(), t.attempt(),
+                        "OPERATOR_RETRY", "Retried by " + c.by() + ": " + c.reason(), true, at, null, false, at)), ns -> {
+                    publish("StepRetried", Json.object().put("stepKey", t.stepKey()).put("nodeId", node.id())
+                            .put("by", c.by()).put("reason", c.reason()));
+                    c.replyTo().tell(new Ack(true, "Step " + t.stepKey() + " starts again as attempt " + (t.attempt() + 2)));
+                });
+                yield Effect().none();
+            }
+            case SkipStep c -> {
+                Token t = s.token(c.stepKey());
+                String refused = operable(s, t, c.stepKey());
+                if (refused != null) {
+                    c.replyTo().tell(new Ack(false, refused));
+                    yield Effect().none();
+                }
+                NodeSpec node = node(t.nodeId());
+                if (Set.of("decision", "parallel", "join", "end", "fail").contains(node.type())) {
+                    c.replyTo().tell(new Ack(false, "A " + node.type() + " node can't be skipped"));
+                    yield Effect().none();
+                }
+                stopStepWork(t, c.by(), "skipped by " + c.by() + ": " + c.reason());
+                JsonNode output = c.output() == null ? Json.object() : c.output();
+                finishStep(s, t, node, output, ns -> {
+                    publish("StepSkipped", Json.object().put("stepKey", t.stepKey()).put("nodeId", node.id())
+                            .put("by", c.by()).put("reason", c.reason()));
+                    c.replyTo().tell(new Ack(true, "Step " + t.stepKey() + " finished with the given output"));
+                });
+                yield Effect().none();
+            }
             default -> Effect().unhandled();
         };
+    }
+
+    /** Why an operator can't retry or skip this step now, or null when they can. */
+    private static String operable(WorkflowState s, Token t, String stepKey) {
+        if (!s.running()) return "The workflow is not running";
+        if (t == null) return "No step " + stepKey + " is running or waiting in this workflow";
+        if (t.status() != TokenStatus.STARTED && t.status() != TokenStatus.WAITING_RETRY
+                && t.status() != TokenStatus.OUTCOME_UNKNOWN) {
+            return "Step " + stepKey + " is " + t.status() + "; only running or waiting steps can be retried or skipped";
+        }
+        return null;
+    }
+
+    /**
+     * Stops whatever a step started: cancels its agent turn, closes its task, takes back a robot's task, and
+     * cancels a plan's or subflow's child instance. Late answers are ignored because the attempt no longer matches.
+     */
+    private void stopStepWork(Token t, String by, String reason) {
+        timers.cancel("timeout-" + t.stepKey());
+        if (t.status() != TokenStatus.STARTED && t.status() != TokenStatus.OUTCOME_UNKNOWN) return;
+        NodeSpec node = node(t.nodeId());
+        if (t.taskId() != null) svc.closeTask(t.taskId(), by);
+        String turnId = instanceId + "/" + t.stepKey() + "/a" + t.attempt();
+        switch (node.type()) {
+            case "agent" -> {
+                String sessionId = "step".equals(node.session()) ? instanceId + "/" + t.stepKey() : instanceId;
+                svc.cancelTurn(node.agent(), sessionId, turnId, by, reason);
+            }
+            case "task" -> {
+                if (t.assignee() == null || t.assignee().startsWith("role|")) break;
+                io.durableagents.participant.ParticipantId p = io.durableagents.participant.ParticipantId.parse(t.assignee());
+                if (p.kind() == io.durableagents.participant.ParticipantId.Kind.AGENT) {
+                    svc.cancelTurn(p.id(), instanceId + "/" + t.stepKey(), turnId, by, reason);
+                } else if (p.kind() == io.durableagents.participant.ParticipantId.Kind.ROBOT && t.taskId() != null) {
+                    svc.cancelRobotTask(p.id(), t.taskId());
+                }
+            }
+            case "plan" -> {
+                if ("RUNNING".equals(t.phase())) {
+                    svc.sharding().entityRefFor(TYPE_KEY, planChildId(t)).tell(new Cancel(by, reason, ctx.getSystem().ignoreRef()));
+                }
+            }
+            case "subflow" -> svc.sharding().entityRefFor(TYPE_KEY, instanceId + "~" + t.stepKey())
+                    .tell(new Cancel(by, reason, ctx.getSystem().ignoreRef()));
+            default -> { }
+        }
     }
 
     /** The token of a running step, if it matches; null for a stale or repeated message. */

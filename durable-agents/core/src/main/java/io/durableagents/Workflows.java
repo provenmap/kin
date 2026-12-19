@@ -157,6 +157,21 @@ public final class Workflows {
     }
 
     /** Makes the instance's entity throw, to show recovery. Only when {@code durable-agents.allow-simulated-crash = on}. */
+    /** Stops a running or waiting step and starts it again now, as a new attempt. */
+    public CompletionStage<Tasks.DecisionResult> retryStep(String instanceId, String stepKey, String by, String reason) {
+        return svc.sharding().entityRefFor(WorkflowEntity.TYPE_KEY, instanceId)
+                .<WorkflowCommand.Ack>ask(r -> new WorkflowCommand.RetryStep(stepKey, by, reason, r), svc.askTimeout)
+                .thenApply(a -> new Tasks.DecisionResult(a.accepted(), a.message()));
+    }
+
+    /** Stops a running or waiting step and finishes it with {@code output}, as if the step had produced it. */
+    public CompletionStage<Tasks.DecisionResult> skipStep(String instanceId, String stepKey, JsonNode output, String by,
+                                                          String reason) {
+        return svc.sharding().entityRefFor(WorkflowEntity.TYPE_KEY, instanceId)
+                .<WorkflowCommand.Ack>ask(r -> new WorkflowCommand.SkipStep(stepKey, output, by, reason, r), svc.askTimeout)
+                .thenApply(a -> new Tasks.DecisionResult(a.accepted(), a.message()));
+    }
+
     public void simulateCrash(String instanceId) {
         instance(instanceId).tell(new WorkflowCommand.SimulateCrash());
     }

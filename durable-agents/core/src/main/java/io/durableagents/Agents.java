@@ -98,7 +98,13 @@ public final class Agents {
 
     /** Pauses every session of this agent type before its next model call. */
     public CompletionStage<AgentControlEntity.Status> pause(String agentType, String by) {
-        return control(agentType).ask(r -> new AgentControlEntity.Pause(by, "operator", r), svc.askTimeout);
+        return pause(agentType, by, "operator");
+    }
+
+    /** Pauses every session of this agent type before its next model call, recording why. */
+    public CompletionStage<AgentControlEntity.Status> pause(String agentType, String by, String reason) {
+        return control(agentType).ask(r -> new AgentControlEntity.Pause(by, reason == null ? "operator" : reason, r),
+                svc.askTimeout);
     }
 
     public CompletionStage<AgentControlEntity.Status> resume(String agentType, String by) {

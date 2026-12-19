@@ -161,6 +161,18 @@ Skills group tools with their instructions and settings. Profiles share skills, 
 
 Every hook decision is recorded as a `HookApplied` event, and each turn records the skills it ran with. A skill marked `onDemand()` is only listed in the prompt. The model loads it with `use_skill` when a case needs it. See [agent-skills-plan.md](docs/agent-skills-plan.md) and [agent-calls-plan.md](docs/agent-calls-plan.md) for what is built.
 
+`runtime.governance()` holds the controls people use to run the application. Each one checks the caller's role and scope and writes an audit entry. A policy changed while the cluster runs sets autonomy, approval rules, limits, budgets, tool and model switches, skill settings and rollouts:
+
+```java
+Principal ola = Principal.of("ola", RoleGrant.of(ConsoleRole.OPERATOR));
+governance.pauseAgent(ola, "returns-assistant", "refund spike");
+governance.retryStep(ola, "return-R-1", stepKey, "carrier API was down");
+governance.changePolicy(admin, List.of(new PolicyChange.SetAutonomy("returns-assistant", Autonomy.APPROVE)), -1, "new prompt");
+governance.audit(admin, AuditQuery.lastDays(7).by("ola"));
+```
+
+See [governance-console-plan.md](docs/governance-console-plan.md) for what is built.
+
 [Main.java](durable-agents/example/src/main/java/io/durableagents/example/Main.java) shows a full setup, including cluster configuration. The workflow spec is [return-request.json](durable-agents/example/src/main/resources/io/durableagents/example/return-request.json).
 
 ## Where this differs from the spec

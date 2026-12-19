@@ -66,7 +66,31 @@ public final class Triggers {
                 "trigger:" + t.name() + "/" + slot);
     }
 
+    /** Starts a schedule trigger's run now, outside its schedule. Works while the trigger is paused. */
+    public CompletionStage<?> runNow(String name, String by) {
+        Trigger t = byName.get(name);
+        if (t == null) return CompletableFuture.failedFuture(new IllegalArgumentException("No trigger named " + name));
+        if (t.kind() != Trigger.Kind.SCHEDULE) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException(
+                    "Only schedule triggers can run now; " + name + " waits for " + t.eventType() + " events"));
+        }
+        Instant slot = svc.clock.instant().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        ObjectNode ctx = Json.object();
+        ctx.set("schedule", Json.object().put("name", t.name()).put("at", slot.toString()).put("runBy", by));
+        return fire(t, ctx, t.name() + "|now|" + slot, Json.object().put("scheduledAt", slot.toString()).put("runBy", by),
+                "trigger:" + t.name() + "/now/" + slot, true);
+    }
+
     private CompletionStage<?> fire(Trigger t, JsonNode ctx, String defaultId, JsonNode defaultInput, String turnId) {
+        return fire(t, ctx, defaultId, defaultInput, turnId, false);
+    }
+
+    private CompletionStage<?> fire(Trigger t, JsonNode ctx, String defaultId, JsonNode defaultInput, String turnId,
+                                    boolean evenIfPaused) {
+        if (!evenIfPaused && svc.policy.current().triggerPaused(t.name())) {
+            svc.activity.publish("trigger", t.name(), "TriggerSkipped", Json.object().put("reason", "paused"));
+            return CompletableFuture.completedFuture(null);
+        }
         String id;
         JsonNode input;
         String subject;

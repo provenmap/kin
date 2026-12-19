@@ -81,6 +81,8 @@ public final class Services {
     public final Assigner assigner;
     public final io.durableagents.trigger.internal.Triggers triggers;
     public final io.durableagents.skill.SkillRegistry skills;
+    /** This node's copy of the live policy. */
+    public final io.durableagents.governance.internal.PolicyCache policy;
     /** Skill settings set while running, such as from the console's policy; read at every turn. */
     public volatile io.durableagents.skill.SkillSettingsSource skillSettings = io.durableagents.skill.SkillSettingsSource.NONE;
 
@@ -94,14 +96,15 @@ public final class Services {
                     Clock clock, Map<String, ExternalTaskHandler> externalHandlers, Duration sessionIdleTimeout,
                     Duration askTimeout, boolean allowSimulatedCrash, PersonDirectory people,
                     AssignmentPolicy assignmentPolicy, io.durableagents.trigger.internal.Triggers triggers,
-                    io.durableagents.skill.SkillRegistry skills) {
+                    io.durableagents.skill.SkillRegistry skills, io.durableagents.governance.internal.PolicyCache policy) {
         this.system = system;
         this.agents = agents;
         this.tools = tools;
         this.models = models;
         this.prices = prices;
         this.payloads = payloads;
-        this.approvals = approvals;
+        this.policy = policy;
+        this.approvals = new io.durableagents.governance.internal.PolicyApprovals(approvals, policy);
         this.expressions = expressions;
         this.listener = listener;
         this.activity = activity;
@@ -116,7 +119,10 @@ public final class Services {
         this.presence = new PresenceStore(system);
         this.robotQueueLimit = system.settings().config().getDuration("durable-agents.robot-offline-queue-limit");
         this.people = people;
-        this.assigner = new Assigner(sharding, presence, expressions, assignmentPolicy, askTimeout);
+        this.assigner = new Assigner(sharding, presence, expressions,
+                new io.durableagents.governance.internal.PolicyAssignment(assignmentPolicy, policy), askTimeout);
+        this.assigner.paused = id -> id.kind() == io.durableagents.participant.ParticipantId.Kind.ROBOT
+                && policy.current().robotPaused(id.id());
         this.triggers = triggers;
         this.skills = skills;
         triggers.bind(this);
@@ -132,6 +138,8 @@ public final class Services {
         for (io.durableagents.skill.ResolvedSkill rs : def.resolvedSkills()) {
             com.fasterxml.jackson.databind.node.ObjectNode one = rs.settings() == null ? Json.object()
                     : ((com.fasterxml.jackson.databind.node.ObjectNode) rs.settings()).deepCopy();
+            com.fasterxml.jackson.databind.JsonNode fromPolicy = policy.current().skillSettingsOf(def.type(), rs.id());
+            if (fromPolicy != null) one.setAll((com.fasterxml.jackson.databind.node.ObjectNode) fromPolicy);
             com.fasterxml.jackson.databind.JsonNode over = skillSettings.settingsFor(def.type(), rs.id());
             if (over != null && over.isObject()) one.setAll((com.fasterxml.jackson.databind.node.ObjectNode) over);
             flat.setAll(one);
@@ -139,6 +147,26 @@ public final class Services {
         }
         flat.set("skills", bySkill);
         return flat;
+    }
+
+    /** The budget for this agent: the policy's, if it sets one, else the declared one. */
+    public io.durableagents.agent.Budget budgetFor(io.durableagents.agent.AgentDefinition def) {
+        io.durableagents.agent.Budget b = policy.current().budgetOf(def.type());
+        return b != null ? b : def.budget();
+    }
+
+    /** The rule for one agent calling another: the policy's rules and switches, not autonomy. */
+    public io.durableagents.approval.ApprovalRule agentCallRule(String agentType, String tool,
+                                                               io.durableagents.approval.ApprovalRule declared) {
+        return ((io.durableagents.governance.internal.PolicyApprovals) approvals).ruleForAgentCall(agentType, tool, declared);
+    }
+
+    public boolean toolOff(String agentType, String tool) {
+        return policy.current().switchOf(agentType, tool) == io.durableagents.governance.ToolSwitch.OFF;
+    }
+
+    public boolean modelBlocked(String model) {
+        return policy.current().blocks(model);
     }
 
     public ClusterSharding sharding() {

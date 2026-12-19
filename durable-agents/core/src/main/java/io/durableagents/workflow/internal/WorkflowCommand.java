@@ -65,6 +65,13 @@ public sealed interface WorkflowCommand extends JsonSerializable {
 
     record Cancel(String by, String reason, ActorRef<Ack> replyTo) implements WorkflowCommand {}
 
+    /** Stops a running or waiting step and starts it again now, as a new attempt. */
+    record RetryStep(String stepKey, String by, String reason, ActorRef<Ack> replyTo) implements WorkflowCommand {}
+
+    /** Stops a running or waiting step and finishes it with {@code output}, as if it had produced it. */
+    record SkipStep(String stepKey, JsonNode output, String by, String reason, ActorRef<Ack> replyTo)
+            implements WorkflowCommand {}
+
     /** Throws inside the entity, for tests and demos of recovery. Ignored unless enabled in config. */
     record SimulateCrash() implements WorkflowCommand {}
 

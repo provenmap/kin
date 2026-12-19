@@ -1,0 +1,81 @@
+package io.durableagents.governance.internal;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.durableagents.approval.ApprovalMode;
+import io.durableagents.approval.ApprovalPolicy;
+import io.durableagents.approval.ApprovalRule;
+import io.durableagents.governance.Policy;
+import io.durableagents.governance.ToolSwitch;
+import io.durableagents.json.Json;
+
+/**
+ * The approval policy the runtime uses: the live {@link Policy} decides first, then the application's own
+ * {@link ApprovalPolicy} sees the result and may make it stricter, never looser.
+ *
+ * <p>For a tool call: a rule the policy sets for the tool wins; otherwise the agent's autonomy level turns the
+ * declared rule into SUGGEST (propose only), APPROVE (always ask), LIMITED (as declared) or FULL (never ask). A tool
+ * switched to ASK always asks. Calls to other agents get the policy's rules and switches, but not autonomy.
+ */
+public final class PolicyApprovals implements ApprovalPolicy {
+
+    private final ApprovalPolicy app;
+    private final PolicyCache cache;
+
+    public PolicyApprovals(ApprovalPolicy app, PolicyCache cache) {
+        this.app = app == null ? ApprovalPolicy.DECLARED : app;
+        this.cache = cache;
+    }
+
+    @Override
+    public ApprovalRule ruleFor(String agentType, String toolName, ApprovalRule declared) {
+        return decide(agentType, toolName, declared, true);
+    }
+
+    /** The rule for a call to another agent: the policy's rules and switches apply, autonomy does not. */
+    public ApprovalRule ruleForAgentCall(String agentType, String toolName, ApprovalRule declared) {
+        return decide(agentType, toolName, declared, false);
+    }
+
+    private ApprovalRule decide(String agentType, String toolName, ApprovalRule declared, boolean autonomy) {
+        Policy p = cache.current();
+        ApprovalRule base = declared == null ? ApprovalRule.never() : declared;
+        String role = base.role() != null ? base.role() : p.approver();
+        ApprovalRule rule = p.ruleOf(agentType, toolName);
+        if (rule == null) {
+            rule = !autonomy ? base : switch (p.autonomyOf(agentType)) {
+                case SUGGEST -> keepTimeout(ApprovalRule.proposeOnly(role), base);
+                case APPROVE -> base.mode() == ApprovalMode.PROPOSE_ONLY ? base : keepTimeout(ApprovalRule.always(role), base);
+                case LIMITED -> base;
+                case FULL -> ApprovalRule.never();
+            };
+        }
+        if (p.switchOf(agentType, toolName) == ToolSwitch.ASK && rank(rule) < rank(ApprovalRule.always(role))) {
+            rule = keepTimeout(ApprovalRule.always(rule.role() != null ? rule.role() : role), base);
+        }
+        ApprovalRule appRule = app.ruleFor(agentType, toolName, rule);
+        return appRule != null && rank(appRule) >= rank(rule) ? appRule : rule;
+    }
+
+    private static ApprovalRule keepTimeout(ApprovalRule r, ApprovalRule base) {
+        return base.timeout() == null ? r : r.withTimeout(base.timeout(), base.escalateTo());
+    }
+
+    static int rank(ApprovalRule r) {
+        return switch (r.mode()) {
+            case NEVER_ASK -> 0;
+            case ASK_ABOVE_LIMIT -> 1;
+            case ALWAYS_ASK -> 2;
+            case PROPOSE_ONLY -> 3;
+        };
+    }
+
+    @Override
+    public JsonNode limits(String agentType) {
+        ObjectNode out = Json.object();
+        JsonNode own = app.limits(agentType);
+        if (own != null && own.isObject()) out.setAll((ObjectNode) own);
+        out.setAll(cache.current().limitsOf(agentType));
+        return out;
+    }
+}

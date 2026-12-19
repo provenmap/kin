@@ -1,6 +1,16 @@
 # Governance console: plan
 
-Status: proposal, 2026-12-19. Not built.
+Status: phase 0 (core) built 2026-12-19. Where the build differs from this plan:
+- The controls are a Java API, `runtime.governance()`. Each method takes a `Principal`, checks its role and scope, requires a reason where the action needs one, and writes an audit entry. The HTTP API and `ConsoleAuth` come with the console module in phase 1.
+- The policy cache gets each new version over a cluster topic, the same way the agent control cache does, and loads the current policy at start. It does not use Distributed Data.
+- The audit log is an `AuditLog` interface. The default keeps one journal entity per day, so it is as durable as the journal and needs no extra table. A search covers at most 92 days.
+- Autonomy applies to tool calls only, not to calls to other agents. A rule the policy sets for a tool takes precedence over the autonomy level. The application's own `ApprovalPolicy` sees the result and can only make it stricter.
+- Pausing a trigger or a robot is stored in the policy, so the pause survives restarts and reaches every node. A paused schedule trigger skips its runs; "run now" works while it is paused.
+- A policy budget replaces the declared budget. A policy assignment for a workflow or node replaces the application's `AssignmentPolicy`, still within the node's own kinds.
+- A blocked model is replaced by its fallback when a turn starts. A turn with no usable model fails with `MODEL_BLOCKED`.
+- Retry and skip work on steps that are running or waiting. A failed instance can't be retried; start a new one. Both actions stop the step's work: they cancel its agent turn, close its task, take back a robot's task, and cancel a child instance. Cancelling a workflow does the same for every open step.
+- Reassigning moves a task to a person or back to a role's inbox. A task given to an agent or robot is moved with retry instead.
+- Not built yet: the read tables (projections), previews, and the indicator showing when every node has a policy change. These come with the console screens that use them (phases 1 and 2).
 
 A web console, shipped as a new module `durable-agents-console`. In it, people who run an application built on Durable Agents can:
 - see what needs them

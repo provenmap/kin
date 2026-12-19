@@ -64,14 +64,25 @@ public final class DurableAgents {
     private final Tasks tasks;
     private final Directory directory;
     private final Replay replay;
+    private final io.durableagents.governance.Governance governance;
 
-    private DurableAgents(Services services) {
+    private DurableAgents(Services services, io.durableagents.governance.AuditLog audit) {
         this.services = services;
         this.agents = new Agents(services);
         this.workflows = new Workflows(services);
         this.tasks = new Tasks(services);
         this.directory = new Directory(services);
         this.replay = new Replay(services);
+        this.governance = new io.durableagents.governance.Governance(this, audit != null ? audit
+                : new io.durableagents.governance.internal.JournalAuditLog(services.sharding(), services.askTimeout));
+    }
+
+    /**
+     * The controls people use to run the application (pause, cancel, retry, approve, change the policy), each
+     * checked against the caller's roles and written to the audit log.
+     */
+    public io.durableagents.governance.Governance governance() {
+        return governance;
     }
 
     public static Builder builder(ActorSystem<?> system) {
@@ -159,9 +170,16 @@ public final class DurableAgents {
         private final java.util.List<io.durableagents.trigger.Trigger> triggers = new java.util.ArrayList<>();
         private final java.util.List<io.durableagents.trigger.EventSource> eventSources = new java.util.ArrayList<>();
         private final java.util.List<Services.Fleet> fleets = new java.util.ArrayList<>();
+        private io.durableagents.governance.AuditLog auditLog;
 
         private Builder(ActorSystem<?> system) {
             this.system = system;
+        }
+
+        /** Where control actions are recorded. Defaults to one journal entity per day. */
+        public Builder auditLog(io.durableagents.governance.AuditLog log) {
+            this.auditLog = log;
+            return this;
         }
 
         /** Registers an agent version. One that uses profiles or skills is resolved when the runtime starts. */
@@ -327,10 +345,11 @@ public final class DurableAgents {
             }
             ActivityFeed activity = new ActivityFeed(system);
             AgentControlCache control = new AgentControlCache(system);
+            io.durableagents.governance.internal.PolicyCache policy = new io.durableagents.governance.internal.PolicyCache(system);
             Services svc = new Services(system, agents, tools, models, prices,
                     payloads != null ? payloads : new InMemoryPayloadStore(), approvals, expressions, listener, activity,
                     telemetry != null ? telemetry : new Telemetry(), control, clock, external, idle, ask, crash, people,
-                    assignmentPolicy, new io.durableagents.trigger.internal.Triggers(triggers), skills);
+                    assignmentPolicy, new io.durableagents.trigger.internal.Triggers(triggers), skills, policy);
 
             ClusterSharding sharding = ClusterSharding.get(system);
             ClusterShardingSettings remember = ClusterShardingSettings.create(system).withRememberEntities(true)
@@ -354,6 +373,12 @@ public final class DurableAgents {
                     ec -> io.durableagents.robot.internal.RobotEntity.create(ec.getEntityId(), svc));
             Entity<SpecEntity.Command, ?> specs = Entity.of(SpecEntity.TYPE_KEY, ec -> SpecEntity.create(ec.getEntityId()));
             Entity<EventWaitEntity.Command, ?> waits = Entity.of(EventWaitEntity.TYPE_KEY, ec -> EventWaitEntity.create(ec.getEntityId()));
+            Entity<io.durableagents.governance.internal.PolicyEntity.Command, ?> policies = Entity.of(
+                    io.durableagents.governance.internal.PolicyEntity.TYPE_KEY,
+                    ec -> io.durableagents.governance.internal.PolicyEntity.create(policy::publish, activity));
+            Entity<io.durableagents.governance.internal.AuditDayEntity.Command, ?> audits = Entity.of(
+                    io.durableagents.governance.internal.AuditDayEntity.TYPE_KEY,
+                    ec -> io.durableagents.governance.internal.AuditDayEntity.create(ec.getEntityId()));
             if (role != null) {
                 sessions = sessions.withRole(role);
                 workflows = workflows.withRole(role);
@@ -367,6 +392,8 @@ public final class DurableAgents {
                 robots = robots.withRole(role);
                 specs = specs.withRole(role);
                 waits = waits.withRole(role);
+                policies = policies.withRole(role);
+                audits = audits.withRole(role);
             }
             sharding.init(sessions);
             sharding.init(workflows);
@@ -380,6 +407,9 @@ public final class DurableAgents {
             sharding.init(robots);
             sharding.init(specs);
             sharding.init(waits);
+            sharding.init(policies);
+            sharding.init(audits);
+            policy.load(system, ask);
 
             // Fill this node's copy of each agent type's operator status.
             for (String type : agents.types()) {
@@ -406,7 +436,7 @@ public final class DurableAgents {
                 }
             }
             for (Services.Fleet f : fleets) startFleet(sharding, svc, f);
-            DurableAgents runtime = new DurableAgents(svc);
+            DurableAgents runtime = new DurableAgents(svc, auditLog);
             for (io.durableagents.trigger.EventSource src : eventSources) {
                 src.start((type, key, payload) -> runtime.workflows().publishEvent(type, key, payload));
             }

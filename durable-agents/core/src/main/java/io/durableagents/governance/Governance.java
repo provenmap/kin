@@ -1,0 +1,484 @@
+package io.durableagents.governance;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import io.durableagents.DurableAgents;
+import io.durableagents.approval.Decision;
+import io.durableagents.governance.internal.PolicyEntity;
+import io.durableagents.inbox.TaskEntity;
+import io.durableagents.internal.Services;
+import io.durableagents.json.Json;
+import io.durableagents.participant.ParticipantId;
+import io.durableagents.workflow.WorkflowStatus;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.function.Supplier;
+
+/**
+ * Every control people use to run the application, checked against the caller's roles and scopes and written to
+ * the audit log. The console's API calls only these methods, so whatever the console can do can be scripted.
+ *
+ * <p>A call the principal may not make fails with {@link NotAllowedException} ({@code forbidden = true}) and is
+ * recorded as {@code REFUSED}. A call missing a required reason fails the same way with {@code forbidden = false}
+ * and is not recorded.
+ */
+public final class Governance {
+
+    /** What a control did. {@code after} is the target's state after the action, when there is one to show. */
+    public record Outcome(boolean done, String message, JsonNode after) {
+
+        static Outcome of(boolean done, String message) {
+            return new Outcome(done, message, null);
+        }
+    }
+
+    private final DurableAgents runtime;
+    private final Services svc;
+    private final AuditLog audit;
+
+    public Governance(DurableAgents runtime, AuditLog audit) {
+        this.runtime = runtime;
+        this.svc = runtime.services();
+        this.audit = audit;
+    }
+
+    public AuditLog auditLog() {
+        return audit;
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Reading
+    // ------------------------------------------------------------------------------------------------
+
+    /** The policy in force on this node. */
+    public Policy policy(Principal who) {
+        require(who, ControlAction.VIEW, Target.policy());
+        return svc.policy.current();
+    }
+
+    /** The newest policy versions first, with who changed what and why. */
+    public CompletionStage<List<PolicyVersion>> policyHistory(Principal who, int limit) {
+        require(who, ControlAction.VIEW, Target.policy());
+        return policyEntity().<PolicyEntity.History>ask(r -> new PolicyEntity.GetHistory(limit, r), svc.askTimeout)
+                .thenApply(PolicyEntity.History::versions);
+    }
+
+    /** Audit entries the principal may see: all of them for an unscoped role, else those of their scope's targets. */
+    public CompletionStage<List<AuditEntry>> audit(Principal who, AuditQuery query) {
+        if (!who.has(ConsoleRole.VIEWER)) throw new NotAllowedException(who.id() + " has no console role", true);
+        boolean unscoped = who.grants().stream().anyMatch(g -> g.scope().kind() == Scope.Kind.ALL);
+        return audit.search(query).thenApply(list -> unscoped ? list : list.stream()
+                .filter(e -> who.grants().stream().anyMatch(g -> g.scope().value() != null
+                        && e.target() != null && e.target().contains(g.scope().value())))
+                .toList());
+    }
+
+    /** True when the principal may take this action on this target; for showing or hiding buttons. */
+    public boolean may(Principal who, ControlAction action, Target target) {
+        return who.may(action, target);
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Agents and sessions
+    // ------------------------------------------------------------------------------------------------
+
+    public CompletionStage<Outcome> pauseAgent(Principal who, String agentType, String reason) {
+        return act(who, ControlAction.PAUSE_AGENT, Target.agent(agentType), reason,
+                () -> agentStatus(agentType),
+                () -> runtime.agents().pause(agentType, who.id(), reason).thenApply(st -> new Outcome(true,
+                        agentType + " is paused", Json.toJson(st))));
+    }
+
+    public CompletionStage<Outcome> resumeAgent(Principal who, String agentType, String reason) {
+        return act(who, ControlAction.RESUME_AGENT, Target.agent(agentType), reason,
+                () -> agentStatus(agentType),
+                () -> runtime.agents().resume(agentType, who.id()).thenApply(st -> new Outcome(true,
+                        agentType + " is running", Json.toJson(st))));
+    }
+
+    /** Pauses every registered agent type, for example when something is going wrong across the board. */
+    public CompletionStage<Outcome> pauseAllAgents(Principal who, String reason) {
+        return act(who, ControlAction.PAUSE_ALL_AGENTS, new Target("agent", "*", null, null, null, null), reason,
+                null, () -> all(runtime.registry().types().stream()
+                        .map(t -> runtime.agents().pause(t, who.id(), reason).toCompletableFuture()).toList())
+                        .thenApply(n -> Outcome.of(true, n + " agent types paused")));
+    }
+
+    public CompletionStage<Outcome> resumeAllAgents(Principal who, String reason) {
+        return act(who, ControlAction.RESUME_ALL_AGENTS, new Target("agent", "*", null, null, null, null), reason,
+                null, () -> all(runtime.registry().types().stream()
+                        .map(t -> runtime.agents().resume(t, who.id()).toCompletableFuture()).toList())
+                        .thenApply(n -> Outcome.of(true, n + " agent types resumed")));
+    }
+
+    /** New turns of the agent type use this registered version. */
+    public CompletionStage<Outcome> rollbackAgent(Principal who, String agentType, String version, String reason) {
+        return act(who, ControlAction.ROLLBACK_AGENT, Target.agent(agentType), reason,
+                () -> agentStatus(agentType),
+                () -> runtime.agents().rollback(agentType, version, who.id()).thenApply(st -> new Outcome(true,
+                        agentType + " now runs version " + version, Json.toJson(st))));
+    }
+
+    public CompletionStage<Outcome> pauseSession(Principal who, String agentType, String sessionId, String reason) {
+        return act(who, ControlAction.PAUSE_SESSION, Target.session(agentType, sessionId), reason, null, () -> {
+            runtime.agents().pauseSession(agentType, sessionId, who.id());
+            return done("Session " + sessionId + " pauses before its next model call");
+        });
+    }
+
+    public CompletionStage<Outcome> resumeSession(Principal who, String agentType, String sessionId, String reason) {
+        return act(who, ControlAction.RESUME_SESSION, Target.session(agentType, sessionId), reason, null, () -> {
+            runtime.agents().resumeSession(agentType, sessionId, who.id());
+            return done("Session " + sessionId + " resumes");
+        });
+    }
+
+    public CompletionStage<Outcome> cancelTurn(Principal who, String agentType, String sessionId, String turnId,
+                                               String reason) {
+        return act(who, ControlAction.CANCEL_TURN, Target.turn(agentType, sessionId, turnId), reason, null, () -> {
+            runtime.agents().cancel(agentType, sessionId, turnId, who.id(), reason);
+            return done("Turn " + turnId + " is cancelled, with the agents it called");
+        });
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Tasks and approvals
+    // ------------------------------------------------------------------------------------------------
+
+    /** Decides an approval or task. An approver's amount limit is checked against the call's {@code amount}. */
+    public CompletionStage<Outcome> decide(Principal who, String taskId, Decision.Kind kind, String note, JsonNode edits) {
+        Decision d = switch (kind) {
+            case APPROVE -> edits == null ? Decision.approve(who.id()) : Decision.edit(edits, who.id());
+            case REJECT -> Decision.reject(note, who.id());
+            default -> new Decision(kind, edits, note, who.id());
+        };
+        return taskTarget(taskId).thenCompose(target -> act(who, ControlAction.DECIDE_TASK, target,
+                note == null ? kind.name().toLowerCase() : note, () -> taskState(taskId),
+                () -> runtime.tasks().decide(taskId, d).thenApply(r -> Outcome.of(r.accepted(), r.message()))));
+    }
+
+    public CompletionStage<Outcome> acceptTask(Principal who, String taskId) {
+        return taskTarget(taskId).thenCompose(target -> act(who, ControlAction.ACCEPT_TASK, target, null,
+                () -> taskState(taskId),
+                () -> runtime.tasks().accept(taskId, who.id()).thenApply(r -> Outcome.of(r.accepted(), r.message()))));
+    }
+
+    public CompletionStage<Outcome> declineTask(Principal who, String taskId, String reason) {
+        return taskTarget(taskId).thenCompose(target -> act(who, ControlAction.DECLINE_TASK, target, reason,
+                () -> taskState(taskId),
+                () -> runtime.tasks().decline(taskId, who.id(), reason).thenApply(r -> Outcome.of(r.accepted(), r.message()))));
+    }
+
+    public CompletionStage<Outcome> delegateTask(Principal who, String taskId, ParticipantId to, String reason) {
+        return taskTarget(taskId).thenCompose(target -> act(who, ControlAction.DELEGATE_TASK, target, reason,
+                () -> taskState(taskId),
+                () -> runtime.tasks().delegate(taskId, who.id(), to).thenApply(r -> Outcome.of(r.accepted(), r.message()))));
+    }
+
+    /**
+     * Moves an open task to another person, or back to a role's inbox when {@code to} is null. A workflow task given
+     * to an agent or robot is moved with {@link #retryStep} instead.
+     */
+    public CompletionStage<Outcome> reassignTask(Principal who, String taskId, String role, ParticipantId to,
+                                                 String reason) {
+        return taskTarget(taskId).thenCompose(target -> act(who, ControlAction.REASSIGN_TASK, target, reason,
+                () -> taskState(taskId), () -> runtime.tasks().get(taskId).thenCompose(st -> {
+                    if (st.task() == null || !st.open()) {
+                        return CompletableFuture.completedFuture(Outcome.of(false, "Task " + taskId + " is not open"));
+                    }
+                    if (to != null && to.kind() != ParticipantId.Kind.PERSON) {
+                        return CompletableFuture.completedFuture(Outcome.of(false, "Tasks can be reassigned to people only"));
+                    }
+                    svc.sharding().entityRefFor(TaskEntity.TYPE_KEY, taskId)
+                            .tell(new TaskEntity.Reassign(role, to, st.task().deadline()));
+                    return runtime.tasks().get(taskId).thenApply(after -> new Outcome(true,
+                            "Task " + taskId + " moved to " + (to != null ? to : "the " + (role != null ? role : st.task().role())
+                                    + " inbox"), Json.toJson(after)));
+                })));
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Workflows
+    // ------------------------------------------------------------------------------------------------
+
+    public CompletionStage<Outcome> cancelWorkflow(Principal who, String instanceId, String reason) {
+        return instanceTarget(instanceId, null).thenCompose(target -> act(who, ControlAction.CANCEL_WORKFLOW, target,
+                reason, () -> instanceStatus(instanceId),
+                () -> runtime.workflows().cancel(instanceId, who.id(), reason)
+                        .thenCompose(r -> instanceStatus(instanceId).thenApply(st -> new Outcome(r.accepted(),
+                                r.accepted() ? "Instance " + instanceId + " is cancelled" : r.message(), st)))));
+    }
+
+    public CompletionStage<Outcome> retryStep(Principal who, String instanceId, String stepKey, String reason) {
+        return instanceTarget(instanceId, stepKey).thenCompose(target -> act(who, ControlAction.RETRY_STEP, target,
+                reason, () -> instanceStatus(instanceId),
+                () -> runtime.workflows().retryStep(instanceId, stepKey, who.id(), reason)
+                        .thenApply(r -> Outcome.of(r.accepted(), r.message()))));
+    }
+
+    public CompletionStage<Outcome> skipStep(Principal who, String instanceId, String stepKey, JsonNode output,
+                                             String reason) {
+        return instanceTarget(instanceId, stepKey).thenCompose(target -> act(who, ControlAction.SKIP_STEP, target,
+                reason, () -> instanceStatus(instanceId),
+                () -> runtime.workflows().skipStep(instanceId, stepKey, output, who.id(), reason)
+                        .thenApply(r -> new Outcome(r.accepted(), r.message(), output))));
+    }
+
+    public CompletionStage<Outcome> publishWorkflow(Principal who, JsonNode spec, String reason) {
+        String id = spec.path("id").asText("");
+        return act(who, ControlAction.PUBLISH_WORKFLOW, Target.workflow(id), reason, null,
+                () -> runtime.workflows().publish(spec, who.id()).thenApply(r -> new Outcome(r.published(),
+                        r.published() ? id + " version " + r.version() + " is published"
+                                : "The spec is not valid: " + String.join("; ", r.validation().errors()), Json.toJson(r))));
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Triggers and robots: kept in the policy, so a pause survives restarts and reaches every node
+    // ------------------------------------------------------------------------------------------------
+
+    public CompletionStage<Outcome> pauseTrigger(Principal who, String trigger, String reason) {
+        return switchInPolicy(who, ControlAction.PAUSE_TRIGGER, Target.trigger(trigger), reason,
+                new PolicyChange.PauseTrigger(trigger, true), "Trigger " + trigger + " is paused");
+    }
+
+    public CompletionStage<Outcome> resumeTrigger(Principal who, String trigger, String reason) {
+        return switchInPolicy(who, ControlAction.RESUME_TRIGGER, Target.trigger(trigger), reason,
+                new PolicyChange.PauseTrigger(trigger, false), "Trigger " + trigger + " runs again");
+    }
+
+    /** Starts a schedule trigger's workflow or turn now, outside its schedule. */
+    public CompletionStage<Outcome> runTriggerNow(Principal who, String trigger, String reason) {
+        return act(who, ControlAction.RUN_TRIGGER, Target.trigger(trigger), reason, null,
+                () -> svc.triggers.runNow(trigger, who.id()).thenApply(x -> Outcome.of(true, "Trigger " + trigger + " ran")));
+    }
+
+    public CompletionStage<Outcome> pauseRobot(Principal who, String robotId, String reason) {
+        return switchInPolicy(who, ControlAction.PAUSE_ROBOT, Target.robot(robotId), reason,
+                new PolicyChange.PauseRobot(robotId, true), "Robot " + robotId + " gets no new tasks");
+    }
+
+    public CompletionStage<Outcome> resumeRobot(Principal who, String robotId, String reason) {
+        return switchInPolicy(who, ControlAction.RESUME_ROBOT, Target.robot(robotId), reason,
+                new PolicyChange.PauseRobot(robotId, false), "Robot " + robotId + " takes tasks again");
+    }
+
+    private CompletionStage<Outcome> switchInPolicy(Principal who, ControlAction action, Target target, String reason,
+                                                    PolicyChange change, String message) {
+        return act(who, action, target, reason, () -> CompletableFuture.completedFuture(policyJson()),
+                () -> changePolicyNow(List.of(change), -1, who, reason).thenApply(r -> new Outcome(r.accepted(),
+                        r.accepted() ? message : r.message(), Json.toJson(r.policy()))));
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Policy
+    // ------------------------------------------------------------------------------------------------
+
+    /**
+     * Applies policy changes as one new version. {@code expectedVersion} is the version the person saw; if the
+     * policy has changed since, nothing is applied. Pass -1 to apply to whatever is current. Each change is checked
+     * against the principal's scope: an agent-scoped policy admin may change only that agent's settings.
+     */
+    public CompletionStage<Outcome> changePolicy(Principal who, List<PolicyChange> changes, long expectedVersion,
+                                                 String reason) {
+        if (changes.isEmpty()) return CompletableFuture.completedFuture(Outcome.of(false, "No changes"));
+        for (PolicyChange c : changes) {
+            Target t = targetOf(c);
+            if (!who.may(ControlAction.CHANGE_POLICY, t)) {
+                return refuse(who, ControlAction.CHANGE_POLICY, t, reason);
+            }
+        }
+        // Every change passed its own scope check; the entry is recorded against the first change's target.
+        Target recorded = changes.stream().map(Governance::targetOf).distinct().count() == 1
+                ? targetOf(changes.get(0)) : Target.policy();
+        return act(who, ControlAction.CHANGE_POLICY, recorded, reason,
+                () -> CompletableFuture.completedFuture(policyJson()),
+                () -> changePolicyNow(changes, expectedVersion, who, reason).thenApply(r -> new Outcome(r.accepted(),
+                        r.accepted() ? (r.diff().isEmpty() ? "Nothing changed" : String.join("; ", r.diff())) : r.message(),
+                        Json.toJson(r.policy()))));
+    }
+
+    /** Makes an earlier policy version current again, as a new version. Version 0 is the empty policy. */
+    public CompletionStage<Outcome> revertPolicy(Principal who, long toVersion, long expectedVersion, String reason) {
+        return act(who, ControlAction.REVERT_POLICY, Target.policy(), reason,
+                () -> CompletableFuture.completedFuture(policyJson()),
+                () -> policyEntity().<PolicyEntity.Result>ask(r -> new PolicyEntity.Revert(toVersion, expectedVersion,
+                        who.id(), reason, r), svc.askTimeout).thenApply(r -> {
+                    if (r.accepted()) svc.policy.put(r.policy());
+                    return new Outcome(r.accepted(), r.accepted() ? "Policy version " + toVersion + " is in force again as version "
+                            + r.policy().version() : r.message(), Json.toJson(r.policy()));
+                }));
+    }
+
+    /** True when any of these changes gives agents more room; the console asks for a second person's review. */
+    public boolean loosens(List<PolicyChange> changes) {
+        Policy p = svc.policy.current();
+        return changes.stream().anyMatch(c -> c.loosens(p));
+    }
+
+    private CompletionStage<PolicyEntity.Result> changePolicyNow(List<PolicyChange> changes, long expected,
+                                                                 Principal who, String reason) {
+        return policyEntity().<PolicyEntity.Result>ask(r -> new PolicyEntity.Change(changes, expected, who.id(), reason, r),
+                svc.askTimeout).thenApply(r -> {
+            if (r.accepted()) svc.policy.put(r.policy());
+            return r;
+        });
+    }
+
+    private static Target targetOf(PolicyChange c) {
+        String agent = switch (c) {
+            case PolicyChange.SetAutonomy a -> a.agentType();
+            case PolicyChange.SetRule r -> r.agentType();
+            case PolicyChange.SetLimits l -> l.agentType();
+            case PolicyChange.SetBudget b -> b.agentType();
+            case PolicyChange.SetToolSwitch s -> s.agentType();
+            case PolicyChange.SetSkillSettings s -> s.agentType();
+            case PolicyChange.SetRollout r -> r.agentType();
+            default -> null;
+        };
+        if (c instanceof PolicyChange.SetAssignment a) {
+            String wf = a.target().contains("/") ? a.target().substring(0, a.target().indexOf('/')) : a.target();
+            return Policy.ALL.equals(wf) ? Target.policy() : Target.workflow(wf);
+        }
+        return agent == null || Policy.ALL.equals(agent) ? Target.policy() : Target.agent(agent);
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Data
+    // ------------------------------------------------------------------------------------------------
+
+    /** Erases every payload stored for a data subject. {@code confirmation} must repeat the subject id. */
+    public CompletionStage<Outcome> erase(Principal who, String subjectId, String confirmation, String reason) {
+        if (!subjectId.equals(confirmation)) {
+            throw new NotAllowedException("Type the subject id " + subjectId + " to confirm the erasure", false);
+        }
+        return act(who, ControlAction.ERASE_SUBJECT, Target.subject(subjectId), reason, null,
+                () -> runtime.erase(subjectId).thenApply(n -> new Outcome(true, n + " payloads erased for " + subjectId,
+                        Json.object().put("erased", n))));
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Checking and recording
+    // ------------------------------------------------------------------------------------------------
+
+    private void require(Principal who, ControlAction action, Target target) {
+        if (!who.may(action, target)) {
+            throw new NotAllowedException(who.id() + " may not " + words(action) + " " + target.kind() + " " + target.id(), true);
+        }
+    }
+
+    private CompletionStage<Outcome> act(Principal who, ControlAction action, Target target, String reason,
+                                         Supplier<CompletionStage<JsonNode>> before,
+                                         Supplier<CompletionStage<Outcome>> run) {
+        if (action.needsReason() && (reason == null || reason.isBlank())) {
+            return CompletableFuture.failedFuture(new NotAllowedException(
+                    "A reason is required to " + words(action), false));
+        }
+        if (!who.may(action, target)) return refuse(who, action, target, reason);
+        CompletionStage<JsonNode> b = before == null ? CompletableFuture.completedFuture(null)
+                : before.get().exceptionally(e -> null);
+        return b.thenCompose(beforeState -> {
+            CompletionStage<Outcome> result;
+            try {
+                result = run.get();
+            } catch (RuntimeException e) {
+                result = CompletableFuture.failedFuture(e);
+            }
+            return result.handle((o, err) -> {
+                Throwable cause = err instanceof java.util.concurrent.CompletionException ce && ce.getCause() != null
+                        ? ce.getCause() : err;
+                String outcome = cause != null ? "FAILED" : o.done() ? "DONE" : "NOT_DONE";
+                String detail = cause != null ? cause.getMessage() : o.message();
+                record(new AuditEntry(UUID.randomUUID().toString(), Instant.now(), who.id(), action.name(), target.kind(),
+                        target.id(), reason, beforeState, o == null ? null : o.after(), outcome, detail));
+                if (cause != null) throw new java.util.concurrent.CompletionException(cause);
+                return o;
+            });
+        });
+    }
+
+    private CompletionStage<Outcome> refuse(Principal who, ControlAction action, Target target, String reason) {
+        String msg = who.id() + " may not " + words(action) + " " + target.kind() + " " + target.id();
+        record(new AuditEntry(UUID.randomUUID().toString(), Instant.now(), who.id(), action.name(), target.kind(),
+                target.id(), reason, null, null, "REFUSED", msg));
+        return CompletableFuture.failedFuture(new NotAllowedException(msg, true));
+    }
+
+    private void record(AuditEntry e) {
+        audit.record(e).whenComplete((v, err) -> {
+            if (err != null) {
+                svc.system.log().error("Could not write audit entry {} ({} by {}): {}", e.id(), e.action(), e.by(),
+                        err.getMessage());
+            }
+        });
+        svc.activity.publish("audit", e.target() == null ? "" : e.target(), "ControlAction", Json.object()
+                .put("action", e.action()).put("by", e.by()).put("outcome", e.outcome())
+                .put("targetKind", e.targetKind()).put("reason", e.reason()));
+    }
+
+    private static String words(ControlAction a) {
+        return a.name().toLowerCase(java.util.Locale.ROOT).replace('_', ' ');
+    }
+
+    private static CompletionStage<Outcome> done(String message) {
+        return CompletableFuture.completedFuture(Outcome.of(true, message));
+    }
+
+    private static CompletionStage<Integer> all(List<? extends CompletableFuture<?>> fs) {
+        return CompletableFuture.allOf(fs.toArray(CompletableFuture[]::new)).thenApply(v -> fs.size());
+    }
+
+    private org.apache.pekko.cluster.sharding.typed.javadsl.EntityRef<PolicyEntity.Command> policyEntity() {
+        return svc.sharding().entityRefFor(PolicyEntity.TYPE_KEY, PolicyEntity.ID);
+    }
+
+    private JsonNode policyJson() {
+        return Json.toJson(svc.policy.current());
+    }
+
+    private CompletionStage<JsonNode> agentStatus(String agentType) {
+        return runtime.agents().status(agentType).thenApply(Json::toJson);
+    }
+
+    private CompletionStage<JsonNode> taskState(String taskId) {
+        return runtime.tasks().get(taskId).thenApply(Json::toJson);
+    }
+
+    private CompletionStage<JsonNode> instanceStatus(String instanceId) {
+        return runtime.workflows().status(instanceId).thenApply(Json::toJson);
+    }
+
+    /** The task's role and, when its details carry one, the amount it is about, for approver scopes. */
+    private CompletionStage<Target> taskTarget(String taskId) {
+        return runtime.tasks().get(taskId).thenCompose(st -> {
+            if (st.task() == null) return CompletableFuture.completedFuture(Target.task(taskId, null, null));
+            String role = st.task().role();
+            if (st.task().detailsRef() == null) return CompletableFuture.completedFuture(Target.task(taskId, role, null));
+            return svc.payloads.get(st.task().detailsRef()).thenApply(d -> Target.task(taskId, role,
+                    d.map(Governance::amountIn).orElse(null))).exceptionally(e -> Target.task(taskId, role, null));
+        });
+    }
+
+    static BigDecimal amountIn(JsonNode details) {
+        for (JsonNode n : new JsonNode[] {details.path("args").path("amount"), details.path("amount"),
+                details.path("input").path("amount")}) {
+            if (n.isNumber()) return n.decimalValue();
+        }
+        return null;
+    }
+
+    private CompletionStage<Target> instanceTarget(String instanceId, String stepKey) {
+        return runtime.workflows().status(instanceId).thenApply(WorkflowStatus::workflowId)
+                .exceptionally(e -> null)
+                .thenApply(wf -> stepKey == null ? Target.instance(instanceId, wf) : Target.step(instanceId, wf, stepKey));
+    }
+
+    /** All control actions, for the console's role table. */
+    public static List<ControlAction> actions() {
+        return new ArrayList<>(List.of(ControlAction.values()));
+    }
+}

@@ -96,6 +96,30 @@ class SerializationTest {
     }
 
     @Test
+    void policyVersionsAndAuditEntriesSurviveTheJournal() {
+        var changes = java.util.List.<io.durableagents.governance.PolicyChange>of(
+                new io.durableagents.governance.PolicyChange.SetAutonomy("a", io.durableagents.governance.Autonomy.FULL),
+                new io.durableagents.governance.PolicyChange.SetRule("a", "refund",
+                        io.durableagents.approval.ApprovalRule.above("args.amount > 5", "finance")
+                                .withTimeout(java.time.Duration.ofMinutes(5), "ops")),
+                new io.durableagents.governance.PolicyChange.SetBudget("a",
+                        io.durableagents.agent.Budget.unlimited().perSession(100, "0.5")),
+                new io.durableagents.governance.PolicyChange.SetLimits("*", Json.object().put("refund", 50)),
+                new io.durableagents.governance.PolicyChange.SetRollout("a", new io.durableagents.governance.Rollout("2", 10)),
+                new io.durableagents.governance.PolicyChange.SetAssignment("returns/check", java.util.List.of("person")));
+        io.durableagents.governance.Policy p = io.durableagents.governance.Policy.empty();
+        for (var c : changes) p = c.apply(p);
+        var event = new io.durableagents.governance.internal.PolicyEntity.PolicyChanged(
+                new io.durableagents.governance.PolicyVersion(1, changes, null, java.util.List.of("x"), "ada", "why",
+                        java.time.Instant.parse("2026-12-19T00:00:00Z"), p.withVersion(1)));
+        assertThat(roundTrip(event)).isEqualTo(event);
+        var entry = new io.durableagents.governance.internal.AuditDayEntity.Recorded(new io.durableagents.governance.AuditEntry(
+                "e1", java.time.Instant.parse("2026-12-19T00:00:00Z"), "ola", "PAUSE_AGENT", "agent", "a", "spike",
+                Json.object().put("paused", false), null, "DONE", "a is paused"));
+        assertThat(roundTrip(entry)).isEqualTo(entry);
+    }
+
+    @Test
     void theNewSessionEventsAndStateSurviveTheJournal() {
         Instant now = Instant.parse("2026-12-19T00:00:00Z");
         CallContext cc = new CallContext(List.of("a|1"), 3, null, 0, "a|1/t/c");

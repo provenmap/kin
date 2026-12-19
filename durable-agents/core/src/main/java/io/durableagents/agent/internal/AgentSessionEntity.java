@@ -270,8 +270,10 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
                     c.replyTo());
             return Effect().none();
         }
+        io.durableagents.governance.Rollout rollout = svc.policy.current().rolloutOf(agentType);
         String version = c.overrides() != null && c.overrides().agentVersion() != null ? c.overrides().agentVersion()
-                : svc.control.activeVersion(agentType);
+                : rollout != null && rollout.covers(sessionId) && svc.agents.get(agentType, rollout.version()).isPresent()
+                ? rollout.version() : svc.control.activeVersion(agentType);
         AgentDefinition def = version == null ? svc.agents.latest(agentType).orElse(null)
                 : svc.agents.get(agentType, version).orElse(null);
         if (def == null) {
@@ -288,7 +290,18 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
                     def.version(), null), c.replyTo());
             return Effect().none();
         }
-        String model = ov.model() != null ? ov.model() : def.model().primary();
+        String chosen = ov.model() != null ? ov.model() : def.model().primary();
+        if (svc.modelBlocked(chosen)) {
+            String fb = ov.model() != null ? null : def.model().fallback();
+            if (fb == null || svc.modelBlocked(fb)) {
+                deliverResult(new TurnResult(agentType, sessionId, c.turnId(), TurnResult.Status.FAILED, null,
+                        "MODEL_BLOCKED", "The model " + chosen + " is blocked by policy and there is no usable fallback",
+                        0, 0, BigDecimal.ZERO, def.version(), null), c.replyTo());
+                return Effect().none();
+            }
+            chosen = fb;
+        }
+        String model = chosen;
         JsonNode input = c.input() == null ? Json.text("") : c.input();
         List<AgentHook> hooks = hooksFor(def, HookPoint.TURN_START);
         if (hooks.isEmpty()) {
@@ -630,7 +643,7 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
     }
 
     private void continueModelCall(SessionState s, ActiveTurn t, AgentDefinition def, ModelRequest request) {
-        Budget b = def.budget();
+        Budget b = svc.budgetFor(def);
         long estIn = estimateTokens(request);
         // Every budget is held by limiting the reply: the input is known before the call, the reply is not, so
         // the call's maximum reply size is cut to what each budget has left. Within the input estimate's error,
@@ -772,14 +785,14 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         }
         AgentDefinition def = svc.agents.get(agentType, t.agentVersion()).orElseThrow();
         if (c.error() != null) {
-            svc.settleDailyBudget(agentType, c.callId(), 0, BigDecimal.ZERO, def.budget());
+            svc.settleDailyBudget(agentType, c.callId(), 0, BigDecimal.ZERO, svc.budgetFor(def));
             onModelFailure(s, t, def, c.callId(), c.error());
             return Effect().none();
         }
         ModelResponse r = c.response();
         String model = r.model() == null ? t.model() : r.model();
         BigDecimal cost = svc.prices.cost(model, r.usage());
-        svc.settleDailyBudget(agentType, c.callId(), r.usage().total(), cost, def.budget());
+        svc.settleDailyBudget(agentType, c.callId(), r.usage().total(), cost, svc.budgetFor(def));
         List<AgentHook> hooks = hooksFor(def, HookPoint.AFTER_MODEL_CALL);
         if (hooks.isEmpty()) {
             recordModelReply(s, t, c, r, model, cost, null);
@@ -840,7 +853,7 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
             storeAndPersist(List.of(), List.of(new ModelCallFailed(t.turnId(), callId, kind, error.getMessage(), true,
                     false, null, retryAt, at)), ns -> publish("ModelCallFailed",
                     Json.object().put("callId", callId).put("kind", kind).put("willRetry", true)));
-        } else if (fallback != null && !t.usingFallback()) {
+        } else if (fallback != null && !t.usingFallback() && !svc.modelBlocked(fallback)) {
             storeAndPersist(List.of(), List.of(new ModelCallFailed(t.turnId(), callId, kind, error.getMessage(), true,
                     true, fallback, at, at)), ns -> publish("ModelCallFailed",
                     Json.object().put("callId", callId).put("kind", kind).put("fallback", fallback)));
@@ -994,6 +1007,11 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
     private void handleToolRequest(SessionState s, ActiveTurn t, AgentDefinition def, ToolItem item) {
         if (USE_SKILL.equals(item.tool()) || READ_RESOURCE.equals(item.tool())) {
             handleSkillTool(s, t, def, item);
+            return;
+        }
+        if (svc.toolOff(agentType, item.tool())) {
+            toolResultNow(t, item, Json.object().put("error", "The tool " + item.tool()
+                    + " is switched off by policy; do not call it again in this conversation"), true);
             return;
         }
         AgentCall call = def.agentCall(item.tool()).orElse(null);
@@ -1402,7 +1420,7 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         withToolHooks(t, def, item, args, (argsRef, askRole) -> {
             JsonNode a = cache.get(argsRef);
             ApprovalRule rule = askRole != null ? ApprovalRule.always(askRole)
-                    : svc.approvals.ruleFor(agentType, item.tool(), call.approvalOrNever());
+                    : svc.agentCallRule(agentType, item.tool(), call.approvalOrNever());
             if (needsApproval(def, rule, item, a)) {
                 String what = (call.mode() == AgentCall.Mode.HANDOFF ? "Hand the conversation to " : "Ask ")
                         + target.agentType() + (targetDef.purpose() == null ? "" : ": " + targetDef.purpose());
@@ -2029,11 +2047,14 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         msgs.addAll(toMessages(items));
         List<ToolSpec> specs = new ArrayList<>();
         for (ToolGrant g : def.tools()) {
+            if (svc.toolOff(agentType, g.tool())) continue;
             svc.tools.get(g.tool()).ifPresent(tool -> specs.add(tool.descriptor().toSpec()));
         }
         for (Skill sk : loaded) {
             for (ToolGrant g : sk.tools()) {
-                if (def.grant(g.tool()).isEmpty()) svc.tools.get(g.tool()).ifPresent(tool -> specs.add(tool.descriptor().toSpec()));
+                if (def.grant(g.tool()).isEmpty() && !svc.toolOff(agentType, g.tool())) {
+                    svc.tools.get(g.tool()).ifPresent(tool -> specs.add(tool.descriptor().toSpec()));
+                }
             }
             for (AgentCall call : sk.agentCalls()) specs.add(agentToolSpec(call));
         }

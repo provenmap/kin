@@ -1,0 +1,33 @@
+package io.durableagents.governance.internal;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import io.durableagents.participant.AssignmentPolicy;
+import io.durableagents.participant.ParticipantId;
+
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * The assignment policy the runtime uses: the live policy's kinds for the workflow or node when it sets any,
+ * otherwise the application's. Either way the node's own {@code assignTo.kinds} still limit the choice.
+ */
+public final class PolicyAssignment implements AssignmentPolicy {
+
+    private final AssignmentPolicy app;
+    private final PolicyCache cache;
+
+    public PolicyAssignment(AssignmentPolicy app, PolicyCache cache) {
+        this.app = app == null ? AssignmentPolicy.AS_DECLARED : app;
+        this.cache = cache;
+    }
+
+    @Override
+    public Set<ParticipantId.Kind> allowedKinds(String workflowId, String nodeId, JsonNode input) {
+        List<String> kinds = cache.current().assignmentOf(workflowId, nodeId);
+        if (kinds == null) return app.allowedKinds(workflowId, nodeId, input);
+        Set<ParticipantId.Kind> out = EnumSet.noneOf(ParticipantId.Kind.class);
+        for (String k : kinds) out.add(ParticipantId.Kind.of(k));
+        return out;
+    }
+}
