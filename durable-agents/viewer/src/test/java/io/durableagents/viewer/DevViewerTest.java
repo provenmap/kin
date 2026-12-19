@@ -124,7 +124,7 @@ class DevViewerTest {
         assertThat(page.statusCode()).isEqualTo(200);
         assertThat(page.body()).contains("dev viewer");
         assertThat(get("app.js").body()).contains("startRouter");
-        for (String module : List.of("ui", "router", "floor", "workflow", "session", "participants", "replay")) {
+        for (String module : List.of("ui", "router", "floor", "workmap", "costs", "workflow", "session", "participants", "replay")) {
             HttpResponse<String> js = get("js/" + module + ".js");
             assertThat(js.statusCode()).as(module).isEqualTo(200);
             assertThat(js.headers().firstValue("Content-Type").orElse("")).contains("javascript");
@@ -167,6 +167,20 @@ class DevViewerTest {
         assertThat(hello.get(0).asText()).isEqualTo("w");
         assertThat(hello.get(2).asText()).isEqualTo(info.path("node").asText());
         assertThat(hello.get(3).asText()).isEqualTo("waiting");
+
+        // The work map: the application started hello, hello handed a step to greeter and a task to a role inbox.
+        String flows = getJson("api/flows?window=5m").path("edges").toString();
+        assertThat(flows).contains("\"from\":\"app:application\",\"to\":\"workflow:hello\"")
+                .contains("\"from\":\"workflow:hello\",\"to\":\"agent:greeter\"")
+                .contains("\"from\":\"workflow:hello\",\"to\":\"role:viewer-test\"");
+        JsonNode journey = getJson("api/flows?instance=hello-1");
+        assertThat(journey.path("flows").get(0).path("to").asText()).isEqualTo("workflow:hello");
+        assertThat(journey.path("flows").size()).isGreaterThanOrEqualTo(3);
+
+        JsonNode agents = getJson("api/agents");
+        assertThat(agents.path("agents").get(0).path("type").asText()).isEqualTo("greeter");
+        assertThat(agents.path("agents").get(0).path("tokensToday").asLong()).isGreaterThan(0);
+        assertThat(agents.path("agents").get(0).path("paused").asBoolean()).isFalse();
 
         HttpResponse<String> replay = http.send(HttpRequest.newBuilder(URI.create(base + "api/replays"))
                 .POST(HttpRequest.BodyPublishers.ofString("{\"target\":\"session\",\"agentType\":\"greeter\",\"sessionId\":\"v-1\",\"mode\":\"step\"}"))

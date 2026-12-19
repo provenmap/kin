@@ -1,6 +1,6 @@
 # Dev viewer visualisation: plan
 
-Status: phase 1 built, 2026-12-19. Phases 2–5 not built yet.
+Status: phases 1 and 2 built, 2026-12-19. Phases 3–5 not built yet.
 
 Phase 1, as built:
 - `app.js` is split into ES modules under `viewer/js/`: `ui.js`, `router.js`, `floor.js`, `workflow.js`, `session.js`, `participants.js` and `replay.js`. `app.js` stays as the entry point. The viewer serves `js/<name>.js` for plain lower-case names only.
@@ -10,6 +10,13 @@ Phase 1, as built:
 - Activity notices that move work now carry `from` and `to` (workflow started, step started, task assigned, task opened, tool call started, trigger fired; agent calls and hand-offs already did). The work map in phase 2 reads them.
 - Search covers ids, workflow and agent names, and subject ids. It does not search start input, since payloads can hold customer data.
 - `#/floor?simulate=N` draws N simulated entities on three fake nodes, with a working Stop node. With 1,000 entities the floor drew at 119 frames per second in Chromium on the development machine.
+
+Phase 2, as built:
+- The work map is its own view (`#/map`, key 2). Participants stand in five columns by kind (triggers and the application, workflow types, agent types, tools and systems, role inboxes, people and robots) rather than in the layered layout, which suits a flow graph less. People are shown one by one, not grouped by role: people carry capabilities, not roles.
+- `api/flows?window=1m|5m|15m` returns participants and edges with counts, the kinds of notice behind each edge and its eight latest instances. `api/flows?instance=<id>` returns one instance's journey, which `#/map/<id>` numbers on the map in order. A trigger that starts a workflow is one edge, reported by the started instance; TriggerFired carries `from` and `to` only for agent targets.
+- `api/agents` returns each agent type's latest and active version, paused, open tasks its sessions raised, tokens and spend today and its daily budget. The runtime keeps a daily total only for agents with a daily limit; for the others the viewer counts today's model calls itself, since it started, and says so. It also returns the average model cost per finished instance by workflow type, from the turns of agent steps.
+- The participants board shows cards; a task reassigned between participants flies from card to card. Robots show on a bay grid when they report positions. Triggers count down to their next run and flash when they fire.
+- The cost strip sits on the floor under the counters.
 
 The dev viewer is how people first see Durable Agents. This plan makes it show the whole system at once, show work moving between agents, people and robots, and make a node failure visible. It also covers the features in [agent-calls-plan.md](agent-calls-plan.md): calls between agents, hand-offs and call trees.
 

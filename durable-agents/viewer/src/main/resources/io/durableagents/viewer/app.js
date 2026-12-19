@@ -4,6 +4,7 @@
 import { $, el, api, state, bus, noteEntity, shortNode, time, money } from './js/ui.js';
 import { startRouter } from './js/router.js';
 import './js/floor.js';
+import './js/workmap.js';
 import './js/workflow.js';
 import './js/session.js';
 import './js/participants.js';

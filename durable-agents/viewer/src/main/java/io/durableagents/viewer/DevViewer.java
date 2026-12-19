@@ -42,6 +42,7 @@ import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
@@ -149,6 +150,10 @@ public final class DevViewer extends AllDirectives {
                                         .map(r -> json(Json.toJson(r)))
                                         .orElseGet(() -> complete(StatusCodes.NOT_FOUND)))))),
                         path("participants", () -> get(() -> jsonAsync(participants()))),
+                        path("flows", () -> get(() -> parameterOptional("instance", inst -> inst.isPresent()
+                                ? json(hub.journeyJson(inst.get()))
+                                : parameterOptional("window", w -> json(hub.flowsJson(window(w.orElse("5m")))))))),
+                        path("agents", () -> get(() -> jsonAsync(agents()))),
                         path(PathMatchers.segment("demo").slash("stop-node"), () -> post(() ->
                                 entity(Unmarshaller.entityToString(), body -> stopNode(body)))),
                         path(PathMatchers.segment("demo").slash("robot-fault"), () -> post(() ->
@@ -337,6 +342,8 @@ public final class DevViewer extends AllDirectives {
                 switch (id.kind()) {
                     case PERSON -> {
                         svc.people.find(id.id()).ifPresent(person -> o.put("name", person.displayName()));
+                        var held = hub.openTasksOf(id.toString());
+                        if (!held.isEmpty()) o.put("oldestTaskAt", held.get(0).openedAt().toString());
                         people.add(o);
                     }
                     case AGENT -> agents.add(o);
@@ -358,6 +365,60 @@ public final class DevViewer extends AllDirectives {
             for (var f : schedules) a.add(f.join());
             return (JsonNode) out;
         }));
+    }
+
+    /** "1m", "5m" or "15m"; anything else is five minutes. */
+    static Duration window(String w) {
+        return switch (w) {
+            case "1m" -> Duration.ofMinutes(1);
+            case "15m" -> Duration.ofMinutes(15);
+            default -> Duration.ofMinutes(5);
+        };
+    }
+
+    /**
+     * Each agent type: its latest version and the version in use, paused or not, tokens and spend today against its
+     * daily budget, and the tasks its sessions have open. Also the average model cost per instance by workflow type.
+     */
+    private CompletionStage<JsonNode> agents() {
+        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+        Map<String, Integer> open = hub.openTasksByAgent();
+        List<CompletableFuture<JsonNode>> rows = new ArrayList<>();
+        for (String type : new java.util.TreeSet<>(runtime.registry().types())) {
+            var def = runtime.registry().latest(type).orElse(null);
+            if (def == null) continue;
+            var budget = runtime.services().budgetFor(def);
+            ObjectNode o = Json.object().put("type", type).put("latestVersion", def.version())
+                    .put("openTasks", open.getOrDefault(type, 0))
+                    .put("dailyTokenBudget", budget.maxTokensPerDay())
+                    .put("dailySpendBudget", budget.maxSpendPerDay() == null ? null : budget.maxSpendPerDay().toPlainString());
+            var status = runtime.agents().status(type).toCompletableFuture().handle((st, err) -> {
+                if (st != null) o.put("paused", st.paused()).put("activeVersion", st.activeVersion());
+                return o;
+            });
+            // The runtime keeps a daily total only for agents with a daily limit; for the others, the hub's count.
+            CompletableFuture<ObjectNode> usage;
+            if (budget.hasDailyLimit()) {
+                usage = runtime.agents().dailyUsage(type, today).toCompletableFuture().handle((u, err) -> {
+                    if (u != null) o.put("tokensToday", u.tokens()).put("spendToday", u.spend() == null ? "0" : u.spend().toPlainString())
+                            .put("usageFrom", "daily budget");
+                    return o;
+                });
+            } else {
+                double[] v = hub.agentToday(type);
+                o.put("tokensToday", (long) v[0]).put("spendToday", java.math.BigDecimal.valueOf(v[1]).toPlainString())
+                        .put("usageFrom", "viewer, since it started");
+                usage = CompletableFuture.completedFuture(o);
+            }
+            rows.add(status.thenCombine(usage, (a, b) -> (JsonNode) o));
+        }
+        return CompletableFuture.allOf(rows.toArray(CompletableFuture[]::new)).thenApply(v -> {
+            ObjectNode out = Json.object().put("day", today.toString());
+            ArrayNode a = out.putArray("agents");
+            for (var f : rows) a.add(f.join());
+            out.set("workflows", hub.workflowCostsJson());
+            return out;
+        });
     }
 
     private Route robotFault(String body) {

@@ -1,6 +1,7 @@
 // URL links for every view, keyboard shortcuts and the search box.
 //
 //   #/floor                       the live floor (first screen)
+//   #/map[/<instance>]            the work map, optionally following one workflow instance
 //   #/workflows[/<instance>]      a workflow instance
 //   #/sessions[/<type|id>]        an agent session
 //   #/participants
@@ -10,7 +11,7 @@
 
 import { $, $$, el, api, state, bus, mergeList, sortedEntities, splitSession, trim } from './ui.js';
 
-export const VIEWS = ['floor', 'workflows', 'sessions', 'participants', 'replay'];
+export const VIEWS = ['floor', 'map', 'workflows', 'sessions', 'participants', 'replay'];
 const views = new Map();
 
 /** A view module registers itself with show(args), called whenever the URL points at it. */
@@ -56,7 +57,7 @@ export function startRouter() {
 
 // ------------------------------------------------------------------------------------------- shortcuts
 
-const KEYS = { 1: 'floor', 2: 'workflows', 3: 'sessions', 4: 'participants', 5: 'replay' };
+const KEYS = { 1: 'floor', 2: 'map', 3: 'workflows', 4: 'sessions', 5: 'participants', 6: 'replay' };
 
 function onKey(e) {
   if (e.metaKey || e.ctrlKey || e.altKey) return;

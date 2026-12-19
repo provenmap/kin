@@ -609,9 +609,7 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
                     if (start.replyTo() != null) start.replyTo().tell(new StartAck(true, sp.version(), null));
                     publish("WorkflowStarted", Json.object().put("version", sp.version())
                             .put("subjectId", start.subjectId()).put("startedBy", start.startedBy())
-                            .put("from", start.startedBy() == null ? null
-                                    : start.startedBy().replaceFirst("^trigger:([^/]+).*$", "trigger:$1")
-                                            .replaceFirst("^plan:.*$", "workflow:" + sp.id()))
+                            .put("from", startedFrom(start.startedBy()))
                             .put("to", "workflow:" + sp.id()));
                 });
         return Effect().none();
@@ -1462,6 +1460,14 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
     private void armRetry(Instant at) {
         long ms = Math.max(10, Duration.between(now(), at).toMillis());
         timers.startSingleTimer("retry", new RetryTick(), Duration.ofMillis(ms));
+    }
+
+    /** Where a new instance came from, for the work map: a trigger, the application, or nothing for a plan's child. */
+    private static String startedFrom(String startedBy) {
+        if (startedBy == null) return "app:application";
+        if (startedBy.startsWith("trigger:")) return startedBy.replaceFirst("^trigger:([^/]+).*$", "trigger:$1");
+        if (startedBy.startsWith("plan:")) return null;
+        return "app:application";
     }
 
     /** Who a step hands work to, for the viewer's work map; null for steps that stay inside the workflow. */

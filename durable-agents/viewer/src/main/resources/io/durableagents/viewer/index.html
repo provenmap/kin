@@ -18,10 +18,11 @@
   </div>
   <nav class="tabs" role="tablist">
     <button role="tab" data-tab="floor" class="active" title="Live floor (1)">Floor</button>
-    <button role="tab" data-tab="workflows" title="Workflows (2)">Workflows</button>
-    <button role="tab" data-tab="sessions" title="Sessions (3)">Sessions</button>
-    <button role="tab" data-tab="participants" title="Participants (4)">Participants</button>
-    <button role="tab" data-tab="replay" title="Replay (5)">Replay</button>
+    <button role="tab" data-tab="map" title="Work map (2)">Work map</button>
+    <button role="tab" data-tab="workflows" title="Workflows (3)">Workflows</button>
+    <button role="tab" data-tab="sessions" title="Sessions (4)">Sessions</button>
+    <button role="tab" data-tab="participants" title="Participants (5)">Participants</button>
+    <button role="tab" data-tab="replay" title="Replay (6)">Replay</button>
   </nav>
   <div class="search">
     <input id="search" type="search" placeholder="Search ids, names, subjects  /" aria-label="Search" autocomplete="off">
@@ -53,9 +54,28 @@
         <span id="floor-sim" class="badge warn" hidden>simulation</span>
       </div>
       <p id="floor-note" class="hint"></p>
+      <div id="floor-costs" class="costs" hidden></div>
       <div class="floor-wrap">
         <canvas id="floor-canvas" aria-label="Every live session, workflow instance and robot, by cluster node"></canvas>
         <div id="floor-tip" class="tip" hidden></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-map" class="tab">
+    <div class="detail wide">
+      <div class="detail-head">
+        <h2>Who works with whom</h2>
+        <span class="dim">Each edge is work passing from one participant to another: a trigger starting a workflow, a step handed to an agent, a tool call, a task for a person or robot, an agent calling an agent. Thicker means more often.</span>
+        <span id="map-window" class="seg" role="group" aria-label="Window">
+          <button type="button" data-w="1m" aria-pressed="false">1 min</button>
+          <button type="button" data-w="5m" aria-pressed="true">5 min</button>
+          <button type="button" data-w="15m" aria-pressed="false">15 min</button>
+        </span>
+      </div>
+      <div class="map-layout">
+        <div class="graph-wrap"><svg id="map-svg" role="img" aria-label="Work map"></svg></div>
+        <aside id="map-side" class="map-side"></aside>
       </div>
     </div>
   </section>
@@ -105,28 +125,17 @@
     <div class="detail wide">
       <div class="detail-head">
         <h2>Participants</h2>
-        <span class="dim">People, agents and robots that take task nodes' work. Presence is not journaled; registrations are.</span>
+        <span class="dim">People, agents and robots that take work, and the triggers that start it. A task that moves to someone else flies to their card. Presence is not journaled; registrations are.</span>
       </div>
       <h3>People</h3>
-      <table class="grid" id="p-people">
-        <thead><tr><th>Id</th><th>Name</th><th>Presence</th><th>Open tasks</th><th>Capabilities</th></tr></thead>
-        <tbody></tbody>
-      </table>
+      <div id="p-people" class="cards"></div>
       <h3>Agents</h3>
-      <table class="grid" id="p-agents">
-        <thead><tr><th>Id</th><th>Presence</th><th>Capabilities</th></tr></thead>
-        <tbody></tbody>
-      </table>
+      <div id="p-agents" class="cards"></div>
       <h3>Robots</h3>
-      <table class="grid" id="p-robots">
-        <thead><tr><th>Id</th><th>Presence</th><th>Task</th><th>Last report</th><th>State</th><th>Capabilities</th><th></th></tr></thead>
-        <tbody></tbody>
-      </table>
+      <div id="p-robots" class="cards"></div>
+      <div class="bays" hidden><svg id="p-bays" role="img" aria-label="Robot positions"></svg></div>
       <h3>Triggers</h3>
-      <table class="grid" id="p-triggers">
-        <thead><tr><th>Name</th><th>On</th><th>Starts</th><th>Runs</th><th>Next run</th></tr></thead>
-        <tbody></tbody>
-      </table>
+      <div id="p-triggers" class="triggers"></div>
     </div>
   </section>
 
@@ -214,7 +223,7 @@
 
 <div id="keys" class="keys" hidden role="dialog" aria-label="Keyboard shortcuts">
   <b>Keys</b>
-  <div><kbd>1</kbd>–<kbd>5</kbd> views · <kbd>/</kbd> search · <kbd>p</kbd> pause · <kbd>t</kbd> projector theme · <kbd>?</kbd> this list · <kbd>Esc</kbd> close</div>
+  <div><kbd>1</kbd>–<kbd>6</kbd> views · <kbd>/</kbd> search · <kbd>p</kbd> pause · <kbd>t</kbd> projector theme · <kbd>?</kbd> this list · <kbd>Esc</kbd> close</div>
 </div>
 
 <script type="module" src="app.js"></script>

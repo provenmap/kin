@@ -7,6 +7,7 @@
 
 import { $, el, sv, api, state, shortNode, ago, palette } from './ui.js';
 import { register, go } from './router.js';
+import { costStrip } from './costs.js';
 
 const COUNTERS = [
   ['sessionsActive', 'Sessions active', 'sessions with a turn in progress'],
@@ -46,8 +47,14 @@ register('floor', {
     if (!n) sim = null;
     $('#floor-sim').hidden = !sim;
     poll();
+    costs();
     clearInterval(timer);
-    timer = setInterval(() => { if (!state.paused) poll(); }, 1000);
+    let ticks = 0;
+    timer = setInterval(() => {
+      if (state.paused) return;
+      poll();
+      if (++ticks % 5 === 0) costs();
+    }, 1000);
     kick();
   },
   hide() {
@@ -69,6 +76,17 @@ async function poll() {
   renderCounters(d);
   merge(d);
   kick();
+}
+
+async function costs() {
+  const box = $('#floor-costs');
+  if (sim) { box.hidden = true; return; }
+  try {
+    const d = await api('api/agents');
+    if (!visible || state.paused) return;
+    box.hidden = false;
+    box.replaceChildren(...costStrip(d));
+  } catch (e) { console.warn(e); }
 }
 
 // ------------------------------------------------------------------------------------------- counters
