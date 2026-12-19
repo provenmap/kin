@@ -20,13 +20,15 @@ import java.util.TreeSet;
  * the whole cluster; each change makes a new version. Keys named {@code *} apply to every agent type.
  *
  * @param approver the role asked when autonomy requires approval and the agent declares no role
+ * @param hooks    declarative hooks added while running, per agent type or {@code *}; they run before the agent's own
  */
 public record Policy(long version, Map<String, Autonomy> autonomy, Map<String, Map<String, ApprovalRule>> rules,
                      Map<String, JsonNode> limits, Map<String, Budget> budgets,
                      Map<String, Map<String, ToolSwitch>> tools, List<String> blockedModels,
                      Map<String, List<String>> assignment, Map<String, Map<String, JsonNode>> skillSettings,
                      Map<String, Rollout> rollouts, List<String> pausedTriggers, List<String> pausedRobots,
-                     String approver) implements JsonSerializable {
+                     String approver, Map<String, List<io.durableagents.hook.DeclarativeHook>> hooks)
+        implements JsonSerializable {
 
     public static final String ALL = "*";
 
@@ -43,10 +45,13 @@ public record Policy(long version, Map<String, Autonomy> autonomy, Map<String, M
         pausedTriggers = pausedTriggers == null ? List.of() : List.copyOf(new TreeSet<>(pausedTriggers));
         pausedRobots = pausedRobots == null ? List.of() : List.copyOf(new TreeSet<>(pausedRobots));
         approver = approver == null || approver.isBlank() ? "operator" : approver;
+        TreeMap<String, List<io.durableagents.hook.DeclarativeHook>> h = new TreeMap<>();
+        if (hooks != null) hooks.forEach((k, v) -> { if (v != null && !v.isEmpty()) h.put(k, List.copyOf(v)); });
+        hooks = java.util.Collections.unmodifiableMap(h);
     }
 
     public static Policy empty() {
-        return new Policy(0, null, null, null, null, null, null, null, null, null, null, null, null);
+        return new Policy(0, null, null, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     private static <V> Map<String, V> sorted(Map<String, V> m) {
@@ -131,6 +136,18 @@ public record Policy(long version, Map<String, Autonomy> autonomy, Map<String, M
         return out;
     }
 
+    /** The hooks added for every agent, then those for this agent type. */
+    public List<io.durableagents.hook.DeclarativeHook> hooksOf(String agentType) {
+        List<io.durableagents.hook.DeclarativeHook> out = new ArrayList<>(hooks.getOrDefault(ALL, List.of()));
+        if (!ALL.equals(agentType)) out.addAll(hooks.getOrDefault(agentType, List.of()));
+        return out;
+    }
+
+    Policy withHooks(Map<String, List<io.durableagents.hook.DeclarativeHook>> h) {
+        return new Policy(version, autonomy, rules, limits, budgets, tools, blockedModels, assignment, skillSettings,
+                rollouts, pausedTriggers, pausedRobots, approver, h);
+    }
+
     public Rollout rolloutOf(String agentType) {
         return rollouts.get(agentType);
     }
@@ -150,12 +167,12 @@ public record Policy(long version, Map<String, Autonomy> autonomy, Map<String, M
                 Map<String, List<String>> assignment, Map<String, Map<String, JsonNode>> skillSettings,
                 Map<String, Rollout> rollouts, List<String> pausedTriggers, List<String> pausedRobots, String approver) {
         return new Policy(version, autonomy, rules, limits, budgets, tools, blockedModels, assignment, skillSettings,
-                rollouts, pausedTriggers, pausedRobots, approver);
+                rollouts, pausedTriggers, pausedRobots, approver, this.hooks);
     }
 
     public Policy withVersion(long v) {
         return new Policy(v, autonomy, rules, limits, budgets, tools, blockedModels, assignment, skillSettings, rollouts,
-                pausedTriggers, pausedRobots, approver);
+                pausedTriggers, pausedRobots, approver, hooks);
     }
 
     /** One line per value that differs, such as {@code autonomy.returns-assistant: LIMITED → FULL}. */

@@ -1767,6 +1767,8 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
 
     private List<AgentHook> hooksFor(AgentDefinition def, HookPoint point) {
         List<AgentHook> out = new ArrayList<>();
+        // Hooks added in the policy while running are the most general, so they come first.
+        for (AgentHook h : svc.policy.current().hooksOf(agentType)) if (h.points().contains(point)) out.add(h);
         for (AgentHook h : def.hooks()) if (h.points().contains(point)) out.add(h);
         if (point.runsInnerFirst()) java.util.Collections.reverse(out);
         return out;

@@ -29,7 +29,9 @@ import java.util.Map;
         @JsonSubTypes.Type(value = PolicyChange.SetRollout.class, name = "rollout"),
         @JsonSubTypes.Type(value = PolicyChange.PauseTrigger.class, name = "trigger"),
         @JsonSubTypes.Type(value = PolicyChange.PauseRobot.class, name = "robot"),
-        @JsonSubTypes.Type(value = PolicyChange.SetApprover.class, name = "approver")})
+        @JsonSubTypes.Type(value = PolicyChange.SetApprover.class, name = "approver"),
+        @JsonSubTypes.Type(value = PolicyChange.SetHook.class, name = "hook"),
+        @JsonSubTypes.Type(value = PolicyChange.RemoveHook.class, name = "removeHook")})
 public sealed interface PolicyChange extends JsonSerializable {
 
     Policy apply(Policy p);
@@ -176,6 +178,33 @@ public sealed interface PolicyChange extends JsonSerializable {
         public Policy apply(Policy p) {
             return p.next(p.autonomy(), p.rules(), p.limits(), p.budgets(), p.tools(), p.blockedModels(), p.assignment(),
                     p.skillSettings(), p.rollouts(), p.pausedTriggers(), p.pausedRobots(), role);
+        }
+    }
+
+    /** Adds a declarative hook for an agent type (or {@code *}), or replaces the one with the same id. */
+    record SetHook(String agentType, io.durableagents.hook.DeclarativeHook hook) implements PolicyChange {
+        public Policy apply(Policy p) {
+            if (hook == null) throw new IllegalArgumentException("SetHook needs a hook");
+            Map<String, List<io.durableagents.hook.DeclarativeHook>> m = new HashMap<>(p.hooks());
+            List<io.durableagents.hook.DeclarativeHook> l = new ArrayList<>(m.getOrDefault(agentType, List.of()));
+            l.removeIf(h -> h.id().equals(hook.id()));
+            l.add(hook);
+            put(m, agentType, l);
+            return p.withHooks(m);
+        }
+    }
+
+    record RemoveHook(String agentType, String hookId) implements PolicyChange {
+        public Policy apply(Policy p) {
+            Map<String, List<io.durableagents.hook.DeclarativeHook>> m = new HashMap<>(p.hooks());
+            List<io.durableagents.hook.DeclarativeHook> l = new ArrayList<>(m.getOrDefault(agentType, List.of()));
+            l.removeIf(h -> h.id().equals(hookId));
+            put(m, agentType, l.isEmpty() ? null : l);
+            return p.withHooks(m);
+        }
+
+        public boolean loosens(Policy before) {
+            return true;
         }
     }
 

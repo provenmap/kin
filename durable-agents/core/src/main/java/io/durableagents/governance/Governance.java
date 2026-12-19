@@ -292,6 +292,8 @@ public final class Governance {
                 return refuse(who, ControlAction.CHANGE_POLICY, t, reason);
             }
         }
+        String invalid = invalid(changes);
+        if (invalid != null) return CompletableFuture.completedFuture(Outcome.of(false, invalid));
         // Every change passed its own scope check; the entry is recorded against the first change's target.
         Target recorded = changes.stream().map(Governance::targetOf).distinct().count() == 1
                 ? targetOf(changes.get(0)) : Target.policy();
@@ -329,6 +331,33 @@ public final class Governance {
         });
     }
 
+    /** Checks skill settings against their skill's schema and hook conditions for syntax; null when all are fine. */
+    private String invalid(List<PolicyChange> changes) {
+        List<String> problems = new ArrayList<>();
+        for (PolicyChange c : changes) {
+            if (c instanceof PolicyChange.SetSkillSettings s && s.settings() != null) {
+                var skill = svc.skills.skill(s.skillId(), null).orElse(null);
+                if (skill == null) {
+                    problems.add("No skill named " + s.skillId());
+                } else if (skill.settingsSchema() != null && !skill.settingsSchema().isEmpty()) {
+                    com.fasterxml.jackson.databind.node.ObjectNode merged = skill.defaults();
+                    if (s.settings().isObject()) merged.setAll((com.fasterxml.jackson.databind.node.ObjectNode) s.settings());
+                    for (String e : io.durableagents.json.SchemaValidator.validate(skill.settingsSchema(), merged)) {
+                        problems.add(s.skillId() + ": " + e);
+                    }
+                }
+            }
+            if (c instanceof PolicyChange.SetHook h && h.hook() != null && h.hook().when() != null && !h.hook().when().isBlank()) {
+                try {
+                    svc.expressions.check(h.hook().when());
+                } catch (RuntimeException e) {
+                    problems.add("Hook " + h.hook().id() + ": " + e.getMessage());
+                }
+            }
+        }
+        return problems.isEmpty() ? null : String.join("; ", problems);
+    }
+
     private static Target targetOf(PolicyChange c) {
         String agent = switch (c) {
             case PolicyChange.SetAutonomy a -> a.agentType();
@@ -338,6 +367,8 @@ public final class Governance {
             case PolicyChange.SetToolSwitch s -> s.agentType();
             case PolicyChange.SetSkillSettings s -> s.agentType();
             case PolicyChange.SetRollout r -> r.agentType();
+            case PolicyChange.SetHook h -> h.agentType();
+            case PolicyChange.RemoveHook h -> h.agentType();
             default -> null;
         };
         if (c instanceof PolicyChange.SetAssignment a) {

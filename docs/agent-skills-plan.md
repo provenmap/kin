@@ -1,11 +1,13 @@
 # Agent skills, profiles and hooks: plan
 
-Status: phases 1–3 built 2026-12-19, with the on-demand loading and declarative hooks of phases 4–5. Not built yet: settings from the console policy, skills published while running, `SKILL.md` folders, the skill test kit, and the effective configuration in the viewer. Where the build differs from this plan:
+Status: phases 1–4 built 2026-12-19, with the on-demand loading of phase 5. Not built yet: skills published while running, `SKILL.md` folders, the skill test kit, and the effective configuration in the viewer. Where the build differs from this plan:
 - Skills, profiles and hooks are resolved once, when `DurableAgents.Builder.start()` registers each agent; the registry holds the resolved definition. A conflict fails `start()` with every problem listed.
 - Skill references name one exact version or the latest; there are no version ranges.
 - Guardrails stay a synchronous check that runs before the `BEFORE_OUTPUT` hooks; they are not rebuilt as hooks.
 - On-demand loading (`use_skill`, `read_skill_resource`) came early. A loaded skill stays loaded for the rest of the session, because the load is a recorded tool result.
-- Runtime setting values come from `Services.skillSettings` (a `SkillSettingsSource`), which the console policy will feed. Approval conditions read them as `settings.<name>`.
+- Setting values set while running come from the policy (`PolicyChange.SetSkillSettings`, see [governance-console-plan.md](governance-console-plan.md)), checked against the skill's settings schema. `Services.skillSettings` can override them in code. Approval conditions read them as `settings.<name>`.
+- Declarative hooks published while running live in the policy (`PolicyChange.SetHook` and `RemoveHook`), for one agent type or all of them. They run before the agent's own hooks. A condition that does not parse is refused. Removing a hook counts as loosening the policy.
+- Skills themselves are not published while running. A changed skill needs a new agent version, so a running version never changes under its sessions.
 - A hook decision that makes no sense at its point (for example `DENY` at `TURN_START`) is ignored and recorded as `IGNORED_<kind>`. Hook failures are recorded as `FAILED_OPEN` or `FAILED_CLOSED`.
 - Replay with `ReplayOptions.runningHooks()` runs only the tool hooks again (`BEFORE_TOOL_CALL` and `AFTER_TOOL_CALL`), on the recorded arguments and the tool's raw recorded result, and notes each difference.
 
