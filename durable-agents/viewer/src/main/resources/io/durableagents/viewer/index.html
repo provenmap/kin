@@ -102,16 +102,17 @@
           <span><i class="sw retrying"></i>retrying</span>
           <span><i class="sw failed"></i>failed</span>
         </div>
-        <div class="graph-wrap"><svg id="wf-graph" role="img" aria-label="Workflow graph"></svg></div>
-        <p class="dim hint">Click an agent step in the graph or in the steps below to see the path the agent took in it. Click a plan node to open the plan it runs.</p>
-        <div id="wf-path-box" hidden>
-          <div class="detail-head sub">
-            <h3 id="wf-path-title"></h3>
-            <span id="wf-path-note" class="dim"></span>
-            <button id="wf-path-close" class="link" type="button">close</button>
-          </div>
-          <div class="graph-wrap"><svg id="wf-path" role="img" aria-label="The path the agent took in this step"></svg></div>
+        <div class="scrubber" aria-label="Go back in time">
+          <button id="wf-play" class="btn" type="button" title="Replay the run event by event">▶ Play</button>
+          <input id="wf-scrub" type="range" min="0" max="0" value="0" aria-label="Event">
+          <span id="wf-scrub-label" class="dim mono"></span>
+          <button id="wf-live" class="link" type="button" hidden>back to live</button>
         </div>
+        <div class="graph-wrap"><svg id="wf-graph" role="img" aria-label="Workflow graph"></svg></div>
+        <p class="dim hint">Click a node or a step to open it: who did it, each attempt, the decision, its input and output, and for an agent step the path the agent took. Drag the slider to see the instance as it was at any event.</p>
+        <div id="wf-plans"></div>
+        <h3>Timeline</h3>
+        <div class="graph-wrap tl-wrap"><svg id="wf-timeline" class="timeline" role="img" aria-label="Each step from start to finish; hatched bars wait on someone or something outside the engine"></svg></div>
         <h3>Steps</h3>
         <table class="grid" id="wf-steps">
           <thead><tr><th>Step</th><th>Node</th><th>Type</th><th>Branch</th><th>Status</th><th>Attempt</th><th>Started</th><th>Took</th><th>Note</th></tr></thead>
@@ -167,8 +168,15 @@
         <div class="graph-wrap"><svg id="s-path" role="img" aria-label="The path the agent took"></svg></div>
         <h3>Tokens</h3>
         <svg id="s-bars" class="bars" role="img" aria-label="Tokens per model call"></svg>
-        <h3>Events</h3>
-        <table class="grid" id="s-events">
+        <div class="detail-head sub">
+          <h3>Conversation</h3>
+          <span class="seg" role="group" aria-label="Show">
+            <button type="button" id="s-show-transcript" aria-pressed="true">Transcript</button>
+            <button type="button" id="s-show-events" aria-pressed="false">Events</button>
+          </span>
+        </div>
+        <div id="s-transcript" class="transcript"></div>
+        <table class="grid" id="s-events" hidden>
           <thead><tr><th>#</th><th>Time</th><th>Event</th><th>Turn</th><th>Details</th><th class="num">In</th><th class="num">Out</th><th class="num">Cost</th></tr></thead>
           <tbody></tbody>
         </table>
@@ -220,6 +228,8 @@
   </div>
   <ol id="log"></ol>
 </footer>
+
+<aside id="drawer" class="drawer" hidden aria-label="Step"></aside>
 
 <div id="keys" class="keys" hidden role="dialog" aria-label="Keyboard shortcuts">
   <b>Keys</b>

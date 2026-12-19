@@ -1,6 +1,6 @@
 # Dev viewer visualisation: plan
 
-Status: phases 1 and 2 built, 2026-12-19. Phases 3–5 not built yet.
+Status: phases 1–3 built, 2026-12-19. Phases 4 and 5 not built yet.
 
 Phase 1, as built:
 - `app.js` is split into ES modules under `viewer/js/`: `ui.js`, `router.js`, `floor.js`, `workflow.js`, `session.js`, `participants.js` and `replay.js`. `app.js` stays as the entry point. The viewer serves `js/<name>.js` for plain lower-case names only.
@@ -17,6 +17,14 @@ Phase 2, as built:
 - `api/agents` returns each agent type's latest and active version, paused, open tasks its sessions raised, tokens and spend today and its daily budget. The runtime keeps a daily total only for agents with a daily limit; for the others the viewer counts today's model calls itself, since it started, and says so. It also returns the average model cost per finished instance by workflow type, from the turns of agent steps.
 - The participants board shows cards; a task reassigned between participants flies from card to card. Robots show on a bay grid when they report positions. Triggers count down to their next run and flash when they fire.
 - The cost strip sits on the floor under the counters.
+
+Phase 3, as built:
+- **Step drawer** at `#/workflows/<id>/steps/<key>`, opened from a graph node, a step row or a timeline bar: who did it, the decision, each attempt and event, the input, the output and the workflow state after the step, and for an agent or plan step the path the agent took with a link to its session. `api/workflows/{id}/steps/{key}` returns the step's events and, when payloads are shown, their payloads. The call tree for agents that called other agents comes with phase 4.
+- **Plans open in place** under the parent graph rather than inside it: the drawer's "Show the plan here" draws the plan's graph, live, indented under its plan node, with "open it on its own" kept. Drawing the plan inside the parent's layout would move every node below it each time it opens.
+- **Timeline:** a Gantt strip under the graph; waits for people, systems, robots, timers and events are hatched.
+- **Scrubber:** a slider over the instance's events and a Play button. The page rebuilds the instance's state from the events it already loaded and redraws the graph, the timeline and the steps as they were. Live updates stop for that instance until "back to live".
+- **Session transcript:** the Sessions view shows a transcript by default, with the event table one click away. `api/sessions/{type}/{id}/transcript` returns the events with payloads resolved. Whole model requests are not resolved: they repeat the conversation and are large.
+- **`showPayloads`** is a viewer option (`DevViewer.Options.withPayloads`), off by default and on in the example. With it off, the drawer and the transcript say the payload is hidden. A payload the store no longer has shows as "erased, or never written": the store cannot tell the two apart.
 
 The dev viewer is how people first see Durable Agents. This plan makes it show the whole system at once, show work moving between agents, people and robots, and make a node failure visible. It also covers the features in [agent-calls-plan.md](agent-calls-plan.md): calls between agents, hand-offs and call trees.
 

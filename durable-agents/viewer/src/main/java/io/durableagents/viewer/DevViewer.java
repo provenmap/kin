@@ -64,17 +64,29 @@ public final class DevViewer extends AllDirectives {
     /**
      * @param demoMode shows the "stop node" button; also install {@link DemoNode} on every node
      */
-    public record Options(String host, int port, boolean demoMode, String title) {
+    /**
+     * @param showPayloads show inputs, outputs, prompts and replies from the payload store in the step drawer and the
+     *                     session transcript. Off by default: payloads can hold customer data.
+     */
+    public record Options(String host, int port, boolean demoMode, String title, boolean showPayloads) {
+        public Options(String host, int port, boolean demoMode, String title) {
+            this(host, port, demoMode, title, false);
+        }
+
         public static Options local(int port) {
-            return new Options("127.0.0.1", port, false, "Durable Agents");
+            return new Options("127.0.0.1", port, false, "Durable Agents", false);
         }
 
         public Options withDemoMode(boolean on) {
-            return new Options(host, port, on, title);
+            return new Options(host, port, on, title, showPayloads);
         }
 
         public Options withTitle(String t) {
-            return new Options(host, port, demoMode, t);
+            return new Options(host, port, demoMode, t, showPayloads);
+        }
+
+        public Options withPayloads(boolean on) {
+            return new Options(host, port, demoMode, title, on);
         }
     }
 
@@ -136,12 +148,15 @@ public final class DevViewer extends AllDirectives {
                                 pathEnd(() -> get(() -> jsonAsync(listEntities("workflow", WorkflowEntity.TYPE_KEY.name())))),
                                 pathPrefix(PathMatchers.segment(), id -> concat(
                                         pathEnd(() -> get(() -> jsonAsync(workflow(id)))),
+                                        pathPrefix("steps", () -> path(PathMatchers.segment(), key ->
+                                                get(() -> jsonAsync(step(id, key))))),
                                         path("events", () -> get(() -> jsonAsync(events(Replay.PersistenceIds.workflow(id)))))))
                         )),
                         pathPrefix("sessions", () -> concat(
                                 pathEnd(() -> get(() -> jsonAsync(listEntities("session", AgentSessionEntity.TYPE_KEY.name())))),
-                                pathPrefix(PathMatchers.segment().slash(PathMatchers.segment()), (type, id) ->
-                                        path("events", () -> get(() -> jsonAsync(events(Replay.PersistenceIds.session(type, id)))))))),
+                                pathPrefix(PathMatchers.segment().slash(PathMatchers.segment()), (type, id) -> concat(
+                                        path("events", () -> get(() -> jsonAsync(events(Replay.PersistenceIds.session(type, id))))),
+                                        path("transcript", () -> get(() -> jsonAsync(transcript(type, id)))))))),
                         pathPrefix("replays", () -> concat(
                                 pathEnd(() -> concat(
                                         get(() -> json(replays())),
@@ -167,7 +182,7 @@ public final class DevViewer extends AllDirectives {
 
     private JsonNode info() {
         return Json.object().put("node", Cluster.get(system).selfMember().address().toString())
-                .put("demoMode", options.demoMode()).put("title", options.title())
+                .put("demoMode", options.demoMode()).put("title", options.title()).put("showPayloads", options.showPayloads())
                 .put("agents", String.join(", ", runtime.registry().types()));
     }
 
@@ -264,6 +279,71 @@ public final class DevViewer extends AllDirectives {
             for (Object e : list) a.add(EventJson.event(e));
             return a;
         });
+    }
+
+    /** One step's events, in order, with its inputs, outputs and state resolved when payloads are shown. */
+    private CompletionStage<JsonNode> step(String instanceId, String stepKey) {
+        return events(Replay.PersistenceIds.workflow(instanceId)).thenCompose(all -> {
+            ArrayNode mine = Json.mapper().createArrayNode();
+            for (JsonNode e : all) if (stepKey.equals(e.path("stepKey").asText(null))) mine.add(e);
+            ObjectNode out = Json.object().put("instanceId", instanceId).put("stepKey", stepKey);
+            out.set("events", mine);
+            return withPayloads(out, mine);
+        });
+    }
+
+    /** A session's events with prompts, replies, tool arguments and results resolved when payloads are shown. */
+    private CompletionStage<JsonNode> transcript(String agentType, String sessionId) {
+        return events(Replay.PersistenceIds.session(agentType, sessionId)).thenCompose(all -> {
+            ObjectNode out = Json.object().put("agentType", agentType).put("sessionId", sessionId);
+            out.set("events", all);
+            return withPayloads(out, all);
+        });
+    }
+
+    static final int PAYLOAD_LIMIT = 20_000;
+
+    /**
+     * Adds "payloads": every *Ref field in the events, looked up in the payload store. A ref the store no longer
+     * has (its subject was erased) or never had maps to {"missing": true}. With payloads switched off, adds only
+     * "payloadsShown": false.
+     */
+    private CompletionStage<JsonNode> withPayloads(ObjectNode out, JsonNode events) {
+        out.put("payloadsShown", options.showPayloads());
+        if (!options.showPayloads()) return CompletableFuture.completedFuture(out);
+        java.util.Set<String> refs = new java.util.LinkedHashSet<>();
+        collectRefs(events, refs, 0);
+        if (refs.isEmpty()) {
+            out.putObject("payloads");
+            return CompletableFuture.completedFuture(out);
+        }
+        return runtime.services().payloads.getAll(refs).thenApply(found -> {
+            ObjectNode p = out.putObject("payloads");
+            for (String ref : refs) {
+                JsonNode body = found.get(ref);
+                if (body == null) p.putObject(ref).put("missing", true);
+                else {
+                    String text = Json.write(body);
+                    p.set(ref, text.length() <= PAYLOAD_LIMIT ? body
+                            : Json.object().put("truncated", true).put("text", text.substring(0, PAYLOAD_LIMIT)));
+                }
+            }
+            return (JsonNode) out;
+        });
+    }
+
+    private static void collectRefs(JsonNode n, java.util.Set<String> refs, int depth) {
+        if (n == null || depth > 6) return;
+        if (n.isArray()) for (JsonNode x : n) collectRefs(x, refs, depth + 1);
+        else if (n.isObject()) {
+            n.properties().forEach(f -> {
+                // Whole model requests and workflow specs are large and not needed here.
+                if (f.getKey().equals("requestRef") || f.getKey().equals("specRef")) return;
+                if (f.getKey().endsWith("Ref") && f.getValue().isTextual() && !f.getValue().asText().isEmpty()) {
+                    refs.add(f.getValue().asText());
+                } else collectRefs(f.getValue(), refs, depth + 1);
+            });
+        }
     }
 
     private JsonNode replays() {

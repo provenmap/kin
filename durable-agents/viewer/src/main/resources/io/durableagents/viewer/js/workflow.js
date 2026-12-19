@@ -1,13 +1,19 @@
-// Workflow instances: the list, one instance's graph and steps, and the path an agent took in one of its steps.
+// Workflow instances: the list, one instance's graph, timeline and steps, a scrubber that shows the instance as it
+// was at any event, plans drawn in place under their plan node, and the step drawer.
 
 import { $, el, sv, api, state, bus, time, took, shortNode, trim, debounce, sortedEntities, mergeList } from './ui.js';
 import { register, go } from './router.js';
-import { drawPath } from './session.js';
+import { openDrawer, closeDrawer } from './drawer.js';
+import { drawTimeline, statusAt, eventLabel } from './timeline.js';
 
 const wf = {
   selectedWf: null,
   wfData: null,
-  wfPath: null,  // {wf, nodeId, stepKey}: the agent step whose path shows under the workflow graph
+  events: [],
+  step: null,      // the stepKey open in the drawer
+  scrub: null,     // null: live; a number: showing the instance as it was after events[scrub]
+  playing: null,
+  expanded: new Set(), // plan node ids whose plan is drawn in place
   wfExtra: { holders: {}, plans: {} }, // from the workflow's events: who holds each task node, the plan each plan node runs
 };
 
@@ -15,33 +21,102 @@ register('workflows', {
   show(args) {
     loadWorkflows();
     const id = args[0];
-    if (id && id !== wf.selectedWf) openWorkflow(id);
-    else if (!id && wf.selectedWf) { wf.selectedWf = null; $('#wf-empty').hidden = false; $('#wf-detail').hidden = true; renderWfList(); }
+    const stepKey = args[1] === 'steps' ? args[2] : null;
+    if (id && id !== wf.selectedWf) { wf.step = stepKey; openWorkflow(id); return; }
+    if (!id && wf.selectedWf) {
+      wf.selectedWf = null; wf.step = null; closeDrawer();
+      $('#wf-empty').hidden = false; $('#wf-detail').hidden = true; renderWfList();
+      return;
+    }
+    if (stepKey !== wf.step) {
+      wf.step = stepKey;
+      if (stepKey) showDrawer(); else closeDrawer();
+      redraw();
+    }
   },
+  hide() { closeDrawer(); stopPlay(); },
 });
 
 const selectWorkflow = (id) => go('workflows', id);
+const openStep = (stepKey) => go('workflows', wf.selectedWf, 'steps', stepKey);
 
-$('#wf-path-close').addEventListener('click', () => {
-  wf.wfPath = null;
-  $('#wf-path-box').hidden = true;
-  if (wf.wfData && wf.wfData.spec) drawGraph(wf.wfData.spec, wf.wfData.status);
-});
-
-const refreshWf = debounce(() => wf.selectedWf && loadWorkflow(wf.selectedWf, true), 120);
+const refreshWf = debounce(() => wf.selectedWf && loadWorkflow(wf.selectedWf, true), 150);
 const refreshList = debounce(() => state.view === 'workflows' && renderWfList(), 200);
 
 bus.on('activity', (a) => {
   if (a.entityType !== 'workflow') return;
   refreshList();
-  if (a.entityId === wf.selectedWf && state.view === 'workflows') {
+  if (a.entityId === wf.selectedWf && state.view === 'workflows' && wf.scrub == null) {
     refreshWf();
     if (a.data && a.data.nodeId) ping(a.data.nodeId);
   }
 });
+bus.on('escape', () => { if (state.view === 'workflows' && wf.step) go('workflows', wf.selectedWf); });
+
+// ------------------------------------------------------------------------------------------- scrubber
+
+const scrub = $('#wf-scrub');
+scrub.addEventListener('input', () => {
+  stopPlay();
+  const i = Number(scrub.value);
+  wf.scrub = i >= wf.events.length - 1 ? null : i;
+  redraw();
+});
+$('#wf-live').addEventListener('click', () => { stopPlay(); wf.scrub = null; loadWorkflow(wf.selectedWf, true); });
+$('#wf-play').addEventListener('click', () => {
+  if (wf.playing) { stopPlay(); return; }
+  if (wf.scrub == null || wf.scrub >= wf.events.length - 1) wf.scrub = 0;
+  $('#wf-play').textContent = '❚❚ Pause';
+  wf.playing = setInterval(() => {
+    if (wf.scrub >= wf.events.length - 1) { stopPlay(); wf.scrub = null; redraw(); return; }
+    wf.scrub++;
+    redraw();
+    const e = wf.events[wf.scrub];
+    if (e && e.nodeId) ping(e.nodeId);
+  }, 450);
+  redraw();
+});
+function stopPlay() {
+  clearInterval(wf.playing);
+  wf.playing = null;
+  $('#wf-play').textContent = '▶ Play';
+}
+
+/** The status shown now: live, or rebuilt from the events up to the scrubber. */
+function shownStatus() {
+  if (wf.scrub == null || !wf.events.length) return wf.wfData.status;
+  const s = statusAt(wf.events, wf.scrub);
+  return { ...wf.wfData.status, ...s };
+}
+
+function redraw() {
+  const data = wf.wfData;
+  if (!data) return;
+  const s = shownStatus();
+  const n = wf.events.length;
+  scrub.max = String(Math.max(0, n - 1));
+  scrub.value = String(wf.scrub == null ? Math.max(0, n - 1) : wf.scrub);
+  scrub.disabled = n < 2;
+  $('#wf-scrub-label').textContent = !n ? '' : wf.scrub == null
+    ? `live · ${n} events`
+    : `event ${wf.scrub + 1} of ${n}: ${eventLabel(wf.events[wf.scrub])}`;
+  $('#wf-live').hidden = wf.scrub == null;
+  document.querySelector('#tab-workflows').classList.toggle('scrubbing', wf.scrub != null);
+  if (data.spec) drawGraph(data.spec, s);
+  drawTimeline($('#wf-timeline'), s, openStep, wf.scrub == null ? Date.now() : new Date(wf.events[wf.scrub].at).getTime());
+  renderSteps(s);
+  drawPlans();
+}
+
+// ------------------------------------------------------------------------------------------- list and load
 
 function openWorkflow(id) {
   wf.selectedWf = id;
+  wf.scrub = null;
+  wf.events = [];
+  wf.expanded = new Set();
+  stopPlay();
+  closeDrawer();
   renderWfList();
   loadWorkflow(id);
 }
@@ -65,10 +140,14 @@ function renderWfList() {
 }
 
 async function loadWorkflow(id, live) {
-  let data;
-  try { data = await api(`api/workflows/${encodeURIComponent(id)}`); } catch (e) { console.warn(e); return; }
+  let data, events;
+  try {
+    [data, events] = await Promise.all([api(`api/workflows/${encodeURIComponent(id)}`),
+      api(`api/workflows/${encodeURIComponent(id)}/events`).catch(() => [])]);
+  } catch (e) { console.warn(e); return; }
   if (wf.selectedWf !== id) return;
   wf.wfData = data;
+  wf.events = events;
   $('#wf-empty').hidden = true;
   $('#wf-detail').hidden = false;
   const s = data.status;
@@ -87,87 +166,93 @@ async function loadWorkflow(id, live) {
     $('#wf-meta').after(el('button', { id: 'wf-parent', class: 'link', type: 'button', text: `back to ${parent[1]}`,
       onclick: () => selectWorkflow(parent[1]) }));
   }
-  await loadWfExtra(id, s);
-  if (wf.selectedWf !== id) return;
+  wf.wfExtra = extraFrom(id, s, events);
   const fail = $('#wf-failure');
   fail.hidden = !s.failure;
   fail.textContent = s.failure ? `${s.failureKind}: ${s.failure}` : '';
-  if (data.spec) drawGraph(data.spec, s);
-  renderSteps(s);
-  if (wf.wfPath && wf.wfPath.wf === id) loadStepPath();
-  else $('#wf-path-box').hidden = true;
+  redraw();
+  if (wf.step && !live) showDrawer();
+  else if (wf.step && live) showDrawer(true);
 }
 
 /** Who holds each task node and which plan each plan node runs, read from the workflow's own events. */
-async function loadWfExtra(id, s) {
+function extraFrom(id, s, events) {
   const extra = { holders: {}, plans: {} };
-  const hasTyped = (s.steps || []).some((x) => x.type === 'task' || x.type === 'plan');
-  if (hasTyped) {
-    try {
-      const events = await api(`api/workflows/${encodeURIComponent(id)}/events`);
-      const nodeOf = Object.fromEntries((s.steps || []).map((x) => [x.stepKey, x.nodeId]));
-      for (const e of events) {
-        const nodeId = nodeOf[e.stepKey];
-        if (!nodeId) continue;
-        if (e.type === 'TaskAssigned') extra.holders[nodeId] = e.participant;
-        if (e.type === 'TaskDeclined') extra.holders[nodeId] = null;
-        if (e.type === 'PlanAccepted') {
-          extra.plans[nodeId] = { version: e.planVersion, child: `${id}~${e.stepKey}${e.planVersion > 1 ? '~v' + e.planVersion : ''}` };
-        }
-        if (e.type === 'PlanProposed' && e.needsApproval) extra.plans[nodeId] = { version: e.planVersion, child: null, waiting: true };
-      }
-    } catch (err) { console.warn(err); }
+  const nodeOf = Object.fromEntries((s.steps || []).map((x) => [x.stepKey, x.nodeId]));
+  for (const e of events) {
+    const nodeId = nodeOf[e.stepKey];
+    if (!nodeId) continue;
+    if (e.type === 'TaskAssigned') extra.holders[nodeId] = e.participant;
+    if (e.type === 'TaskDeclined') extra.holders[nodeId] = null;
+    if (e.type === 'PlanAccepted') {
+      extra.plans[nodeId] = { version: e.planVersion, stepKey: e.stepKey,
+        child: `${id}~${e.stepKey}${e.planVersion > 1 ? '~v' + e.planVersion : ''}` };
+    }
+    if (e.type === 'PlanProposed' && e.needsApproval) extra.plans[nodeId] = { version: e.planVersion, child: null, waiting: true };
   }
-  wf.wfExtra = extra;
+  return extra;
 }
+
 function holderText(h) {
   if (!h) return '';
   return h.startsWith('role|') ? `in ${h.slice(5)} inbox` : h;
 }
 
-function selectAgentStep(nodeId, stepKey) {
-  const data = wf.wfData;
-  if (!data || !data.spec) return;
-  wf.wfPath = { wf: wf.selectedWf, nodeId, stepKey };
-  drawGraph(data.spec, data.status);
-  renderSteps(data.status);
-  loadStepPath();
+/** The latest step of a node, which a click on the node opens. */
+function stepOfNode(nodeId) {
+  const steps = (shownStatus().steps || []).filter((x) => x.nodeId === nodeId);
+  return steps.length ? steps[steps.length - 1].stepKey : null;
 }
 
-// An agent step's turns live in the agent's session: one turn per attempt, with ids "<instance>/<step>/a<n>".
-async function loadStepPath() {
-  const p = wf.wfPath, data = wf.wfData;
-  if (!p || !data || p.wf !== wf.selectedWf) return;
-  const node = data.spec.nodes.find((n) => n.id === p.nodeId);
-  if (!node) return;
-  const steps = (data.status.steps || []).filter((x) => x.nodeId === p.nodeId);
-  const step = p.stepKey ? steps.find((x) => x.stepKey === p.stepKey) : steps[steps.length - 1];
-  $('#wf-path-box').hidden = false;
-  $('#wf-path-title').textContent = `Agent path: ${node.name || node.id}`;
-  if (!step) {
-    $('#wf-path-note').textContent = 'This step has not started in this instance.';
-    drawPath($('#wf-path'), []);
-    return;
-  }
-  const sessionId = node.session === 'step' ? `${p.wf}/${step.stepKey}` : p.wf;
-  let events;
-  try {
-    events = await api(`api/sessions/${encodeURIComponent(node.agent)}/${encodeURIComponent(sessionId)}/events`);
-  } catch (e) { console.warn(e); return; }
-  if (wf.wfPath !== p) return;
-  const prefix = `${p.wf}/${step.stepKey}/`;
-  const r = drawPath($('#wf-path'), events.filter((e) => e.turnId && e.turnId.startsWith(prefix)), { turnWord: 'Attempt' });
-  $('#wf-path-note').textContent = `agent ${node.agent} · step ${step.stepKey}` + (r.total > 1 ? ` · ${r.total} attempts` : '');
+function showDrawer(refresh) {
+  const data = wf.wfData;
+  if (!data || !wf.step) return;
+  const s = data.status;
+  const st = (s.steps || []).find((x) => x.stepKey === wf.step);
+  const plan = st ? wf.wfExtra.plans[st.nodeId] : null;
+  openDrawer({
+    instanceId: wf.selectedWf, stepKey: wf.step, spec: data.spec, status: s,
+    plan: plan && { ...plan, expanded: wf.expanded.has(st.nodeId) },
+    onExpandPlan: () => {
+      if (wf.expanded.has(st.nodeId)) wf.expanded.delete(st.nodeId); else wf.expanded.add(st.nodeId);
+      drawPlans();
+      showDrawer(true);
+    },
+    onClose: () => go('workflows', wf.selectedWf),
+    refresh,
+  });
 }
+
+// ------------------------------------------------------------------------------------------- plans in place
+
+/** Each expanded plan node's plan, drawn under the graph with its live state. */
+async function drawPlans() {
+  const box = $('#wf-plans');
+  const want = [...wf.expanded].map((nodeId) => [nodeId, wf.wfExtra.plans[nodeId]]).filter(([, p]) => p && p.child);
+  if (!want.length) { box.replaceChildren(); return; }
+  const parts = await Promise.all(want.map(async ([nodeId, p]) => {
+    let d;
+    try { d = await api(`api/workflows/${encodeURIComponent(p.child)}`); } catch (e) { return null; }
+    const svg = sv('svg', { class: 'plan-graph', role: 'img', 'aria-label': `Plan v${p.version}` });
+    const panel = el('div', { class: 'plan-inline' },
+      el('div', { class: 'detail-head sub' },
+        el('h3', { text: `Plan v${p.version}, run by node ${nodeId}` }),
+        el('span', { class: 'badge ' + ({ COMPLETED: 'ok', RUNNING: 'run', FAILED: 'bad' }[d.status.status] || ''), text: d.status.status }),
+        el('button', { class: 'link', type: 'button', text: 'open on its own', onclick: () => go('workflows', p.child) }),
+        el('button', { class: 'link', type: 'button', text: 'hide', onclick: () => { wf.expanded.delete(nodeId); drawPlans(); } })),
+      el('div', { class: 'graph-wrap' }, svg));
+    if (d.spec) requestAnimationFrame(() => drawGraph(d.spec, d.status, svg, extraFrom(p.child, d.status, []), p.child));
+    return panel;
+  }));
+  box.replaceChildren(...parts.filter(Boolean));
+}
+
+// ------------------------------------------------------------------------------------------- steps
 
 function renderSteps(s) {
   const tb = $('#wf-steps tbody');
-  tb.replaceChildren(...(s.steps || []).map((st) => el('tr', st.type === 'agent'
-      ? { class: 'clickable' + (wf.wfPath && wf.wfPath.stepKey === st.stepKey ? ' sel' : ''), title: 'Show the path the agent took',
-          onclick: () => selectAgentStep(st.nodeId, st.stepKey) }
-      : st.type === 'plan' && wf.wfExtra.plans[st.nodeId] && wf.wfExtra.plans[st.nodeId].child
-      ? { class: 'clickable', title: 'Open the plan this step runs', onclick: () => selectWorkflow(wf.wfExtra.plans[st.nodeId].child) }
-      : {},
+  tb.replaceChildren(...(s.steps || []).map((st) => el('tr', {
+      class: 'clickable' + (wf.step === st.stepKey ? ' sel' : ''), title: 'Open this step', onclick: () => openStep(st.stepKey) },
     el('td', { class: 'mono', text: st.stepKey }),
     el('td', { class: 'mono', text: st.nodeId }),
     el('td', { text: st.type }),
@@ -179,6 +264,7 @@ function renderSteps(s) {
     el('td', { text: [st.message, st.type === 'task' && wf.wfExtra.holders[st.nodeId]
       ? '→ ' + holderText(wf.wfExtra.holders[st.nodeId]) : ''].filter(Boolean).join(' · ') }))));
 }
+
 const stepBadge = (status) => ({ FINISHED: 'ok', STARTED: 'run', FAILED: 'bad', RETRYING: 'warn', OUTCOME_UNKNOWN: 'warn' }[status] || '');
 
 // State of each node: from the latest step record, then from the active tokens.
@@ -279,8 +365,8 @@ function sideRoute(a, b, W, H, pos, layer, fromId, toId) {
   return `M${sx},${ys} Q${sideX},${ys} ${sideX},${ys + 22} L${sideX},${b.y - 30} C${sideX},${b.y - 12} ${tx},${b.y - 20} ${tx},${b.y}`;
 }
 
-function drawGraph(spec, s) {
-  const svg = $('#wf-graph');
+/** Draws a workflow graph. The instance's own graph is interactive; a plan drawn in place opens on its own. */
+function drawGraph(spec, s, svg = $('#wf-graph'), extra = wf.wfExtra, inlineOf = null) {
   const { pos, W, H, width, height, byId, layer } = layout(spec);
   svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
   svg.setAttribute('width', width);
@@ -361,22 +447,23 @@ function drawGraph(spec, s) {
   for (const n of spec.nodes) {
     const p = pos[n.id];
     if (!p) continue;
-    const agentStep = n.type === 'agent';
-    const plan = n.type === 'plan' ? wf.wfExtra.plans[n.id] : null;
-    const picked = agentStep && wf.wfPath && wf.wfPath.nodeId === n.id;
-    const clickable = agentStep || (plan && plan.child);
+    const plan = n.type === 'plan' ? extra.plans[n.id] : null;
+    const nodeStep = inlineOf ? null : stepOfNode(n.id);
+    const picked = !inlineOf && nodeStep && nodeStep === wf.step;
+    const clickable = inlineOf || nodeStep;
     const g = sv('g', { class: `g-node ${states[n.id]}${clickable ? ' clickable' : ''}${picked ? ' selected' : ''}`,
       transform: `translate(${p.x},${p.y})`, 'data-node': n.id });
-    if (agentStep) g.addEventListener('click', () => selectAgentStep(n.id, null));
-    if (plan && plan.child) g.addEventListener('click', () => selectWorkflow(plan.child));
+    if (inlineOf) g.addEventListener('click', () => go('workflows', inlineOf));
+    else if (nodeStep) g.addEventListener('click', () => openStep(nodeStep));
     g.append(sv('rect', { width: W, height: H, rx: 9 }));
     const t = sv('text', { x: 10, y: 15, class: 't' });
     t.textContent = n.type + (detailOf(n) ? ' · ' + detailOf(n) : '');
     const name = sv('text', { x: 10, y: 33 });
     name.textContent = trim(n.name || n.id, 21);
-    const holder = n.type === 'task' ? wf.wfExtra.holders[n.id] : null;
+    const holder = n.type === 'task' ? extra.holders[n.id] : null;
     if (holder) name.textContent = trim('→ ' + holderText(holder), 24);
-    if (plan) name.textContent = plan.waiting ? `plan v${plan.version}: awaiting approval` : `plan v${plan.version} · open ▸`;
+    if (plan) name.textContent = plan.waiting ? `plan v${plan.version}: awaiting approval`
+      : `plan v${plan.version} · ${wf.expanded.has(n.id) && !inlineOf ? 'shown below' : 'details ▸'}`;
     const id = sv('text', { x: W - 8, y: 15, class: 'n', 'text-anchor': 'end' });
     const attempts = (s.steps || []).filter((x) => x.nodeId === n.id).reduce((m, x) => Math.max(m, x.attempt || 0), 0);
     id.textContent = attempts > 1 ? `try ${attempts}` : '';

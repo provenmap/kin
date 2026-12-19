@@ -66,7 +66,7 @@ class DevViewerTest {
                 .tools(new ToolRegistry())
                 .agent(AgentDefinition.builder("greeter", "1").prompt("greet", "1", "Greet people.").model("m").build())
                 .start();
-        binding = DevViewer.start(runtime, DevViewer.Options.local(0).withDemoMode(true).withTitle("Test"))
+        binding = DevViewer.start(runtime, DevViewer.Options.local(0).withDemoMode(true).withTitle("Test").withPayloads(true))
                 .toCompletableFuture().get(10, TimeUnit.SECONDS);
         base = "http://127.0.0.1:" + binding.localAddress().getPort() + "/";
     }
@@ -124,7 +124,7 @@ class DevViewerTest {
         assertThat(page.statusCode()).isEqualTo(200);
         assertThat(page.body()).contains("dev viewer");
         assertThat(get("app.js").body()).contains("startRouter");
-        for (String module : List.of("ui", "router", "floor", "workmap", "costs", "workflow", "session", "participants", "replay")) {
+        for (String module : List.of("ui", "router", "floor", "workmap", "costs", "workflow", "timeline", "drawer", "session", "participants", "replay")) {
             HttpResponse<String> js = get("js/" + module + ".js");
             assertThat(js.statusCode()).as(module).isEqualTo(200);
             assertThat(js.headers().firstValue("Content-Type").orElse("")).contains("javascript");
@@ -147,6 +147,21 @@ class DevViewerTest {
 
         JsonNode timeline = getJson("api/sessions/greeter/v-1/events");
         assertThat(timeline.toString()).contains("ModelCallFinished").contains("TurnCompleted").doesNotContain("Ada");
+
+        // The transcript resolves payloads when the viewer shows them: the input "Ada" comes back.
+        JsonNode transcript = getJson("api/sessions/greeter/v-1/transcript");
+        assertThat(transcript.path("payloadsShown").asBoolean()).isTrue();
+        assertThat(transcript.path("payloads").toString()).contains("Ada");
+        String inputRef = null;
+        for (JsonNode e : transcript.path("events")) if ("TurnStarted".equals(e.path("type").asText())) inputRef = e.path("inputRef").asText();
+        assertThat(transcript.path("payloads").path(inputRef).toString()).contains("Ada");
+
+        // One step of the workflow: its events, and its input resolved.
+        String firstStep = wf.path("status").path("steps").get(0).path("stepKey").asText();
+        JsonNode step = getJson("api/workflows/hello-1/steps/" + java.net.URLEncoder.encode(firstStep, StandardCharsets.UTF_8));
+        assertThat(step.path("events").get(0).path("type").asText()).isEqualTo("StepStarted");
+        assertThat(step.path("payloads").toString()).contains("Grace");
+        assertThat(getJson("api/info").path("showPayloads").asBoolean()).isTrue();
 
         assertThat(getJson("api/workflows").toString()).contains("hello-1");
         assertThat(getJson("api/sessions").toString()).contains("greeter|v-1");

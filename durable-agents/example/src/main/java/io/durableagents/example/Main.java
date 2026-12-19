@@ -198,7 +198,7 @@ public final class Main {
             log.info("Published workflow {} v{} ({})", spec, published.version(), published.validation());
         }
 
-        DevViewer.start(runtime, new DevViewer.Options("127.0.0.1", o.viewerPort(), o.demo(), "Returns desk"))
+        DevViewer.start(runtime, new DevViewer.Options("127.0.0.1", o.viewerPort(), o.demo(), "Returns desk", true))
                 .toCompletableFuture().get(10, TimeUnit.SECONDS);
 
 

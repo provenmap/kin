@@ -5,6 +5,19 @@ import { register, go } from './router.js';
 
 let selected = null;
 let allTurns = false; // draw every turn of the path, not only the last three
+let showEvents = false; // the Events table instead of the transcript
+let allTranscript = false;
+
+function setShow(events) {
+  showEvents = events;
+  $('#s-show-events').setAttribute('aria-pressed', String(events));
+  $('#s-show-transcript').setAttribute('aria-pressed', String(!events));
+  $('#s-events').hidden = !events;
+  $('#s-transcript').hidden = events;
+  if (selected) loadTimeline(selected);
+}
+$('#s-show-events').addEventListener('click', () => setShow(true));
+$('#s-show-transcript').addEventListener('click', () => setShow(false));
 
 register('sessions', {
   show(args) {
@@ -85,6 +98,7 @@ async function loadTimeline(id) {
   $('#s-events tbody').replaceChildren(...rows);
   $('#s-totals').textContent = `${events.length} events · ${calls} model calls · ${tin} in / ${tout} out tokens · cost ${money(cost)}`;
   drawBars(events.filter((e) => e.type === 'ModelCallFinished' || e.type === 'HistorySummarised'));
+  if (!showEvents) loadTranscript(id, type, sid);
   const shown = drawPath($('#s-path'), events, { maxTurns: allTurns ? 0 : 3 });
   const more = $('#s-path-all');
   more.hidden = shown.total <= 3;
@@ -378,4 +392,103 @@ export function drawPath(svg, events, opts = {}) {
   }
   svg.append(edges, nodes);
   return { total, shown: turns.length };
+}
+
+
+// ------------------------------------------------------------------------------------------- transcript
+
+async function loadTranscript(id, type, sid) {
+  let d;
+  try { d = await api(`api/sessions/${encodeURIComponent(type)}/${encodeURIComponent(sid)}/transcript`); }
+  catch (e) { console.warn(e); return; }
+  if (selected !== id || showEvents) return;
+  renderTranscript(d);
+}
+
+/** Text for a payload: plain text where the payload is text, else its JSON. */
+function payloadView(d, ref, cls = '') {
+  if (!ref) return null;
+  if (!d.payloadsShown) return el('div', { class: 'tx-hidden', text: 'payload hidden (the viewer shows payloads only with showPayloads)' });
+  const p = (d.payloads || {})[ref];
+  if (!p || p.missing) return el('div', { class: 'tx-hidden', text: 'not in the payload store: erased, or never written' });
+  if (p.truncated) return el('pre', { class: `tx-body ${cls}`, text: p.text + '\n…' });
+  const text = typeof p === 'string' ? p
+    : typeof p.text === 'string' && Object.keys(p).length <= 3 ? p.text
+    : typeof p.content === 'string' ? p.content
+    : JSON.stringify(p, null, 2);
+  return el('pre', { class: `tx-body ${cls}`, text });
+}
+
+function renderTranscript(d) {
+  const box = $('#s-transcript');
+  const turns = [];
+  const byId = new Map();
+  for (const e of d.events) {
+    if (!e.turnId) continue;
+    let t = byId.get(e.turnId);
+    if (!t) { t = { id: e.turnId, events: [] }; byId.set(e.turnId, t); turns.push(t); }
+    t.events.push(e);
+  }
+  const shown = allTranscript ? turns : turns.slice(-10);
+  const parts = [];
+  if (turns.length > shown.length) {
+    parts.push(el('button', { class: 'link', type: 'button', text: `show all ${turns.length} turns`,
+      onclick: () => { allTranscript = true; renderTranscript(d); } }));
+  }
+  shown.forEach((t) => parts.push(renderTurn(d, t, turns.indexOf(t) + 1)));
+  if (!turns.length) parts.push(el('div', { class: 'dim', text: 'No turns yet.' }));
+  box.replaceChildren(...parts);
+}
+
+function renderTurn(d, t, n) {
+  const start = t.events.find((e) => e.type === 'TurnStarted') || {};
+  const lines = [];
+  const line = (cls, who, ...rest) => lines.push(el('div', { class: `tx-line ${cls}` }, el('span', { class: 'tx-who', text: who }), ...rest));
+  const toolNames = new Map();
+  for (const e of t.events) {
+    switch (e.type) {
+      case 'TurnStarted': line('in', 'input', payloadView(d, e.inputRef)); break;
+      case 'ModelCallFinished': {
+        const calls = e.toolCalls || [];
+        line('model', e.model || 'model',
+          el('span', { class: 'tx-meta', text: `${e.inputTokens} in / ${e.outputTokens} out · cost ${money(e.cost)}` }),
+          calls.length ? null : payloadView(d, e.responseRef, 'reply'));
+        for (const c of calls) {
+          toolNames.set(c.toolCallId, c.tool);
+          line('call', `→ ${c.tool}`, el('span', { class: 'tx-meta', text: 'chosen by the model' }), payloadView(d, c.argsRef, 'args'));
+        }
+        break;
+      }
+      case 'ModelCallFailed': line('bad', 'model', el('span', { text: `${e.errorKind}: ${e.message || ''}` + (e.willRetry ? ' (will retry)' : '') + (e.switchToFallback ? ` → ${e.fallbackModel}` : '') })); break;
+      case 'ApprovalRequested': line('human', e.role || 'approval', el('span', { text: `asked to ${e.mode === 'PROPOSE_ONLY' ? 'carry out' : 'approve'} ${e.tool}` })); break;
+      case 'ApprovalEscalated': line('human', e.role, el('span', { text: 'escalated' })); break;
+      case 'ApprovalDecided': line('human', e.decidedBy || 'someone', el('span', { text: `${(e.decision || '').toLowerCase()}` + (e.note ? `: ${e.note}` : '') })); break;
+      case 'ToolCallFinished': line(e.isError ? 'bad' : 'tool', `← ${e.tool}`, e.isError ? el('span', { class: 'tx-meta', text: 'error, sent back to the model' }) : null, payloadView(d, e.resultRef, 'result')); break;
+      case 'ToolCallFailed': line('bad', `← ${e.tool}`, el('span', { text: `${e.kind}: ${e.message || ''}` })); break;
+      case 'ToolOutcomeUnknown': line('human', `← ${e.tool}`, el('span', { text: `outcome unknown (${e.reason}); a person decides` })); break;
+      case 'ToolOutcomeResolved': line('human', e.decidedBy, el('span', { text: `${e.decision.toLowerCase().replace('_', ' ')} ${toolNames.get(e.toolCallId) || ''}` })); break;
+      case 'AgentCallStarted': line('agent', `⇢ ${e.agentType}`,
+        el('span', { text: `${e.mode === 'START' ? 'started' : 'called'} through ${e.tool} ` }),
+        el('button', { class: 'link', type: 'button', text: 'open that session', onclick: () => go('sessions', `${e.agentType}|${e.sessionId}`) })); break;
+      case 'AgentResultArrived': line('agent', `⇠ ${e.agentType}`, el('span', { text: `answered (${(e.status || 'done').toLowerCase()})` })); break;
+      case 'TurnHandedOff': line('agent', `⇒ ${e.agentType}`, el('span', { text: 'handed the conversation over ' }),
+        el('button', { class: 'link', type: 'button', text: 'follow it', onclick: () => go('sessions', `${e.agentType}|${e.sessionId}`) })); break;
+      case 'HookApplied': line('hook', `hook ${e.hookId}`, el('span', { text: `${e.decision.toLowerCase()} at ${e.point.toLowerCase().replace(/_/g, ' ')}` + (e.text ? `: ${e.text}` : '') })); break;
+      case 'OutputRejected': line('bad', 'check', el('span', { text: `output rejected: ${e.reason}` })); break;
+      case 'HistorySummarised': line('model', e.model || 'model', el('span', { text: `summarised ${e.replacedItems} earlier items` })); break;
+      case 'BudgetExceeded': line('bad', 'budget', el('span', { text: `${e.scope}: ${e.message}` })); break;
+      case 'SessionPaused': line('human', e.by, el('span', { text: 'paused the session' + (e.reason ? `: ${e.reason}` : '') })); break;
+      case 'SessionResumed': line('human', e.by, el('span', { text: 'resumed the session' })); break;
+      case 'TurnCompleted': line('out', 'answer', el('span', { class: 'tx-meta', text: `${e.inputTokens + e.outputTokens} tokens · cost ${money(e.cost)}` }), payloadView(d, e.outputRef, 'reply')); break;
+      case 'TurnFailed': line('bad', 'failed', el('span', { text: `${e.failureKind}: ${e.message || ''}` })); break;
+      case 'TurnCancelled': line('bad', 'cancelled', el('span', { text: `by ${e.by}` + (e.reason ? `: ${e.reason}` : '') })); break;
+      default: break;
+    }
+  }
+  const head = [`Turn ${n}`, start.agentVersion && `agent v${start.agentVersion}`,
+    start.promptId && `prompt ${start.promptId} v${start.promptVersion}`, start.model && `model ${start.model}`,
+    start.skills && start.skills.length ? `skills ${start.skills.join(', ')}` : null].filter(Boolean).join(' · ');
+  return el('section', { class: 'tx-turn' },
+    el('div', { class: 'tx-head' }, el('b', { text: head }), el('span', { class: 'mono dim', text: ` ${trim(t.id, 48)} · ${time(start.at)}` })),
+    ...lines);
 }
