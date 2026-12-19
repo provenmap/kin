@@ -27,7 +27,7 @@
       "additionalProperties": false,
       "properties": {
         "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
-        "type": { "enum": ["agent", "tool", "decision", "human", "external", "timer", "event", "subflow", "parallel", "join", "end", "fail"] },
+        "type": { "enum": ["agent", "tool", "decision", "human", "task", "external", "timer", "event", "subflow", "parallel", "join", "end", "fail", "plan"] },
         "name": { "type": "string" },
         "next": { "type": "string" },
         "onError": { "type": "string", "description": "Node to go to when the step fails after its retries." },
@@ -71,7 +71,70 @@
         "reason": { "type": "string" },
         "paths": { "type": "array", "items": { "type": "string" } },
         "join": { "type": "string" },
-        "ui": {}
+        "ui": {},
+        "assignTo": {
+          "type": "object",
+          "required": ["capability"],
+          "additionalProperties": false,
+          "description": "Task nodes: who may take the task.",
+          "properties": {
+            "capability": { "type": "string" },
+            "kinds": { "type": "array", "items": { "enum": ["person", "agent", "robot"] } },
+            "when": { "$ref": "#/$defs/expression" }
+          }
+        },
+        "goal": { "type": "string", "description": "Plan nodes: what the plan must achieve." },
+        "allow": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Plan nodes: what the planner may use.",
+          "properties": {
+            "nodeTypes": { "type": "array", "items": { "type": "string" } },
+            "tools": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["tool"],
+                "additionalProperties": false,
+                "properties": {
+                  "tool": { "type": "string" },
+                  "approval": {
+                    "type": "object",
+                    "required": ["role"],
+                    "additionalProperties": false,
+                    "properties": { "when": { "type": "string" }, "role": { "type": "string" } }
+                  },
+                  "compensate": { "type": "string" }
+                }
+              }
+            },
+            "agents": { "type": "array", "items": { "type": "string" } },
+            "external": { "type": "array", "items": { "type": "string" } },
+            "events": { "type": "array", "items": { "type": "string" } },
+            "workflows": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxSteps": { "type": "integer", "minimum": 1 },
+            "maxPlanAttempts": { "type": "integer", "minimum": 1 },
+            "timeout": { "$ref": "#/$defs/duration" }
+          }
+        },
+        "approvePlan": {
+          "type": "object",
+          "required": ["role"],
+          "additionalProperties": false,
+          "properties": { "role": { "type": "string" }, "when": { "$ref": "#/$defs/expression" } }
+        },
+        "replan": {
+          "type": "object",
+          "required": ["maxTimes"],
+          "additionalProperties": false,
+          "properties": { "maxTimes": { "type": "integer", "minimum": 0 } }
+        }
       }
     }
   }

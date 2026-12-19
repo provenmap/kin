@@ -11,7 +11,10 @@ import io.durableagents.agent.internal.SessionCommand;
 import io.durableagents.approval.ApprovalPolicy;
 import io.durableagents.expr.ExpressionEngine;
 import io.durableagents.expr.JsonataExpressionEngine;
+import io.durableagents.inbox.InboxIndexEntity;
+import io.durableagents.inbox.TaskEntity;
 import io.durableagents.inbox.TaskInboxEntity;
+import io.durableagents.participant.internal.DirectoryEntity;
 import io.durableagents.internal.Services;
 import io.durableagents.model.ModelGateway;
 import io.durableagents.model.PriceTable;
@@ -59,6 +62,7 @@ public final class DurableAgents {
     private final Agents agents;
     private final Workflows workflows;
     private final Tasks tasks;
+    private final Directory directory;
     private final Replay replay;
 
     private DurableAgents(Services services) {
@@ -66,6 +70,7 @@ public final class DurableAgents {
         this.agents = new Agents(services);
         this.workflows = new Workflows(services);
         this.tasks = new Tasks(services);
+        this.directory = new Directory(services);
         this.replay = new Replay(services);
     }
 
@@ -83,6 +88,16 @@ public final class DurableAgents {
 
     public Tasks tasks() {
         return tasks;
+    }
+
+    /** Robot entities: their last reported state, presence and current task. */
+    public Robots robots() {
+        return new Robots(services);
+    }
+
+    /** Agents, robots and people who can take work. */
+    public Directory directory() {
+        return directory;
     }
 
     public Replay replay() {
@@ -132,6 +147,11 @@ public final class DurableAgents {
         private Duration askTimeout;
         private String role;
         private boolean joinSelf = false;
+        private io.durableagents.participant.PersonDirectory people = io.durableagents.participant.PersonDirectory.NONE;
+        private io.durableagents.participant.AssignmentPolicy assignmentPolicy = io.durableagents.participant.AssignmentPolicy.AS_DECLARED;
+        private final java.util.List<io.durableagents.trigger.Trigger> triggers = new java.util.ArrayList<>();
+        private final java.util.List<io.durableagents.trigger.EventSource> eventSources = new java.util.ArrayList<>();
+        private final java.util.List<Services.Fleet> fleets = new java.util.ArrayList<>();
 
         private Builder(ActorSystem<?> system) {
             this.system = system;
@@ -199,6 +219,39 @@ public final class DurableAgents {
             return this;
         }
 
+        /** The people who can take task nodes' tasks. Their capabilities are registered in the directory at start. */
+        public Builder people(io.durableagents.participant.PersonDirectory directory) {
+            this.people = directory;
+            return this;
+        }
+
+        /** Which kinds of participant may take each task node's task, read at assignment time. */
+        public Builder assignmentPolicy(io.durableagents.participant.AssignmentPolicy policy) {
+            this.assignmentPolicy = policy;
+            return this;
+        }
+
+        /** Starts a workflow or a session on an event or a schedule. Register the same triggers on every node. */
+        public Builder trigger(io.durableagents.trigger.Trigger t) {
+            triggers.add(t);
+            return this;
+        }
+
+        /** A durable source of domain events, started once this node's runtime is up. */
+        public Builder eventSource(io.durableagents.trigger.EventSource source) {
+            eventSources.add(source);
+            return this;
+        }
+
+        /**
+         * Robots of one type, reached through a connector. Each robot gets an entity and is registered in the
+         * directory with its capabilities, so task nodes with {@code kinds: ["robot"]} can choose it.
+         */
+        public <S, R> Builder fleet(io.durableagents.robot.RobotType<S, R> type, io.durableagents.robot.FleetConnector<R> connector) {
+            fleets.add(new Services.Fleet(type, connector));
+            return this;
+        }
+
         /** Runs sessions and workflows only on cluster members with this role. */
         public Builder role(String clusterRole) {
             this.role = clusterRole;
@@ -209,6 +262,30 @@ public final class DurableAgents {
         public Builder singleNode() {
             this.joinSelf = true;
             return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        private static <R> void startFleet(ClusterSharding sharding, Services svc, Services.Fleet f) {
+            io.durableagents.robot.FleetConnector<R> c = (io.durableagents.robot.FleetConnector<R>) f.connector();
+            for (io.durableagents.robot.RobotInfo r : c.robots()) {
+                svc.addRobot(r.id(), f);
+                sharding.entityRefFor(DirectoryEntity.TYPE_KEY, "robot").tell(new DirectoryEntity.Register(
+                        new io.durableagents.participant.Registration(io.durableagents.participant.ParticipantId.robot(r.id()),
+                                r.capabilities(), r.location(), true), svc.system.ignoreRef()));
+            }
+            c.subscribe(new io.durableagents.robot.FleetConnector.Listener<R>() {
+                @Override
+                public void onReport(String robotId, R report) {
+                    sharding.entityRefFor(io.durableagents.robot.internal.RobotEntity.TYPE_KEY, robotId)
+                            .tell(new io.durableagents.robot.internal.RobotEntity.Report(io.durableagents.json.Json.toJson(report)));
+                }
+
+                @Override
+                public void onConnection(String robotId, boolean online) {
+                    sharding.entityRefFor(io.durableagents.robot.internal.RobotEntity.TYPE_KEY, robotId)
+                            .tell(new io.durableagents.robot.internal.RobotEntity.Connection(online));
+                }
+            });
         }
 
         public DurableAgents start() {
@@ -228,7 +305,8 @@ public final class DurableAgents {
             AgentControlCache control = new AgentControlCache(system);
             Services svc = new Services(system, agents, tools, models, prices,
                     payloads != null ? payloads : new InMemoryPayloadStore(), approvals, expressions, listener, activity,
-                    telemetry != null ? telemetry : new Telemetry(), control, clock, external, idle, ask, crash);
+                    telemetry != null ? telemetry : new Telemetry(), control, clock, external, idle, ask, crash, people,
+                    assignmentPolicy, new io.durableagents.trigger.internal.Triggers(triggers));
 
             ClusterSharding sharding = ClusterSharding.get(system);
             ClusterShardingSettings remember = ClusterShardingSettings.create(system).withRememberEntities(true)
@@ -241,6 +319,15 @@ public final class DurableAgents {
             Entity<AgentControlEntity.Command, ?> controls = Entity.of(AgentControlEntity.TYPE_KEY,
                     ec -> AgentControlEntity.create(ec.getEntityId(), control::publish, activity));
             Entity<TaskInboxEntity.Command, ?> inbox = Entity.of(TaskInboxEntity.TYPE_KEY, ec -> TaskInboxEntity.create(ec.getEntityId()));
+            Entity<TaskEntity.Command, ?> taskEntities = Entity.of(TaskEntity.TYPE_KEY, ec -> TaskEntity.create(ec.getEntityId(), svc));
+            Entity<InboxIndexEntity.Command, ?> inboxIndex = Entity.of(InboxIndexEntity.TYPE_KEY, ec -> InboxIndexEntity.create(ec.getEntityId()));
+            Entity<DirectoryEntity.Command, ?> directories = Entity.of(DirectoryEntity.TYPE_KEY, ec -> DirectoryEntity.create(ec.getEntityId()));
+            Entity<io.durableagents.trigger.internal.ScheduleEntity.Command, ?> schedules = Entity.of(
+                    io.durableagents.trigger.internal.ScheduleEntity.TYPE_KEY,
+                    ec -> io.durableagents.trigger.internal.ScheduleEntity.create(ec.getEntityId(), svc)).withSettings(remember);
+            Entity<io.durableagents.robot.internal.RobotEntity.Command, ?> robots = Entity.of(
+                    io.durableagents.robot.internal.RobotEntity.TYPE_KEY,
+                    ec -> io.durableagents.robot.internal.RobotEntity.create(ec.getEntityId(), svc));
             Entity<SpecEntity.Command, ?> specs = Entity.of(SpecEntity.TYPE_KEY, ec -> SpecEntity.create(ec.getEntityId()));
             Entity<EventWaitEntity.Command, ?> waits = Entity.of(EventWaitEntity.TYPE_KEY, ec -> EventWaitEntity.create(ec.getEntityId()));
             if (role != null) {
@@ -249,6 +336,11 @@ public final class DurableAgents {
                 budgets = budgets.withRole(role);
                 controls = controls.withRole(role);
                 inbox = inbox.withRole(role);
+                taskEntities = taskEntities.withRole(role);
+                inboxIndex = inboxIndex.withRole(role);
+                directories = directories.withRole(role);
+                schedules = schedules.withRole(role);
+                robots = robots.withRole(role);
                 specs = specs.withRole(role);
                 waits = waits.withRole(role);
             }
@@ -257,6 +349,11 @@ public final class DurableAgents {
             sharding.init(budgets);
             sharding.init(controls);
             sharding.init(inbox);
+            sharding.init(taskEntities);
+            sharding.init(inboxIndex);
+            sharding.init(directories);
+            sharding.init(schedules);
+            sharding.init(robots);
             sharding.init(specs);
             sharding.init(waits);
 
@@ -266,7 +363,30 @@ public final class DurableAgents {
                         .<AgentControlEntity.Status>ask(AgentControlEntity.GetStatus::new, ask)
                         .thenAccept(control::put);
             }
-            return new DurableAgents(svc);
+            // Register people and agents that declare capabilities. Registering again is a no-op.
+            for (io.durableagents.participant.Person p : people.all()) {
+                sharding.entityRefFor(DirectoryEntity.TYPE_KEY, "person").tell(new DirectoryEntity.Register(p.registration(),
+                        system.ignoreRef()));
+            }
+            for (String type : agents.types()) {
+                AgentDefinition def = agents.latest(type).orElse(null);
+                if (def == null || def.capabilities().isEmpty()) continue;
+                sharding.entityRefFor(DirectoryEntity.TYPE_KEY, "agent").tell(new DirectoryEntity.Register(
+                        new io.durableagents.participant.Registration(io.durableagents.participant.ParticipantId.agent(type),
+                                def.capabilities(), null, true), system.ignoreRef()));
+            }
+            for (io.durableagents.trigger.Trigger t : triggers) {
+                if (t.kind() == io.durableagents.trigger.Trigger.Kind.SCHEDULE) {
+                    sharding.entityRefFor(io.durableagents.trigger.internal.ScheduleEntity.TYPE_KEY, t.name())
+                            .tell(new io.durableagents.trigger.internal.ScheduleEntity.Wake());
+                }
+            }
+            for (Services.Fleet f : fleets) startFleet(sharding, svc, f);
+            DurableAgents runtime = new DurableAgents(svc);
+            for (io.durableagents.trigger.EventSource src : eventSources) {
+                src.start((type, key, payload) -> runtime.workflows().publishEvent(type, key, payload));
+            }
+            return runtime;
         }
     }
 }

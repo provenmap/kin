@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "1",
+  "id": "stock-check",
+  "name": "Stock check",
+  "description": "Started by a schedule every two minutes: reads the stock of the best-selling SKU from the warehouse.",
+  "start": "check",
+  "nodes": [
+    {"id": "check", "type": "tool", "name": "Stock level (MCP)", "tool": "warehouse_stock_level", "input": "{'sku': 'SKU-112'}", "next": "done"},
+    {"id": "done", "type": "end", "name": "Checked", "result": "{'sku': state.check.sku, 'units': state.check.units, 'checkedAt': input.scheduledAt}"}
+  ]
+}

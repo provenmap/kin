@@ -26,11 +26,13 @@ public record AgentDefinition(String type, String version, String purpose, Promp
                               List<ToolGrant> tools, JsonNode outputSchema, ModelChoice model, Budget budget,
                               MemoryPolicy memory, RetryPolicy modelRetries, RetryPolicy toolRetries,
                               int maxModelCallsPerTurn, int outputRetries, Duration modelTimeout,
-                              Duration toolTimeout, List<Guardrail> guardrails) {
+                              Duration toolTimeout, List<Guardrail> guardrails,
+                              List<io.durableagents.participant.Capability> capabilities) {
 
     public AgentDefinition {
         tools = List.copyOf(tools);
         guardrails = List.copyOf(guardrails);
+        capabilities = capabilities == null ? List.of() : List.copyOf(capabilities);
     }
 
     public Optional<ToolGrant> grant(String tool) {
@@ -58,6 +60,7 @@ public record AgentDefinition(String type, String version, String purpose, Promp
         private Duration modelTimeout = Duration.ofSeconds(120);
         private Duration toolTimeout = Duration.ofSeconds(30);
         private final List<Guardrail> guardrails = new ArrayList<>();
+        private final List<io.durableagents.participant.Capability> capabilities = new ArrayList<>();
 
         private Builder(String type, String version) {
             if (type == null || type.isBlank() || type.contains("|")) {
@@ -118,12 +121,20 @@ public record AgentDefinition(String type, String version, String purpose, Promp
 
         public Builder guardrail(Guardrail g) { guardrails.add(g); return this; }
 
+        /**
+         * Lets workflows assign task nodes with this capability to the agent. The agent is registered in the
+         * directory at startup; the assignment policy decides when an agent may be chosen.
+         */
+        public Builder capability(String name) { capabilities.add(io.durableagents.participant.Capability.of(name)); return this; }
+
+        public Builder capability(io.durableagents.participant.Capability c) { capabilities.add(c); return this; }
+
         public AgentDefinition build() {
             if (prompt == null) throw new IllegalStateException("Agent " + type + " needs a prompt");
             if (model == null) throw new IllegalStateException("Agent " + type + " needs a model");
             return new AgentDefinition(type, version, purpose, prompt, tools, outputSchema, model, budget, memory,
                     modelRetries, toolRetries, maxModelCallsPerTurn, outputRetries, modelTimeout, toolTimeout,
-                    guardrails);
+                    guardrails, capabilities);
         }
     }
 }

@@ -511,48 +511,53 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         ModelRequest request = buildRequest(s, def, prompt, t.model());
         Budget b = def.budget();
         long estIn = estimateTokens(request);
-        long maxOut = 1024;
-        if (b.maxTokensPerCall() > 0) {
-            if (estIn >= b.maxTokensPerCall()) {
-                budgetExceeded(s, t, "CALL", "The request needs about " + estIn
-                        + " tokens; the per-call budget is " + b.maxTokensPerCall());
-                return;
+        // Every budget is held by limiting the reply: the input is known before the call, the reply is not, so
+        // the call's maximum reply size is cut to what each budget has left. Within the input estimate's error,
+        // no call can take a budget over its limit.
+        BigDecimal outPerToken = svc.prices.outputPerToken(t.model());
+        BigDecimal inputCost = svc.prices.cost(t.model(), new TokenUsage(estIn, 0));
+        long maxOut = b.maxTokensPerCall() > 0 ? Math.min(MAX_REPLY_TOKENS, b.maxTokensPerCall() - estIn) : MAX_REPLY_TOKENS;
+        String scope = "CALL";
+        String why = "The request needs about " + estIn + " tokens; the per-call budget is " + b.maxTokensPerCall();
+        if (b.maxSpendPerCall() != null && b.maxSpendPerCall().signum() > 0) {
+            long room = replyRoom(b.maxSpendPerCall().subtract(inputCost), outPerToken);
+            if (room < maxOut) {
+                maxOut = room;
+                why = "The call may cost more than its budget of " + b.maxSpendPerCall().toPlainString();
             }
-            maxOut = Math.min(4096, b.maxTokensPerCall() - estIn);
+        }
+        long sessionTokens = s.inputTokens() + s.outputTokens();
+        if (b.maxTokensPerSession() > 0 && b.maxTokensPerSession() - sessionTokens - estIn < maxOut) {
+            maxOut = b.maxTokensPerSession() - sessionTokens - estIn;
+            scope = "SESSION";
+            why = "The session has used " + sessionTokens + " tokens; its budget is " + b.maxTokensPerSession();
+        }
+        if (b.maxSpendPerSession() != null && b.maxSpendPerSession().signum() > 0) {
+            long room = replyRoom(b.maxSpendPerSession().subtract(s.cost()).subtract(inputCost), outPerToken);
+            if (room < maxOut) {
+                maxOut = room;
+                scope = "SESSION";
+                why = "The session has spent " + s.cost().toPlainString() + "; its budget is " + b.maxSpendPerSession().toPlainString();
+            }
+        }
+        if (maxOut < MIN_REPLY_TOKENS) {
+            budgetExceeded(s, t, scope, why);
+            return;
+        }
+        if (b.limitsReplies()) {
             request = new ModelRequest(request.model(), request.messages(), request.tools(), request.outputSchema(),
                     (int) maxOut);
-        }
-        BigDecimal estCost = svc.prices.cost(t.model(), new TokenUsage(estIn, maxOut));
-        if (b.maxSpendPerCall() != null && b.maxSpendPerCall().signum() > 0 && estCost.compareTo(b.maxSpendPerCall()) > 0) {
-            budgetExceeded(s, t, "CALL", "The call may cost " + estCost.toPlainString()
-                    + "; the per-call budget is " + b.maxSpendPerCall().toPlainString());
-            return;
-        }
-        // Session and day limits are checked against what is known before the call: the input. The output of
-        // the last call that starts within the limit can take the total over it; the next call is then refused.
-        BigDecimal inputCost = svc.prices.cost(t.model(), new TokenUsage(estIn, 0));
-        long sessionTokens = s.inputTokens() + s.outputTokens();
-        if (b.maxTokensPerSession() > 0 && sessionTokens + estIn > b.maxTokensPerSession()) {
-            budgetExceeded(s, t, "SESSION", "The session has used " + sessionTokens
-                    + " tokens; its budget is " + b.maxTokensPerSession());
-            return;
-        }
-        if (b.maxSpendPerSession() != null && b.maxSpendPerSession().signum() > 0
-                && s.cost().add(inputCost).compareTo(b.maxSpendPerSession()) > 0) {
-            budgetExceeded(s, t, "SESSION", "The session has spent " + s.cost().toPlainString()
-                    + "; its budget is " + b.maxSpendPerSession().toPlainString());
-            return;
         }
         String callId = t.turnId() + ":m" + (s.seq() + 1);
         final ModelRequest req = request;
         final long estTotal = estIn;
         final BigDecimal dayCost = inputCost;
         if (!b.hasDailyLimit()) {
-            ctx.getSelf().tell(new BudgetChecked(callId, req, new BudgetEntity.Reservation(callId, true, null), null,
+            ctx.getSelf().tell(new BudgetChecked(callId, req, new BudgetEntity.Reservation(callId, true, null, maxOut, false), null,
                     estTotal, dayCost));
         } else {
             busy = "budget";
-            ctx.pipeToSelf(svc.reserveDailyBudget(agentType, callId, estTotal, dayCost, b),
+            ctx.pipeToSelf(svc.reserveDailyBudget(agentType, callId, estIn, inputCost, maxOut, MIN_REPLY_TOKENS, outPerToken, b),
                     (r, err) -> new BudgetChecked(callId, req, r, err, estTotal, dayCost));
             return;
         }
@@ -568,11 +573,23 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
             armRetry(now().plusSeconds(1));
             return Effect().unstashAll();
         }
+        if (!c.reservation().granted() && c.reservation().retryLater()) {
+            // Other calls hold the room for now; it comes back when they settle.
+            armRetry(now().plusMillis(300));
+            return Effect().unstashAll();
+        }
         if (!c.reservation().granted()) {
             budgetExceeded(s, t, "DAY", c.reservation().reason());
             return Effect().none();
         }
-        JsonNode body = Json.toJson(c.request());
+        ModelRequest request = c.request();
+        long granted = c.reservation().outTokens();
+        if (granted > 0 && (request.maxOutputTokens() == 0 || granted < request.maxOutputTokens())) {
+            request = new ModelRequest(request.model(), request.messages(), request.tools(), request.outputSchema(),
+                    (int) granted);
+        }
+        final ModelRequest req = request;
+        JsonNode body = Json.toJson(req);
         PayloadRef ref = PayloadRef.of(body);
         cache.put(ref.id(), body);
         ModelCallStarted ev = new ModelCallStarted(t.turnId(), c.callId(), t.model(), t.agentVersion(),
@@ -581,7 +598,7 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         storeAndPersist(List.of(ref.payload(t.subjectId(), body)), List.of(ev), ns -> {
             publish("ModelCallStarted", Json.object().put("turnId", t.turnId()).put("callId", c.callId())
                     .put("model", t.model()).put("attempt", ev.attempt()));
-            issueModelCall(ns.turn(), def, c.callId(), c.request());
+            issueModelCall(ns.turn(), def, c.callId(), req);
         });
         return Effect().none();
     }
@@ -1177,6 +1194,21 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
             }
         }
         return out;
+    }
+
+    /**
+     * The largest reply a budgeted call asks for, and so reserves from the daily budget. A per-call token budget
+     * lowers it. Calls of agents with no budget set no limit, so the gateway's default applies.
+     */
+    static final long MAX_REPLY_TOKENS = 4096;
+    /** A call that cannot get at least this much room for its reply is refused as over budget. */
+    static final long MIN_REPLY_TOKENS = 32;
+
+    /** How many reply tokens {@code spendLeft} pays for; unlimited when output is free. */
+    private static long replyRoom(BigDecimal spendLeft, BigDecimal outPerToken) {
+        if (spendLeft.signum() < 0) return -1;
+        if (outPerToken.signum() <= 0) return Long.MAX_VALUE;
+        return spendLeft.divide(outPerToken, 0, java.math.RoundingMode.FLOOR).longValue();
     }
 
     private static long estimateTokens(ModelRequest r) {

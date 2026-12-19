@@ -15,6 +15,8 @@ import java.util.List;
  *   <tr><td>tool</td><td>tool, input, output</td></tr>
  *   <tr><td>decision</td><td>branches [{when, next}], otherwise</td></tr>
  *   <tr><td>human</td><td>role, title, escalateTo, input (details shown), output</td></tr>
+ *   <tr><td>task</td><td>assignTo {capability, kinds, when}, role (inbox used when no one can take it), title,
+ *       escalateTo (a capability), input, output</td></tr>
  *   <tr><td>external</td><td>system, input, output</td></tr>
  *   <tr><td>timer</td><td>duration (ISO-8601) or until (expression giving a timestamp)</td></tr>
  *   <tr><td>event</td><td>event (type), correlation (expression giving the key), output</td></tr>
@@ -23,6 +25,7 @@ import java.util.List;
  *   <tr><td>join</td><td>next</td></tr>
  *   <tr><td>end</td><td>result (expression giving the workflow's result)</td></tr>
  *   <tr><td>fail</td><td>reason</td></tr>
+ *   <tr><td>plan</td><td>agent (the planner), goal, allow, limits, approvePlan, replan, input, output</td></tr>
  * </table>
  *
  * Every node except end and fail has {@code next}. Steps that call out may have {@code retry}, {@code timeout},
@@ -36,7 +39,42 @@ public record NodeSpec(String id, String type, String name, String next, String 
                        String agent, String session, String tool, List<Branch> branches, String otherwise,
                        String role, String title, String escalateTo, String system, String duration, String until,
                        String event, String correlation, String workflow, String result, String reason,
-                       List<String> paths, String join, JsonNode ui) implements JsonSerializable {
+                       List<String> paths, String join, JsonNode ui,
+                       AssignTo assignTo, String goal, PlanAllow allow, PlanLimits limits, ApprovePlan approvePlan,
+                       Replan replan) implements JsonSerializable {
+
+    /**
+     * Who may take a task node: participants with {@code capability}, of the given kinds ({@code person},
+     * {@code agent}, {@code robot}; default person), for whom {@code when} is true. {@code when} is an expression over
+     * {@code {input, limits, participant}}, where {@code limits} are the participant's limits for the capability.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record AssignTo(String capability, List<String> kinds, String when) implements JsonSerializable {}
+
+    /** What a plan node's planner may use. Null lists allow nothing of that kind (node types default to the safe set). */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record PlanAllow(List<String> nodeTypes, List<PlanTool> tools, List<String> agents, List<String> external,
+                            List<String> events, List<String> workflows) implements JsonSerializable {}
+
+    /** A tool a plan may call, with the approval and undo the engine attaches whatever the plan says. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record PlanTool(String tool, PlanApproval approval, String compensate) implements JsonSerializable {}
+
+    /** @param when expression over {@code {args}}, the tool call's arguments; null means always */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record PlanApproval(String when, String role) implements JsonSerializable {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record PlanLimits(Integer maxSteps, Integer maxPlanAttempts, String timeout) implements JsonSerializable {
+        public int steps() { return maxSteps == null ? 12 : maxSteps; }
+        public int attempts() { return maxPlanAttempts == null ? 3 : maxPlanAttempts; }
+    }
+
+    /** A person approves the plan before it runs, when {@code when} (over the node's input) is true or absent. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ApprovePlan(String role, String when) implements JsonSerializable {}
+
+    public record Replan(int maxTimes) implements JsonSerializable {}
 
     public record Branch(String when, String next) implements JsonSerializable {}
 

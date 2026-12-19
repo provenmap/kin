@@ -19,7 +19,8 @@ public sealed interface WorkflowEvent extends JsonSerializable {
 
     record WorkflowStarted(String workflowId, int version, String inputRef, String inputHash, String stateRef,
                            String stateHash, String subjectId, WorkflowCommand.ParentRef parent,
-                           Map<String, Overrides> agentOverrides, String startNode, Instant at) implements WorkflowEvent {}
+                           Map<String, Overrides> agentOverrides, String startNode, Instant at, String startedBy,
+                           String specRef) implements WorkflowEvent {}
 
     record StepStarted(String stepKey, String nodeId, String nodeType, String branch, int attempt, String inputRef,
                        String inputHash, String idempotencyKey, String taskId, Instant dueAt, Instant at)
@@ -41,6 +42,29 @@ public sealed interface WorkflowEvent extends JsonSerializable {
 
     record StepOutcomeResolved(String stepKey, Decision.Kind decision, String decidedBy, Instant at)
             implements WorkflowEvent {}
+
+    /** A task node's task was offered to a participant; null participant means it waits in the role inbox. */
+    record TaskAssigned(String stepKey, String participant, String reason, Instant at) implements WorkflowEvent {}
+
+    /** The assignee declined (or went away); the task goes to the next candidate and never back to them. */
+    record TaskDeclined(String stepKey, String participant, String reason, Instant at) implements WorkflowEvent {}
+
+    /**
+     * A plan node's planner wrote a plan that passed the checks. With approval it waits for a person;
+     * otherwise {@link PlanAccepted} follows at once.
+     */
+    record PlanProposed(String stepKey, int planVersion, String planRef, String planHash, boolean needsApproval,
+                        String plannerAgent, String plannerVersion, Instant at) implements WorkflowEvent {}
+
+    /** The plan that runs. On recovery this plan is used; the planner is not asked again. */
+    record PlanAccepted(String stepKey, int planVersion, String planRef, String planHash, String acceptedBy, Instant at)
+            implements WorkflowEvent {}
+
+    record PlanRejected(String stepKey, int planVersion, String rejectedBy, String reason, Instant at)
+            implements WorkflowEvent {}
+
+    /** The running plan failed and the node allows re-planning: the planner is asked for a plan for the rest. */
+    record PlanFailed(String stepKey, int planVersion, String failure, Instant at) implements WorkflowEvent {}
 
     record HumanTaskEscalated(String stepKey, String role, Instant deadline, Instant at) implements WorkflowEvent {}
 

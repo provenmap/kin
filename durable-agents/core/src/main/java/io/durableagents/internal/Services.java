@@ -17,7 +17,14 @@ import io.durableagents.agent.internal.SessionCommand;
 import io.durableagents.approval.ApprovalPolicy;
 import io.durableagents.expr.ExpressionEngine;
 import io.durableagents.inbox.HumanTask;
+import io.durableagents.inbox.InboxIndexEntity;
+import io.durableagents.inbox.TaskEntity;
 import io.durableagents.inbox.TaskInboxEntity;
+import io.durableagents.participant.AssignmentPolicy;
+import io.durableagents.participant.ParticipantId;
+import io.durableagents.participant.PersonDirectory;
+import io.durableagents.participant.internal.Assigner;
+import io.durableagents.participant.internal.PresenceStore;
 import io.durableagents.json.Json;
 import io.durableagents.model.ModelGateway;
 import io.durableagents.model.PriceTable;
@@ -68,15 +75,22 @@ public final class Services {
     public final Duration sessionIdleTimeout;
     public final Duration askTimeout;
     public final boolean allowSimulatedCrash;
+    public final PresenceStore presence;
+    public final Duration robotQueueLimit;
+    public final PersonDirectory people;
+    public final Assigner assigner;
+    public final io.durableagents.trigger.internal.Triggers triggers;
 
     private final ClusterSharding sharding;
+    private final java.util.Set<String> registeredInboxes = ConcurrentHashMap.newKeySet();
     private final Map<String, GraphSpec> specCache = new ConcurrentHashMap<>();
 
     public Services(ActorSystem<?> system, AgentRegistry agents, ToolRegistry tools, ModelGateway models,
                     PriceTable prices, PayloadStore payloads, ApprovalPolicy approvals, ExpressionEngine expressions,
                     DurableAgentsListener listener, ActivityFeed activity, Telemetry telemetry, AgentControlCache control,
                     Clock clock, Map<String, ExternalTaskHandler> externalHandlers, Duration sessionIdleTimeout,
-                    Duration askTimeout, boolean allowSimulatedCrash) {
+                    Duration askTimeout, boolean allowSimulatedCrash, PersonDirectory people,
+                    AssignmentPolicy assignmentPolicy, io.durableagents.trigger.internal.Triggers triggers) {
         this.system = system;
         this.agents = agents;
         this.tools = tools;
@@ -95,6 +109,12 @@ public final class Services {
         this.askTimeout = askTimeout;
         this.allowSimulatedCrash = allowSimulatedCrash;
         this.sharding = ClusterSharding.get(system);
+        this.presence = new PresenceStore(system);
+        this.robotQueueLimit = system.settings().config().getDuration("durable-agents.robot-offline-queue-limit");
+        this.people = people;
+        this.assigner = new Assigner(sharding, presence, expressions, assignmentPolicy, askTimeout);
+        this.triggers = triggers;
+        triggers.bind(this);
     }
 
     public ClusterSharding sharding() {
@@ -104,8 +124,9 @@ public final class Services {
     // ---- human tasks ----
 
     public void openTask(HumanTask task) {
-        sharding.entityRefFor(TaskInboxEntity.TYPE_KEY, TaskInboxEntity.ENTITY_ID).tell(new TaskInboxEntity.Open(task));
+        sharding.entityRefFor(TaskEntity.TYPE_KEY, task.taskId()).tell(new TaskEntity.Open(task));
         activity.publish("inbox", task.taskId(), "TaskOpened", Json.object().put("role", task.role())
+                .put("assignee", task.assignee() == null ? null : task.assignee().toString())
                 .put("kind", task.kind().name()).put("title", task.title()).put("source", task.source()));
         try {
             listener.onTaskOpened(task);
@@ -115,17 +136,68 @@ public final class Services {
     }
 
     public void closeTask(String taskId, String by) {
-        sharding.entityRefFor(TaskInboxEntity.TYPE_KEY, TaskInboxEntity.ENTITY_ID).tell(new TaskInboxEntity.Close(taskId, by));
+        sharding.entityRefFor(TaskEntity.TYPE_KEY, taskId).tell(new TaskEntity.Close(by));
         activity.publish("inbox", taskId, "TaskClosed", Json.object().put("by", by));
     }
 
-    /** The inbox is durable, so an open task survives a crash; nothing to do. */
+    /** The task entity is durable, so an open task survives a crash; nothing to do. */
     public void reopenTask(String taskId) {}
 
+    /** Moves an open task to another role's inbox. */
     public void escalateTask(String taskId, String role, Instant deadline) {
-        sharding.entityRefFor(TaskInboxEntity.TYPE_KEY, TaskInboxEntity.ENTITY_ID)
-                .tell(new TaskInboxEntity.Reassign(taskId, role, deadline));
+        sharding.entityRefFor(TaskEntity.TYPE_KEY, taskId).tell(new TaskEntity.Reassign(role, null, deadline));
         activity.publish("inbox", taskId, "TaskEscalated", Json.object().put("role", role));
+    }
+
+    /** Offers an open task to another participant. */
+    public void reassignTask(String taskId, String role, ParticipantId assignee, Instant deadline, String reason) {
+        sharding.entityRefFor(TaskEntity.TYPE_KEY, taskId).tell(new TaskEntity.Reassign(role, assignee, deadline));
+        activity.publish("inbox", taskId, "TaskAssigned", Json.object().put("assignee", assignee.toString())
+                .put("reason", reason));
+    }
+
+    /** Called by {@link TaskEntity}: puts the task in an inbox and makes sure the inbox is listed. */
+    public void placeTask(String inboxId, HumanTask task) {
+        if (registeredInboxes.add(inboxId)) {
+            sharding.entityRefFor(InboxIndexEntity.TYPE_KEY, InboxIndexEntity.ENTITY_ID).tell(new InboxIndexEntity.Register(inboxId));
+        }
+        sharding.entityRefFor(TaskInboxEntity.TYPE_KEY, inboxId).tell(new TaskInboxEntity.Add(task));
+    }
+
+    public void unplaceTask(String inboxId, String taskId) {
+        sharding.entityRefFor(TaskInboxEntity.TYPE_KEY, inboxId).tell(new TaskInboxEntity.Remove(taskId));
+    }
+
+    // ---- robots ----
+
+    /** A robot type with the connector that reaches its robots. */
+    public record Fleet(io.durableagents.robot.RobotType<?, ?> type, io.durableagents.robot.FleetConnector<?> connector) {}
+
+    private final Map<String, Fleet> fleets = new ConcurrentHashMap<>();
+
+    public void addRobot(String robotId, Fleet fleet) {
+        fleets.put(robotId, fleet);
+    }
+
+    public Fleet fleet(String robotId) {
+        return fleets.get(robotId);
+    }
+
+    public java.util.Set<String> robotIds() {
+        return new java.util.TreeSet<>(fleets.keySet());
+    }
+
+    /** Sends a task node's task to a robot entity. */
+    public void assignRobotTask(String robotId, String taskId, String instanceId, String stepKey, int attempt,
+                                String capability, JsonNode input) {
+        sharding.entityRefFor(io.durableagents.robot.internal.RobotEntity.TYPE_KEY, robotId)
+                .tell(new io.durableagents.robot.internal.RobotEntity.AssignTask(taskId, instanceId, stepKey, attempt,
+                        capability, input));
+    }
+
+    public void cancelRobotTask(String robotId, String taskId) {
+        sharding.entityRefFor(io.durableagents.robot.internal.RobotEntity.TYPE_KEY, robotId)
+                .tell(new io.durableagents.robot.internal.RobotEntity.CancelTask(taskId));
     }
 
     // ---- agents ----
@@ -145,11 +217,13 @@ public final class Services {
         return agentType + "|" + LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
     }
 
-    public CompletionStage<BudgetEntity.Reservation> reserveDailyBudget(String agentType, String callId, long tokens,
-                                                                         BigDecimal spend, Budget budget) {
+    /** Reserves a call's input and up to {@code wantOut} reply tokens from the agent type's daily budget. */
+    public CompletionStage<BudgetEntity.Reservation> reserveDailyBudget(String agentType, String callId, long inTokens,
+                                                                         BigDecimal inSpend, long wantOut, long minOut,
+                                                                         BigDecimal outPerToken, Budget budget) {
         return sharding.entityRefFor(BudgetEntity.TYPE_KEY, budgetEntityId(agentType))
-                .ask(r -> new BudgetEntity.Reserve(callId, tokens, spend, budget.maxTokensPerDay(), budget.maxSpendPerDay(), r),
-                        askTimeout);
+                .ask(r -> new BudgetEntity.Reserve(callId, inTokens, inSpend, wantOut, minOut, outPerToken,
+                        budget.maxTokensPerDay(), budget.maxSpendPerDay(), r), askTimeout);
     }
 
     public void settleDailyBudget(String agentType, String callId, long tokens, BigDecimal spend, Budget budget) {
@@ -183,6 +257,14 @@ public final class Services {
                              WorkflowCommand.ParentRef parent, Map<String, Overrides> overrides) {
         sharding.entityRefFor(WorkflowEntity.TYPE_KEY, childInstanceId)
                 .tell(new WorkflowCommand.Start(workflowId, null, input, subjectId, parent, overrides, null));
+    }
+
+    /** Starts a plan node's plan as a child instance running the given spec. */
+    public void startPlan(String childInstanceId, JsonNode spec, JsonNode input, String subjectId,
+                          WorkflowCommand.ParentRef parent, Map<String, Overrides> overrides) {
+        sharding.entityRefFor(WorkflowEntity.TYPE_KEY, childInstanceId)
+                .tell(new WorkflowCommand.Start(spec.path("id").asText(), null, input, subjectId, parent, overrides, null,
+                        "plan:" + parent.instanceId() + "/" + parent.stepKey(), spec));
     }
 
     public void notifyParent(WorkflowCommand.ParentRef parent, WorkflowResult result) {

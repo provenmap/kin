@@ -136,8 +136,13 @@ public final class DevViewer extends AllDirectives {
                                 path(PathMatchers.segment(), id -> get(() -> runtime.replay().report(id)
                                         .map(r -> json(Json.toJson(r)))
                                         .orElseGet(() -> complete(StatusCodes.NOT_FOUND)))))),
+                        path("participants", () -> get(() -> jsonAsync(participants()))),
                         path(PathMatchers.segment("demo").slash("stop-node"), () -> post(() ->
-                                entity(Unmarshaller.entityToString(), body -> stopNode(body))))
+                                entity(Unmarshaller.entityToString(), body -> stopNode(body)))),
+                        path(PathMatchers.segment("demo").slash("robot-fault"), () -> post(() ->
+                                entity(Unmarshaller.entityToString(), body -> robotFault(body)))),
+                        path(PathMatchers.segment("demo").slash("robot-connection"), () -> post(() ->
+                                entity(Unmarshaller.entityToString(), body -> robotConnection(body))))
                 )));
     }
 
@@ -204,9 +209,9 @@ public final class DevViewer extends AllDirectives {
             ObjectNode out = Json.object();
             out.set("status", Json.toJson(status));
             if (status.workflowId() == null) return CompletableFuture.completedFuture((JsonNode) out);
-            return runtime.workflows().spec(status.workflowId(), status.version())
+            return runtime.workflows().specOf(instanceId)
                     .thenApply(spec -> {
-                        out.set("spec", GraphSpecs.toJson(spec));
+                        if (spec != null) out.set("spec", spec);
                         return (JsonNode) out;
                     })
                     .exceptionally(e -> out);
@@ -249,6 +254,97 @@ public final class DevViewer extends AllDirectives {
             r = runtime.replay().stepReplay(b.path("agentType").asText(), b.path("sessionId").asText(), opts);
         }
         return r.thenApply(Json::toJson);
+    }
+
+    /** People, agents and robots that can take work, with presence, open work and capabilities; and the schedules. */
+    private CompletionStage<JsonNode> participants() {
+        var svc = runtime.services();
+        CompletableFuture<List<io.durableagents.participant.Registration>> regs =
+                runtime.directory().find(null, null).toCompletableFuture();
+        CompletableFuture<List<io.durableagents.robot.RobotView>> robots = runtime.robots().all().toCompletableFuture()
+                .exceptionally(e -> List.of());
+        List<CompletableFuture<JsonNode>> schedules = new ArrayList<>();
+        for (io.durableagents.trigger.Trigger t : svc.triggers.all()) {
+            ObjectNode o = Json.object().put("name", t.name()).put("kind", t.kind().name())
+                    .put("target", t.target().name().toLowerCase() + " " + t.targetName())
+                    .put("on", t.kind() == io.durableagents.trigger.Trigger.Kind.EVENT ? "event " + t.eventType()
+                            : t.cron() != null ? "cron " + t.cron() : "every " + t.every());
+            if (t.kind() == io.durableagents.trigger.Trigger.Kind.SCHEDULE) {
+                schedules.add(runtime.workflows().schedule(t.name()).toCompletableFuture().handle((st, err) -> {
+                    if (st != null) {
+                        o.put("runs", st.runs()).put("skipped", st.skipped());
+                        if (st.next() != null) o.put("next", st.next().toString());
+                        if (st.lastSlot() != null) o.put("last", st.lastSlot().toString());
+                    }
+                    return (JsonNode) o;
+                }));
+            } else {
+                schedules.add(CompletableFuture.completedFuture(o));
+            }
+        }
+        return regs.thenCombine(robots, (rs, rv) -> {
+            ObjectNode out = Json.object().put("demoMode", options.demoMode());
+            ArrayNode people = out.putArray("people");
+            ArrayNode agents = out.putArray("agents");
+            ArrayNode bots = out.putArray("robots");
+            java.util.Map<String, io.durableagents.robot.RobotView> views = new java.util.HashMap<>();
+            for (var v : rv) views.put(v.id(), v);
+            for (var r : rs) {
+                var id = r.id();
+                var p = runtime.directory().presence(id);
+                ObjectNode o = Json.object().put("id", id.toString()).put("presence", p.state().name())
+                        .put("open", runtime.directory().workload(id)).put("location", r.location());
+                if (p.since() != null) o.put("since", p.since().toString());
+                ArrayNode caps = o.putArray("capabilities");
+                for (var c : r.capabilities()) {
+                    caps.add(c.limits() == null || c.limits().isEmpty() ? c.name() : c.name() + " " + c.limits());
+                }
+                switch (id.kind()) {
+                    case PERSON -> {
+                        svc.people.find(id.id()).ifPresent(person -> o.put("name", person.displayName()));
+                        people.add(o);
+                    }
+                    case AGENT -> agents.add(o);
+                    case ROBOT -> {
+                        var v = views.get(id.id());
+                        if (v != null) {
+                            o.put("online", v.online()).put("stale", v.stale()).put("task", v.taskId())
+                                    .put("taskStatus", v.taskStatus()).put("reports", v.reports());
+                            if (v.stateAt() != null) o.put("stateAt", v.stateAt().toString());
+                            o.set("state", v.state());
+                        }
+                        bots.add(o);
+                    }
+                }
+            }
+            return out;
+        }).thenCompose(out -> CompletableFuture.allOf(schedules.toArray(CompletableFuture[]::new)).thenApply(v -> {
+            ArrayNode a = out.putArray("triggers");
+            for (var f : schedules) a.add(f.join());
+            return (JsonNode) out;
+        }));
+    }
+
+    private Route robotFault(String body) {
+        if (!options.demoMode()) return complete(StatusCodes.FORBIDDEN, "Demo mode is off");
+        String id = Json.parse(body).path("robotId").asText("");
+        return io.durableagents.robot.SimulatedFleet.withRobot(id).map(f -> {
+            f.faultNext(id);
+            log.warn("Dev viewer: robot {} will fault on its current or next task (demo mode)", id);
+            return complete(StatusCodes.ACCEPTED);
+        }).orElseGet(() -> complete(StatusCodes.NOT_FOUND, "No simulated robot " + id));
+    }
+
+    private Route robotConnection(String body) {
+        if (!options.demoMode()) return complete(StatusCodes.FORBIDDEN, "Demo mode is off");
+        JsonNode b = Json.parse(body);
+        String id = b.path("robotId").asText("");
+        boolean online = b.path("online").asBoolean(true);
+        return io.durableagents.robot.SimulatedFleet.withRobot(id).map(f -> {
+            if (online) f.comeOnline(id);
+            else f.goOffline(id);
+            return complete(StatusCodes.ACCEPTED);
+        }).orElseGet(() -> complete(StatusCodes.NOT_FOUND, "No simulated robot " + id));
     }
 
     private Route stopNode(String body) {

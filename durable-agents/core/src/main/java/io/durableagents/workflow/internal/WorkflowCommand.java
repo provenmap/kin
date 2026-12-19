@@ -5,6 +5,7 @@ import io.durableagents.agent.Overrides;
 import io.durableagents.agent.TurnResult;
 import io.durableagents.approval.Decision;
 import io.durableagents.internal.JsonSerializable;
+import io.durableagents.json.Json;
 import io.durableagents.payload.PayloadStore;
 import io.durableagents.workflow.GraphSpec;
 import io.durableagents.workflow.WorkflowResult;
@@ -21,8 +22,23 @@ public sealed interface WorkflowCommand extends JsonSerializable {
     record ParentRef(String instanceId, String stepKey, int attempt) implements JsonSerializable {}
 
     /** Starts the instance. Starting an instance that already exists is accepted and changes nothing. */
+    /**
+     * @param startedBy who started it, for example {@code trigger:parcel-received}; null for a direct call
+     * @param inlineSpec a spec to run instead of a published one (plan nodes); {@code workflowId} names it
+     */
     record Start(String workflowId, Integer version, JsonNode input, String subjectId, ParentRef parent,
-                 Map<String, Overrides> agentOverrides, ActorRef<StartAck> replyTo) implements WorkflowCommand {}
+                 Map<String, Overrides> agentOverrides, ActorRef<StartAck> replyTo, String startedBy,
+                 JsonNode inlineSpec) implements WorkflowCommand {
+
+        public Start {
+            inlineSpec = Json.orNull(inlineSpec);
+        }
+
+        public Start(String workflowId, Integer version, JsonNode input, String subjectId, ParentRef parent,
+                     Map<String, Overrides> agentOverrides, ActorRef<StartAck> replyTo) {
+            this(workflowId, version, input, subjectId, parent, agentOverrides, replyTo, null, null);
+        }
+    }
 
     record StartAck(boolean accepted, int version, String message) implements JsonSerializable {}
 
@@ -42,10 +58,18 @@ public sealed interface WorkflowCommand extends JsonSerializable {
 
     record GetResult(ActorRef<ResultReply> replyTo) implements WorkflowCommand {}
 
+    /** The spec this instance runs, published or inline (a plan); null spec if not started. */
+    record GetSpec(ActorRef<SpecJson> replyTo) implements WorkflowCommand {}
+
+    record SpecJson(JsonNode spec) implements JsonSerializable {}
+
     record Cancel(String by, String reason, ActorRef<Ack> replyTo) implements WorkflowCommand {}
 
     /** Throws inside the entity, for tests and demos of recovery. Ignored unless enabled in config. */
     record SimulateCrash() implements WorkflowCommand {}
+
+    /** The task node's assignee declines; the task goes to the next candidate. */
+    record DeclineTask(String stepKey, String by, String reason, ActorRef<Ack> replyTo) implements WorkflowCommand {}
 
     record Ack(boolean accepted, String message) implements JsonSerializable {}
 
@@ -73,6 +97,22 @@ public sealed interface WorkflowCommand extends JsonSerializable {
     record StepTimedOut(String stepKey, int attempt) implements WorkflowCommand {}
 
     record RetryTick() implements WorkflowCommand {}
+
+    /** A robot finished, failed or faulted on a task node's task. */
+    record RobotTaskFinished(String stepKey, int attempt, String robotId, JsonNode result, String error, boolean fault)
+            implements WorkflowCommand {
+        public RobotTaskFinished {
+            result = Json.orNull(result);
+        }
+    }
+
+    /** What the failed plan finished, read from its child instance, for re-planning. */
+    record ReplanReady(String stepKey, int attempt, int planVersion, String failure, JsonNode feedback)
+            implements WorkflowCommand {}
+
+    /** The assigner's choice for a task node step. */
+    record AssignmentChosen(String stepKey, int attempt, String participant, String reason, Throwable error)
+            implements WorkflowCommand {}
 
     record Idle() implements WorkflowCommand {}
 }

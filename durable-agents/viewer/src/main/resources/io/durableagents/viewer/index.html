@@ -20,6 +20,7 @@
     <button role="tab" data-tab="workflows" class="active">Workflows</button>
     <button role="tab" data-tab="cluster">Cluster</button>
     <button role="tab" data-tab="sessions">Sessions</button>
+    <button role="tab" data-tab="participants">Participants</button>
     <button role="tab" data-tab="replay">Replay</button>
   </nav>
   <div class="status">
@@ -53,7 +54,7 @@
           <span><i class="sw failed"></i>failed</span>
         </div>
         <div class="graph-wrap"><svg id="wf-graph" role="img" aria-label="Workflow graph"></svg></div>
-        <p class="dim hint">Click an agent step in the graph or in the steps below to see the path the agent took in it.</p>
+        <p class="dim hint">Click an agent step in the graph or in the steps below to see the path the agent took in it. Click a plan node to open the plan it runs.</p>
         <div id="wf-path-box" hidden>
           <div class="detail-head sub">
             <h3 id="wf-path-title"></h3>
@@ -78,6 +79,35 @@
         <span class="dim" id="cluster-note">Each node, and the sessions and workflow instances it holds. Entities move when a node stops.</span>
       </div>
       <div id="nodes" class="nodes"></div>
+    </div>
+  </section>
+
+  <section id="tab-participants" class="tab">
+    <div class="detail wide">
+      <div class="detail-head">
+        <h2>Participants</h2>
+        <span class="dim">People, agents and robots that take task nodes' work. Presence is not journaled; registrations are.</span>
+      </div>
+      <h3>People</h3>
+      <table class="grid" id="p-people">
+        <thead><tr><th>Id</th><th>Name</th><th>Presence</th><th>Open tasks</th><th>Capabilities</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <h3>Agents</h3>
+      <table class="grid" id="p-agents">
+        <thead><tr><th>Id</th><th>Presence</th><th>Capabilities</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <h3>Robots</h3>
+      <table class="grid" id="p-robots">
+        <thead><tr><th>Id</th><th>Presence</th><th>Task</th><th>Last report</th><th>State</th><th>Capabilities</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <h3>Triggers</h3>
+      <table class="grid" id="p-triggers">
+        <thead><tr><th>Name</th><th>On</th><th>Starts</th><th>Runs</th><th>Next run</th></tr></thead>
+        <tbody></tbody>
+      </table>
     </div>
   </section>
 

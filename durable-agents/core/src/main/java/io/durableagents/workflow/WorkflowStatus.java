@@ -8,7 +8,7 @@ import java.util.List;
 /** Where a workflow instance stands. Carries no payload text. */
 public record WorkflowStatus(String instanceId, String workflowId, int version, Status status, List<Position> active,
                              List<Step> steps, String failureKind, String failure, Instant startedAt,
-                             Instant finishedAt) implements JsonSerializable {
+                             Instant finishedAt, String startedBy) implements JsonSerializable {
 
     public enum Status { NOT_STARTED, RUNNING, COMPENSATING, COMPLETED, FAILED, CANCELLED }
 

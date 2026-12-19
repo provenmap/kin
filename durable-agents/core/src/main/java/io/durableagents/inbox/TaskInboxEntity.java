@@ -16,34 +16,29 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The open human tasks, as one event-sourced entity. Opening and closing are idempotent by task id,
- * so agents and workflows can repeat them after recovery.
+ * The open tasks of one inbox: a role ({@code role|finance}) or a participant ({@code person|p-381}).
+ * {@link TaskEntity} is the source of truth for each task and keeps this list in step. Adding and removing
+ * are idempotent, so the task entity can repeat them after recovery.
  */
 public final class TaskInboxEntity extends EventSourcedBehavior<TaskInboxEntity.Command, TaskInboxEntity.Event, TaskInboxEntity.State> {
 
     public static final EntityTypeKey<Command> TYPE_KEY = EntityTypeKey.create(Command.class, "durable-agents-inbox");
-    public static final String ENTITY_ID = "all";
 
     public sealed interface Command extends JsonSerializable {}
 
-    public record Open(HumanTask task) implements Command {}
+    public record Add(HumanTask task) implements Command {}
 
-    public record Close(String taskId, String closedBy) implements Command {}
+    public record Remove(String taskId) implements Command {}
 
-    /** Moves an open task to another role, for escalation. */
-    public record Reassign(String taskId, String role, java.time.Instant deadline) implements Command {}
-
-    public record List_(String role, ActorRef<OpenTasks> replyTo) implements Command {}
+    public record List_(ActorRef<OpenTasks> replyTo) implements Command {}
 
     public record OpenTasks(List<HumanTask> tasks) implements JsonSerializable {}
 
     public sealed interface Event extends JsonSerializable {}
 
-    public record TaskOpened(HumanTask task) implements Event {}
+    public record TaskAdded(HumanTask task) implements Event {}
 
-    public record TaskClosed(String taskId, String closedBy) implements Event {}
-
-    public record TaskReassigned(String taskId, String role, java.time.Instant deadline) implements Event {}
+    public record TaskRemoved(String taskId) implements Event {}
 
     public record State(Map<String, HumanTask> open) implements JsonSerializable {
         public State {
@@ -79,23 +74,14 @@ public final class TaskInboxEntity extends EventSourcedBehavior<TaskInboxEntity.
     @Override
     public CommandHandler<Command, Event, State> commandHandler() {
         return newCommandHandlerBuilder().forAnyState()
-                .onCommand(Open.class, (s, c) -> {
-                    HumanTask existing = s.open().get(c.task().taskId());
-                    if (existing != null && existing.equals(c.task())) return Effect().none();
-                    return Effect().persist(new TaskOpened(c.task()));
-                })
-                .onCommand(Close.class, (s, c) -> s.open().containsKey(c.taskId())
-                        ? Effect().persist(new TaskClosed(c.taskId(), c.closedBy()))
-                        : Effect().none())
-                .onCommand(Reassign.class, (s, c) -> s.open().containsKey(c.taskId())
-                        ? Effect().persist(new TaskReassigned(c.taskId(), c.role(), c.deadline()))
+                .onCommand(Add.class, (s, c) -> c.task().equals(s.open().get(c.task().taskId()))
+                        ? Effect().none()
+                        : Effect().persist(new TaskAdded(c.task())))
+                .onCommand(Remove.class, (s, c) -> s.open().containsKey(c.taskId())
+                        ? Effect().persist(new TaskRemoved(c.taskId()))
                         : Effect().none())
                 .onCommand(List_.class, (s, c) -> {
-                    List<HumanTask> out = new ArrayList<>();
-                    for (HumanTask t : s.open().values()) {
-                        if (c.role() == null || c.role().equals(t.role())) out.add(t);
-                    }
-                    c.replyTo().tell(new OpenTasks(out));
+                    c.replyTo().tell(new OpenTasks(new ArrayList<>(s.open().values())));
                     return Effect().none();
                 })
                 .build();
@@ -104,9 +90,8 @@ public final class TaskInboxEntity extends EventSourcedBehavior<TaskInboxEntity.
     @Override
     public EventHandler<State, Event> eventHandler() {
         return newEventHandlerBuilder().forAnyState()
-                .onEvent(TaskOpened.class, (s, e) -> s.with(e.task()))
-                .onEvent(TaskClosed.class, (s, e) -> s.without(e.taskId()))
-                .onEvent(TaskReassigned.class, (s, e) -> s.with(s.open().get(e.taskId()).withRole(e.role(), e.deadline())))
+                .onEvent(TaskAdded.class, (s, e) -> s.with(e.task()))
+                .onEvent(TaskRemoved.class, (s, e) -> s.without(e.taskId()))
                 .build();
     }
 

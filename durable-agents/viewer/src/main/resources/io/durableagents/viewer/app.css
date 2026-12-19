@@ -54,7 +54,7 @@ body {
 main { min-height: 0; overflow: hidden; }
 .tab { display: none; height: 100%; }
 .tab.active { display: grid; grid-template-columns: 300px 1fr; }
-#tab-cluster.tab.active { grid-template-columns: 1fr; }
+#tab-cluster.tab.active, #tab-participants.tab.active { grid-template-columns: 1fr; }
 
 .list { border-right: 1px solid var(--line); background: var(--panel); overflow: auto; }
 .list-head {
@@ -216,3 +216,9 @@ table.grid tr.ev-done td:nth-child(3) { color: var(--finished); font-weight: 600
 table.grid tr.clickable { cursor: pointer; }
 table.grid tr.clickable:hover td { background: #f1f4fc; }
 table.grid tr.sel td { background: #e8eefc; }
+
+/* participants tab */
+#tab-participants .detail { padding: 14px 18px; overflow: auto; }
+#tab-participants h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--dim); margin: 18px 0 6px; }
+#tab-participants table.grid .link, #wf-parent.link { margin-left: 0; color: var(--accent); padding: 0; }
+#wf-parent { display: block; font-size: 12px; margin: 2px 0 6px; }

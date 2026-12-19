@@ -22,6 +22,12 @@ public final class PriceTable {
         return this;
     }
 
+    /** The price of one output token, or zero when the model has no price. Budgets use it to size a reply. */
+    public BigDecimal outputPerToken(String model) {
+        Price p = prices.get(model);
+        return p == null ? BigDecimal.ZERO : p.outputPerMillion.divide(MILLION, MathContext.DECIMAL64);
+    }
+
     public BigDecimal cost(String model, TokenUsage usage) {
         Price p = prices.get(model);
         if (p == null) return BigDecimal.ZERO;

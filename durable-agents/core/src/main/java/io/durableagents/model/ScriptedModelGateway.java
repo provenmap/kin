@@ -67,7 +67,10 @@ public final class ScriptedModelGateway implements ModelGateway {
         return new TokenUsage(in, output == null ? 1 : output.length() / 4 + 1);
     }
 
+    /** A text answer. Like a real model, it stops at the request's maximum reply size. */
     public static ModelResponse reply(ModelRequest request, String text) {
+        int max = request.maxOutputTokens();
+        if (text != null && max > 0 && text.length() / 4 + 1 > max) text = text.substring(0, Math.max(0, (max - 1) * 4));
         return new ModelResponse(text, List.of(), estimateUsage(request, text), request.model());
     }
 

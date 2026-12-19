@@ -32,6 +32,13 @@ public record Budget(long maxTokensPerCall, BigDecimal maxSpendPerCall,
                 spend == null ? null : new BigDecimal(spend));
     }
 
+    /** True when any limit is set, so each model call's reply size is limited to what the budgets have left. */
+    public boolean limitsReplies() {
+        return maxTokensPerCall > 0 || maxTokensPerSession > 0 || hasDailyLimit()
+                || (maxSpendPerCall != null && maxSpendPerCall.signum() > 0)
+                || (maxSpendPerSession != null && maxSpendPerSession.signum() > 0);
+    }
+
     public boolean hasDailyLimit() {
         return maxTokensPerDay > 0 || (maxSpendPerDay != null && maxSpendPerDay.signum() > 0);
     }

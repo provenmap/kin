@@ -148,6 +148,11 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
                         s.stateRef() == null ? null : cache.get(s.stateRef())));
                 yield Effect().none();
             }
+            case GetSpec c -> {
+                if (!ready && s.status() != WorkflowStatus.Status.NOT_STARTED) yield Effect().stash();
+                c.replyTo().tell(new SpecJson(spec == null ? null : io.durableagents.workflow.GraphSpecs.toJson(spec)));
+                yield Effect().none();
+            }
             case SimulateCrash c -> {
                 if (svc.allowSimulatedCrash) throw new IllegalStateException("Simulated crash of workflow " + instanceId);
                 yield Effect().none();
@@ -177,10 +182,22 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
     private Effect<WorkflowEvent, WorkflowState> onStepCommand(WorkflowState s, WorkflowCommand cmd) {
         return switch (cmd) {
             case AgentStepFinished c -> {
-                Token t = started(s, c.stepKey(), c.attempt(), "agent");
-                if (t == null) yield Effect().none();
+                Token t = s.token(c.stepKey());
+                if (t == null || t.status() != TokenStatus.STARTED || t.attempt() != c.attempt()) yield Effect().none();
                 NodeSpec node = node(t.nodeId());
                 TurnResult r = c.result();
+                if ("plan".equals(node.type())) {
+                    onPlanWritten(s, t, node, r);
+                    yield Effect().none();
+                }
+                if ("task".equals(node.type())) {
+                    if (t.assignee() == null || !t.assignee().startsWith("agent:")) yield Effect().none();
+                    if (r.completed()) finishStep(s, t, node, agentDecision(t.assignee(), r.output()));
+                    else failStep(s, t, node, "AGENT_" + r.failureKind(), r.message(),
+                            Set.of("MODEL_FAILURE", "BUSY", "INVALID_OUTPUT").contains(r.failureKind()));
+                    yield Effect().none();
+                }
+                if (!"agent".equals(node.type())) yield Effect().none();
                 if (r.completed()) {
                     finishStep(s, t, node, r.output());
                 } else {
@@ -217,7 +234,8 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
                 NodeSpec node = node(t.nodeId());
                 Decision d = c.decision();
                 String by = d.decidedBy() == null ? "unknown" : d.decidedBy();
-                if (t.status() == TokenStatus.STARTED && "human".equals(node.type())) {
+                if (t.status() == TokenStatus.STARTED && ("human".equals(node.type())
+                        || ("task".equals(node.type()) && (t.assignee() == null || !t.assignee().startsWith("agent:"))))) {
                     if (!Set.of(Decision.Kind.COMPLETE, Decision.Kind.APPROVE, Decision.Kind.REJECT).contains(d.kind())) {
                         c.replyTo().tell(new Ack(false, "A human task takes COMPLETE, APPROVE or REJECT"));
                         yield Effect().none();
@@ -230,6 +248,8 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
                         svc.closeTask(taskId, by);
                         c.replyTo().tell(new Ack(true, null));
                     });
+                } else if (t.status() == TokenStatus.STARTED && "plan".equals(node.type()) && "APPROVING".equals(t.phase())) {
+                    onPlanDecision(s, t, node, d, by, c.replyTo());
                 } else if (t.status() == TokenStatus.OUTCOME_UNKNOWN) {
                     String taskId = t.taskId();
                     Instant at = now();
@@ -256,6 +276,79 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
                 }
                 yield Effect().none();
             }
+            case DeclineTask c -> {
+                Token t = s.token(c.stepKey());
+                if (t == null || t.status() != TokenStatus.STARTED || !"task".equals(node(t.nodeId()).type())) {
+                    c.replyTo().tell(new Ack(false, "No task node is waiting at step " + c.stepKey()));
+                    yield Effect().none();
+                }
+                if (!holds(t.assignee(), c.by())) {
+                    c.replyTo().tell(new Ack(false, c.by() + " does not hold this task"));
+                    yield Effect().none();
+                }
+                NodeSpec node = node(t.nodeId());
+                String who = t.assignee();
+                storeAndPersist(List.of(), List.of(new TaskDeclined(t.stepKey(), who, c.reason(), now())), ns -> {
+                    c.replyTo().tell(new Ack(true, null));
+                    publish("TaskDeclined", Json.object().put("stepKey", t.stepKey()).put("participant", who)
+                            .put("reason", c.reason()));
+                    assignTask(ns, ns.token(t.stepKey()), node);
+                });
+                yield Effect().none();
+            }
+            case RobotTaskFinished c -> {
+                Token t = started(s, c.stepKey(), c.attempt(), "task");
+                String who = "robot:" + c.robotId();
+                if (t == null || !who.equals(t.assignee())) yield Effect().none();
+                NodeSpec node = node(t.nodeId());
+                if (c.error() == null) {
+                    ObjectNode result = Json.object().put("decision", "COMPLETE").put("by", who);
+                    result.set("data", c.result() == null ? Json.object() : c.result());
+                    finishStep(s, t, node, result);
+                    yield Effect().none();
+                }
+                // The robot cannot finish: never offer it this task again, cancel what it holds, then retry or fail.
+                String kind = c.fault() ? "ROBOT_FAULT" : c.error().startsWith("ROBOT_OFFLINE") ? "ROBOT_OFFLINE"
+                        : c.error().startsWith("ROBOT_BUSY") || c.error().startsWith("ROBOT_CANNOT_TAKE") ? "ROBOT_UNAVAILABLE"
+                        : "ROBOT_FAILED";
+                boolean retryable = !"ROBOT_FAILED".equals(kind);
+                String taskId = t.taskId();
+                svc.cancelRobotTask(c.robotId(), taskId);
+                failStep(s, t, node, kind, c.error(), retryable,
+                        List.of(new TaskDeclined(t.stepKey(), who, kind, now())), ns -> {});
+                yield Effect().none();
+            }
+            case ReplanReady c -> {
+                Token t = started(s, c.stepKey(), c.attempt(), "plan");
+                if (t == null || !"RUNNING".equals(t.phase()) || t.planVersion() != c.planVersion()) yield Effect().none();
+                NodeSpec node = node(t.nodeId());
+                planFeedback.put(t.stepKey(), c.feedback());
+                storeAndPersist(List.of(), List.of(new PlanFailed(t.stepKey(), t.planVersion(), c.failure(), now())), ns -> {
+                    publish("PlanFailed", Json.object().put("stepKey", t.stepKey()).put("version", t.planVersion())
+                            .put("failure", c.failure()));
+                    issuePlan(ns, ns.token(t.stepKey()), node);
+                });
+                yield Effect().none();
+            }
+            case AssignmentChosen c -> {
+                Token t = started(s, c.stepKey(), c.attempt(), "task");
+                if (t == null || t.assignee() != null) yield Effect().none();
+                NodeSpec node = node(t.nodeId());
+                if (c.error() != null) {
+                    ctx.getLog().warn("Workflow {}: assignment for step {} failed, retrying: {}", instanceId, c.stepKey(),
+                            c.error().toString());
+                    issued.remove(t.stepKey() + "#" + t.attempt());
+                    armRetry(now().plusSeconds(1));
+                    yield Effect().none();
+                }
+                String who = c.participant() != null ? c.participant() : "role|" + fallbackRole(t, node);
+                storeAndPersist(List.of(), List.of(new TaskAssigned(t.stepKey(), who, c.reason(), now())), ns -> {
+                    publish("TaskAssigned", Json.object().put("stepKey", t.stepKey()).put("nodeId", node.id())
+                            .put("participant", who).put("reason", c.reason()));
+                    offer(ns, ns.token(t.stepKey()), node);
+                });
+                yield Effect().none();
+            }
             case ExternalTaskFinished c -> {
                 Token t = s.token(c.stepKey());
                 if (t == null || t.status() != TokenStatus.STARTED || !"external".equals(node(t.nodeId()).type())) {
@@ -278,6 +371,13 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
                 yield Effect().none();
             }
             case SubflowFinished c -> {
+                Token pt = started(s, c.stepKey(), c.attempt(), "plan");
+                if (pt != null) {
+                    if ("RUNNING".equals(pt.phase()) && planChildId(pt).equals(c.result().instanceId())) {
+                        onPlanFinished(s, pt, node(pt.nodeId()), c.result());
+                    }
+                    yield Effect().none();
+                }
                 Token t = started(s, c.stepKey(), c.attempt(), "subflow");
                 if (t == null) yield Effect().none();
                 NodeSpec node = node(t.nodeId());
@@ -297,7 +397,18 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
                 Token t = s.token(c.stepKey());
                 if (t == null || t.status() != TokenStatus.STARTED || t.attempt() != c.attempt()) yield Effect().none();
                 NodeSpec node = node(t.nodeId());
-                if ("human".equals(node.type()) && node.escalateTo() != null && !t.escalated()) {
+                if ("task".equals(node.type()) && node.escalateTo() != null && !t.escalated()) {
+                    Duration again = Duration.parse(node.timeout());
+                    Instant deadline = now().plus(again);
+                    String from = t.assignee();
+                    storeAndPersist(List.of(), List.of(new HumanTaskEscalated(t.stepKey(), node.escalateTo(), deadline, now())),
+                            ns -> {
+                                publish("TaskEscalated", Json.object().put("stepKey", t.stepKey())
+                                        .put("capability", node.escalateTo()).put("from", from));
+                                timers.startSingleTimer("timeout-" + t.stepKey(), new StepTimedOut(t.stepKey(), t.attempt()), again);
+                                assignTask(ns, ns.token(t.stepKey()), node);
+                            });
+                } else if ("human".equals(node.type()) && node.escalateTo() != null && !t.escalated()) {
                     Instant deadline = now().plus(Duration.parse(node.timeout()));
                     String taskId = t.taskId();
                     storeAndPersist(List.of(), List.of(new HumanTaskEscalated(t.stepKey(), node.escalateTo(), deadline, now())),
@@ -310,7 +421,14 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
                     String taskId = t.taskId();
                     failStep(s, t, node, "TIMEOUT", "No result within " + node.timeout(),
                             Set.of("external", "event").contains(node.type()), List.of(), ns -> {
-                                if (taskId != null && "human".equals(node.type())) svc.closeTask(taskId, "system:timeout");
+                                if (taskId != null && Set.of("human", "task").contains(node.type())) svc.closeTask(taskId, "system:timeout");
+                                if ("plan".equals(node.type())) {
+                                    if (taskId != null) svc.closeTask(taskId, "system:timeout");
+                                    if ("RUNNING".equals(t.phase())) {
+                                        svc.sharding().entityRefFor(TYPE_KEY, planChildId(t)).tell(new Cancel("system:timeout",
+                                                "the plan node timed out", ctx.getSystem().ignoreRef()));
+                                    }
+                                }
                             });
                 }
                 yield Effect().none();
@@ -358,6 +476,17 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
         }
         if (busy != null) return Effect().stash();
         busy = "start";
+        if (c.inlineSpec() != null) {
+            GraphSpec inline;
+            try {
+                inline = io.durableagents.workflow.GraphSpecs.parse(c.inlineSpec()).withVersion(1);
+            } catch (RuntimeException e) {
+                ctx.getSelf().tell(new StartSpecLoaded(c, null, e));
+                return Effect().none();
+            }
+            ctx.getSelf().tell(new StartSpecLoaded(c, inline, null));
+            return Effect().none();
+        }
         ctx.pipeToSelf(svc.spec(c.workflowId(), c.version()), (sp, err) -> new StartSpecLoaded(c, sp, unwrap(err)));
         return Effect().none();
     }
@@ -383,10 +512,13 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
         JsonNode state = input.isObject() ? input.deepCopy() : Json.object().set("input", input);
         PayloadRef inRef = PayloadRef.of(input);
         PayloadRef stRef = PayloadRef.of(state);
+        PayloadRef specRef = start.inlineSpec() == null ? null : PayloadRef.of(start.inlineSpec());
         WorkflowStarted ev = new WorkflowStarted(sp.id(), sp.version(), inRef.id(), inRef.hash(), stRef.id(), stRef.hash(),
                 start.subjectId(), start.parent(), start.agentOverrides() == null ? Map.of() : start.agentOverrides(),
-                sp.start(), now());
-        storeAndPersist(List.of(inRef.payload(start.subjectId(), input), stRef.payload(start.subjectId(), state)),
+                sp.start(), now(), start.startedBy(), specRef == null ? null : specRef.id());
+        List<Payload> toStore = new ArrayList<>(List.of(inRef.payload(start.subjectId(), input), stRef.payload(start.subjectId(), state)));
+        if (specRef != null) toStore.add(specRef.payload(start.subjectId(), start.inlineSpec()));
+        storeAndPersist(toStore,
                 List.of(ev), ns -> {
                     if (start.replyTo() != null) start.replyTo().tell(new StartAck(true, sp.version(), null));
                     publish("WorkflowStarted", Json.object().put("version", sp.version()));
@@ -402,11 +534,23 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
             return;
         }
         Set<String> ids = s.referencedPayloads();
-        CompletableFuture<GraphSpec> sf = svc.spec(s.workflowId(), s.version()).toCompletableFuture();
-        CompletableFuture<Map<String, JsonNode>> pf = svc.payloads.getAll(ids).toCompletableFuture();
-        ctx.pipeToSelf(sf.thenCombine(pf, (sp, m) -> new Object[]{sp, m}),
+        ctx.pipeToSelf(loadSpecAndPayloads(s, ids),
                 (pair, err) -> err != null ? new Loaded(null, null, ids, unwrap(err))
                         : new Loaded((GraphSpec) pair[0], castMap(pair[1]), ids, null));
+    }
+
+    /** The instance's spec (published, or the inline plan kept in the payload store) and its payloads. */
+    private CompletableFuture<Object[]> loadSpecAndPayloads(WorkflowState s, Set<String> ids) {
+        CompletableFuture<Map<String, JsonNode>> pf = svc.payloads.getAll(ids).toCompletableFuture();
+        if (s.specRef() != null) {
+            return pf.thenApply(m -> {
+                JsonNode inline = m.get(s.specRef());
+                if (inline == null) throw new IllegalStateException("The plan this instance runs was erased");
+                return new Object[]{io.durableagents.workflow.GraphSpecs.parse(inline).withVersion(s.version()), m};
+            });
+        }
+        CompletableFuture<GraphSpec> sf = svc.spec(s.workflowId(), s.version()).toCompletableFuture();
+        return sf.thenCombine(pf, (sp, m) -> new Object[]{sp, m});
     }
 
     @SuppressWarnings("unchecked")
@@ -420,8 +564,7 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
             Set<String> ids = c.requested();
             CompletableFuture<Object> delay = CompletableFuture.supplyAsync(() -> null,
                     CompletableFuture.delayedExecutor(1, TimeUnit.SECONDS));
-            ctx.pipeToSelf(delay.thenCompose(x -> svc.spec(s.workflowId(), s.version()).toCompletableFuture()
-                            .thenCombine(svc.payloads.getAll(ids).toCompletableFuture(), (sp, m) -> new Object[]{sp, m})),
+            ctx.pipeToSelf(delay.thenCompose(x -> loadSpecAndPayloads(s, ids)),
                     (pair, err) -> err != null ? new Loaded(null, null, ids, unwrap(err))
                             : new Loaded((GraphSpec) pair[0], castMap(pair[1]), ids, null));
             return Effect().none();
@@ -584,6 +727,8 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
                 }
             } else if (node.timeout() != null) {
                 dueAt = at.plus(Duration.parse(node.timeout()));
+            } else if ("plan".equals(node.type()) && node.limits() != null && node.limits().timeout() != null) {
+                dueAt = at.plus(Duration.parse(node.limits().timeout()));
             }
         } catch (RuntimeException e) {
             failStep(s, t, node, "INPUT", e.getMessage(), false);
@@ -591,7 +736,7 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
         }
         if (input == null || input.isMissingNode()) input = Json.object();
         PayloadRef ref = PayloadRef.of(input);
-        String taskId = Set.of("human", "external", "tool").contains(node.type()) ? taskId(instanceId, t.stepKey()) : null;
+        String taskId = Set.of("human", "task", "external", "tool", "plan").contains(node.type()) ? taskId(instanceId, t.stepKey()) : null;
         StepStarted ev = new StepStarted(t.stepKey(), node.id(), node.type(), t.branch(), t.attempt(), ref.id(), ref.hash(),
                 instanceId + "/" + t.stepKey(), taskId, dueAt, at);
         storeAndPersist(List.of(ref.payload(s.subjectId(), input)), List.of(ev), ns -> {
@@ -646,9 +791,11 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
                 });
             }
             case "human" -> svc.openTask(new HumanTask(t.taskId(), HumanTask.Kind.WORKFLOW_TASK, node.role(),
-                    node.title() == null ? "Task: " + (node.name() == null ? node.id() : node.name()) : node.title(),
-                    t.inputRef(), s.subjectId(), "workflow:" + s.workflowId() + "/" + instanceId, now(), t.dueAt(),
+                    taskTitle(node), t.inputRef(), s.subjectId(), "workflow:" + s.workflowId() + "/" + instanceId,
+                    stepStartedAt(s, t.stepKey()), t.dueAt(),
                     List.of(Decision.Kind.COMPLETE, Decision.Kind.APPROVE, Decision.Kind.REJECT)));
+            case "task" -> assignTask(s, t, node);
+            case "plan" -> issuePlan(s, t, node);
             case "external" -> {
                 ExternalTaskHandler h = svc.externalHandlers.get(node.system());
                 if (h == null) {
@@ -685,6 +832,310 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
                     new ParentRef(instanceId, t.stepKey(), t.attempt()), s.agentOverrides());
             default -> ctx.getLog().error("Workflow {}: cannot run node type {}", instanceId, node.type());
         }
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Task nodes: assign by capability, then offer to the chosen participant
+    // ------------------------------------------------------------------------------------------------
+
+    /** Offers the task again to its recorded assignee, or asks the assigner for one. */
+    private void assignTask(WorkflowState s, Token t, NodeSpec node) {
+        if (t == null) return;
+        if (t.assignee() != null) {
+            offer(s, t, node);
+            return;
+        }
+        String capability = t.escalated() && node.escalateTo() != null ? node.escalateTo() : node.assignTo().capability();
+        JsonNode input = cache.get(t.inputRef());
+        CompletableFuture<io.durableagents.participant.internal.Assigner.Choice> f;
+        try {
+            f = svc.assigner.choose(s.workflowId(), node.id(), capability, node.assignTo().kinds(), node.assignTo().when(),
+                    input, t.declined()).toCompletableFuture();
+        } catch (RuntimeException e) {
+            f = CompletableFuture.failedFuture(e);
+        }
+        ctx.pipeToSelf(f, (choice, err) -> new AssignmentChosen(t.stepKey(), t.attempt(),
+                choice == null || choice.participant() == null ? null : choice.participant().toString(),
+                choice == null ? null : choice.reason(), unwrap(err)));
+    }
+
+    private String fallbackRole(Token t, NodeSpec node) {
+        if (node.role() != null) return node.role();
+        return t.escalated() && node.escalateTo() != null ? node.escalateTo() : node.assignTo().capability();
+    }
+
+    /** Sends the task to its assignee: a person's inbox, a role's inbox, or an agent turn. Safe to repeat. */
+    private void offer(WorkflowState s, Token t, NodeSpec node) {
+        String who = t.assignee();
+        if (who.startsWith("role|")) {
+            svc.openTask(new HumanTask(t.taskId(), HumanTask.Kind.WORKFLOW_TASK, who.substring(5), taskTitle(node),
+                    t.inputRef(), s.subjectId(), "workflow:" + s.workflowId() + "/" + instanceId,
+                    stepStartedAt(s, t.stepKey()), t.dueAt(),
+                    List.of(Decision.Kind.COMPLETE, Decision.Kind.APPROVE, Decision.Kind.REJECT)));
+            return;
+        }
+        io.durableagents.participant.ParticipantId p = io.durableagents.participant.ParticipantId.parse(who);
+        if (p.kind() == io.durableagents.participant.ParticipantId.Kind.AGENT) {
+            String turnId = instanceId + "/" + t.stepKey() + "/a" + t.attempt();
+            Overrides ov = s.agentOverrides().getOrDefault(p.id(), Overrides.NONE);
+            svc.startTurn(p.id(), instanceId + "/" + t.stepKey(), turnId, cache.get(t.inputRef()), s.subjectId(),
+                    new ReplyTarget.ToWorkflow(instanceId, t.stepKey(), t.attempt()), ov);
+            return;
+        }
+        if (p.kind() == io.durableagents.participant.ParticipantId.Kind.ROBOT) {
+            svc.assignRobotTask(p.id(), t.taskId(), instanceId, t.stepKey(), t.attempt(), node.assignTo().capability(),
+                    cache.get(t.inputRef()));
+            return;
+        }
+        svc.openTask(new HumanTask(t.taskId(), HumanTask.Kind.WORKFLOW_TASK, node.role(), taskTitle(node), t.inputRef(),
+                s.subjectId(), "workflow:" + s.workflowId() + "/" + instanceId, stepStartedAt(s, t.stepKey()), t.dueAt(),
+                List.of(Decision.Kind.COMPLETE, Decision.Kind.APPROVE, Decision.Kind.REJECT), p));
+    }
+
+    /** True if {@code by} is the assignee, written as {@code person:p-1} or {@code p-1}. */
+    private static boolean holds(String assignee, String by) {
+        if (assignee == null || by == null || assignee.startsWith("role|")) return false;
+        return assignee.equals(by) || assignee.substring(assignee.indexOf(':') + 1).equals(by);
+    }
+
+    /**
+     * An agent's answer as a task node result, shaped like a person's decision so the rest of the graph reads
+     * the same fields whoever took the task: {@code {decision, by, note, data}}.
+     */
+    private static JsonNode agentDecision(String agent, JsonNode output) {
+        ObjectNode result = Json.object();
+        String decision = "COMPLETE";
+        String note = null;
+        if (output != null && output.isObject()) {
+            String d = output.path("decision").asText("").toUpperCase();
+            if (Set.of("APPROVE", "REJECT", "COMPLETE").contains(d)) decision = d;
+            if (output.hasNonNull("note")) note = output.get("note").asText();
+            else if (output.hasNonNull("reason")) note = output.get("reason").asText();
+        }
+        result.put("decision", decision).put("by", agent);
+        if (note != null) result.put("note", note);
+        result.set("data", output == null ? Json.object() : output);
+        return result;
+    }
+
+    private static String taskTitle(NodeSpec node) {
+        return node.title() == null ? "Task: " + (node.name() == null ? node.id() : node.name()) : node.title();
+    }
+
+    /** When the step started, so a task opened again after recovery is identical to the first. */
+    private Instant stepStartedAt(WorkflowState s, String stepKey) {
+        for (int i = s.steps().size() - 1; i >= 0; i--) {
+            StepRecord r = s.steps().get(i);
+            if (r.stepKey().equals(stepKey) && r.startedAt() != null) return r.startedAt();
+        }
+        return now();
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Plan nodes
+    // ------------------------------------------------------------------------------------------------
+
+    /** Errors or failures to tell the planner on its next try, by step. Lost on a crash, which only shortens the hint. */
+    private final Map<String, JsonNode> planFeedback = new HashMap<>();
+
+    /** Acts on a plan node's phase: ask the planner, wait for a person's approval, or run the accepted plan. */
+    private void issuePlan(WorkflowState s, Token t, NodeSpec node) {
+        String phase = t.phase() == null ? "PLANNING#0" : t.phase();
+        if (phase.startsWith("PLANNING")) {
+            int tries = WorkflowState.planAttempts(t);
+            ObjectNode in = Json.object().put("goal", node.goal());
+            JsonNode nodeInput = cache.get(t.inputRef());
+            in.set("input", nodeInput == null ? Json.object() : nodeInput);
+            NodeSpec.PlanAllow allow = node.allow();
+            ObjectNode allowed = in.putObject("allowed");
+            allowed.set("nodeTypes", Json.toJson(io.durableagents.workflow.PlanCompiler.DEFAULT_TYPES.stream()
+                    .filter(x -> allow.nodeTypes() == null || allow.nodeTypes().contains(x)).toList()));
+            allowed.set("tools", Json.toJson(allow.tools() == null ? List.of() : allow.tools().stream().map(NodeSpec.PlanTool::tool).toList()));
+            if (allow.agents() != null) allowed.set("agents", Json.toJson(allow.agents()));
+            if (allow.external() != null) allowed.set("external", Json.toJson(allow.external()));
+            if (allow.events() != null) allowed.set("events", Json.toJson(allow.events()));
+            in.put("maxSteps", node.limits() == null ? 12 : node.limits().steps());
+            in.set("planSchema", io.durableagents.workflow.PlanCompiler.plannerSchema(node));
+            in.put("planVersion", t.planVersion() + 1).put("try", tries + 1);
+            JsonNode feedback = planFeedback.get(t.stepKey());
+            if (feedback != null) in.set("feedback", feedback);
+            String turnId = instanceId + "/" + t.stepKey() + "/a" + t.attempt() + "/plan-v" + (t.planVersion() + 1) + "-" + tries;
+            svc.startTurn(node.agent(), instanceId + "/" + t.stepKey() + "/planner", turnId, in, s.subjectId(),
+                    new ReplyTarget.ToWorkflow(instanceId, t.stepKey(), t.attempt()), Overrides.NONE);
+            return;
+        }
+        if ("APPROVING".equals(phase)) {
+            svc.openTask(new HumanTask(t.taskId(), HumanTask.Kind.WORKFLOW_TASK, node.approvePlan().role(),
+                    "Approve plan v" + t.planVersion() + ": " + (node.name() == null ? node.id() : node.name()),
+                    t.planRef(), s.subjectId(), "workflow:" + s.workflowId() + "/" + instanceId, stepStartedAt(s, t.stepKey()),
+                    t.dueAt(), List.of(Decision.Kind.APPROVE, Decision.Kind.REJECT, Decision.Kind.COMPLETE)));
+            return;
+        }
+        if ("RUNNING".equals(phase)) {
+            JsonNode planned = cache.get(t.planRef());
+            if (planned == null) {
+                failStep(s, t, node, "ERASED", "The accepted plan was erased", false);
+                return;
+            }
+            JsonNode input = cache.get(t.inputRef());
+            svc.startPlan(planChildId(t), planned.path("spec"), input == null ? Json.object() : input, s.subjectId(),
+                    new ParentRef(instanceId, t.stepKey(), t.attempt()), s.agentOverrides());
+        }
+    }
+
+    /** The child instance that runs plan version n: {@code <instance>~<step>}, then {@code ~v2}, {@code ~v3}. */
+    private String planChildId(Token t) {
+        return instanceId + "~" + t.stepKey() + (t.planVersion() <= 1 ? "" : "~v" + t.planVersion());
+    }
+
+    private io.durableagents.workflow.PlanCompiler planCompiler() {
+        return new io.durableagents.workflow.PlanCompiler(new io.durableagents.workflow.SpecValidator(svc.expressions,
+                svc.agents, svc.tools, svc.externalHandlers.keySet(), null));
+    }
+
+    private String planSpecId(WorkflowState s, NodeSpec node, int version) {
+        return (s.workflowId() + "--" + node.id() + "-plan-v" + version).replaceAll("[^A-Za-z0-9_.-]", "-");
+    }
+
+    /** The planner answered: check the plan, then run it, ask for approval, or send it back with the errors. */
+    private void onPlanWritten(WorkflowState s, Token t, NodeSpec node, TurnResult r) {
+        if (t.phase() != null && !t.phase().startsWith("PLANNING")) return;
+        String expected = instanceId + "/" + t.stepKey() + "/a" + t.attempt() + "/plan-v" + (t.planVersion() + 1) + "-"
+                + WorkflowState.planAttempts(t);
+        if (r.turnId() != null && !r.turnId().equals(expected)) return; // an older planner answer
+        if (!r.completed()) {
+            failStep(s, t, node, "PLANNER_" + r.failureKind(), r.message(),
+                    Set.of("MODEL_FAILURE", "BUSY").contains(r.failureKind()));
+            return;
+        }
+        int version = t.planVersion() + 1;
+        io.durableagents.workflow.PlanCompiler.Result res = planCompiler().compile(planSpecId(s, node, version), node, r.output());
+        if (!res.ok()) {
+            rejectPlan(s, t, node, "checker", res.errors());
+            return;
+        }
+        acceptCompiled(s, t, node, res, version, r.output(), needsApproval(s, t, node), "planner", null);
+    }
+
+    private boolean needsApproval(WorkflowState s, Token t, NodeSpec node) {
+        if (node.approvePlan() == null) return false;
+        if (node.approvePlan().when() == null) return true;
+        ObjectNode c = Json.object();
+        JsonNode in = cache.get(t.inputRef());
+        c.set("input", in == null ? Json.object() : in);
+        c.set("state", cache.get(s.stateRef()) == null ? Json.object() : cache.get(s.stateRef()));
+        try {
+            return svc.expressions.evaluateBoolean(node.approvePlan().when(), c);
+        } catch (RuntimeException e) {
+            return true; // when in doubt, a person looks
+        }
+    }
+
+    /** Records a checked plan: PlanProposed, and PlanAccepted too unless a person must approve it first. */
+    private void acceptCompiled(WorkflowState s, Token t, NodeSpec node, io.durableagents.workflow.PlanCompiler.Result res,
+                                int version, JsonNode written, boolean approval, String acceptedBy,
+                                ActorRef<Ack> replyTo) {
+        ObjectNode doc = Json.object().put("goal", node.goal()).put("version", version);
+        doc.set("plan", written);
+        doc.set("spec", res.spec());
+        doc.set("guardrails", Json.toJson(res.guardrails()));
+        PayloadRef ref = PayloadRef.of(doc);
+        String planner = node.agent();
+        String plannerVersion = svc.agents.latest(planner).map(io.durableagents.agent.AgentDefinition::version).orElse(null);
+        List<WorkflowEvent> events = new ArrayList<>();
+        events.add(new PlanProposed(t.stepKey(), version, ref.id(), ref.hash(), approval, planner, plannerVersion, now()));
+        if (!approval) events.add(new PlanAccepted(t.stepKey(), version, ref.id(), ref.hash(), acceptedBy, now()));
+        planFeedback.remove(t.stepKey());
+        String taskId = t.taskId();
+        storeAndPersist(List.of(ref.payload(s.subjectId(), doc)), events, ns -> {
+            publish(approval ? "PlanProposed" : "PlanAccepted", Json.object().put("stepKey", t.stepKey())
+                    .put("nodeId", node.id()).put("version", version).put("steps", res.spec().path("nodes").size())
+                    .put("child", instanceId + "~" + t.stepKey() + (version <= 1 ? "" : "~v" + version)));
+            if (!approval && replyTo != null) svc.closeTask(taskId, acceptedBy);
+            if (replyTo != null) replyTo.tell(new Ack(true, null));
+            issuePlan(ns, ns.token(t.stepKey()), node);
+        });
+    }
+
+    /** Sends a plan back for another try, or fails the step when the tries are used up. */
+    private void rejectPlan(WorkflowState s, Token t, NodeSpec node, String by, List<String> errors) {
+        int tries = WorkflowState.planAttempts(t) + 1;
+        int max = node.limits() == null ? 3 : node.limits().attempts();
+        String reason = String.join("; ", errors);
+        if (tries >= max) {
+            failStep(s, t, node, "PLAN_INVALID", "No acceptable plan after " + tries + " tries: " + reason, false);
+            return;
+        }
+        planFeedback.put(t.stepKey(), Json.object().put("rejectedBy", by).set("errors", Json.toJson(errors)));
+        storeAndPersist(List.of(), List.of(new PlanRejected(t.stepKey(), t.planVersion() + 1, by, reason, now())), ns -> {
+            publish("PlanRejected", Json.object().put("stepKey", t.stepKey()).put("by", by).put("reason", reason));
+            issuePlan(ns, ns.token(t.stepKey()), node);
+        });
+    }
+
+    /** A person decided on a proposed plan: approve it, reject it, or send an edited plan (COMPLETE with data.plan). */
+    private void onPlanDecision(WorkflowState s, Token t, NodeSpec node, Decision d, String by, ActorRef<Ack> replyTo) {
+        String taskId = t.taskId();
+        switch (d.kind()) {
+            case APPROVE -> storeAndPersist(List.of(), List.of(new PlanAccepted(t.stepKey(), t.planVersion(), t.planRef(),
+                    null, by, now())), ns -> {
+                svc.closeTask(taskId, by);
+                replyTo.tell(new Ack(true, null));
+                publish("PlanAccepted", Json.object().put("stepKey", t.stepKey()).put("nodeId", node.id())
+                        .put("version", t.planVersion()).put("by", by).put("child", planChildId(t)));
+                issuePlan(ns, ns.token(t.stepKey()), node);
+            });
+            case REJECT -> {
+                svc.closeTask(taskId, by);
+                replyTo.tell(new Ack(true, null));
+                rejectPlan(s, t, node, by, List.of(d.note() == null ? "Rejected by " + by : d.note()));
+            }
+            case COMPLETE -> {
+                JsonNode edited = d.data() == null ? null : d.data().get("plan");
+                if (edited == null) {
+                    replyTo.tell(new Ack(false, "To edit the plan, send COMPLETE with data.plan"));
+                    return;
+                }
+                io.durableagents.workflow.PlanCompiler.Result res = planCompiler().compile(planSpecId(s, node, t.planVersion()), node, edited);
+                if (!res.ok()) {
+                    replyTo.tell(new Ack(false, "The edited plan does not pass the checks: " + String.join("; ", res.errors())));
+                    return;
+                }
+                // An edited plan is a new version of this plan, accepted by the person who edited it.
+                Token prior = new Token(t.branch(), t.stepKey(), t.nodeId(), t.attempt(), t.status(), t.inputRef(), t.taskId(),
+                        t.dueAt(), t.retryAt(), t.escalated(), t.assignee(), t.declined(), t.phase(), t.planRef(), t.planVersion() - 1);
+                acceptCompiled(s, prior, node, res, t.planVersion(), edited, false, by, replyTo);
+            }
+            default -> replyTo.tell(new Ack(false, "A plan approval takes APPROVE, REJECT or COMPLETE with data.plan"));
+        }
+    }
+
+    /** The plan's child instance ended: its result is the node's output, or it failed and the node may re-plan. */
+    private void onPlanFinished(WorkflowState s, Token t, NodeSpec node, WorkflowResult result) {
+        if (result.status() == WorkflowStatus.Status.COMPLETED) {
+            finishStep(s, t, node, result.result() == null ? Json.object() : result.result());
+            return;
+        }
+        int replans = t.planVersion() - 1;
+        if (node.replan() != null && replans < node.replan().maxTimes()) {
+            String childId = planChildId(t);
+            String failure = result.failureKind() + ": " + result.failure();
+            CompletableFuture<ResultReply> details = svc.sharding().entityRefFor(TYPE_KEY, childId)
+                    .<ResultReply>ask(GetResult::new, svc.askTimeout).toCompletableFuture();
+            ctx.pipeToSelf(details, (rr, err) -> {
+                ObjectNode fb = Json.object().put("previousPlanFailed", failure);
+                if (rr != null && rr.state() != null) fb.set("finishedState", rr.state());
+                if (rr != null && rr.status() != null) {
+                    List<String> done = new ArrayList<>();
+                    for (WorkflowStatus.Step st : rr.status().steps()) if ("FINISHED".equals(st.status())) done.add(st.nodeId());
+                    fb.set("finishedSteps", Json.toJson(done));
+                }
+                fb.put("instruction", "Plan only the remaining work. Finished steps are done and must not be repeated.");
+                return new ReplanReady(t.stepKey(), t.attempt(), t.planVersion(), failure, fb);
+            });
+            return;
+        }
+        failStep(s, t, node, "PLAN_" + result.status(), result.failure(), false);
     }
 
     private boolean recover(WorkflowState s, Token t, NodeSpec node) {

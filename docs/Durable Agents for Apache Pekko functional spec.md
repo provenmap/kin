@@ -99,7 +99,7 @@ An agent is one LLM task with a fixed purpose. Each agent session is an event-so
 - Emits OpenTelemetry traces and metrics for every model call, tool call and workflow step
 - Can be paused, resumed or rolled back to a previous version by an operator
 
-**Budgets.** Per-call and per-session budgets are checked inside the session entity. The per-day budget spans sessions, so a separate budget entity per agent type holds the day's count. A session reserves tokens and spend from it before each model call and returns what it did not use. The reply's size is not known before the call, so a budget holds only if each call's maximum reply size is limited to what the budget has left. Until the library does that for session and daily budgets, the last call can take the total over them.
+**Budgets.** Per-call and per-session budgets are checked inside the session entity. The per-day budget spans sessions, so a separate budget entity per agent type holds the day's count. A session reserves tokens and spend from it before each model call and returns what it did not use. The reply's size is not known before the call, so each call's maximum reply size is limited to what the per-call, session and daily budgets have left. A budget then holds, within the error of the input token estimate, even when several sessions draw on the same day.
 
 **Agents never act directly on the world.** They act only through tools, and tools call domain commands, so the domain's own rules apply to agents as to humans.
 
@@ -147,11 +147,13 @@ One engine runs every workflow, whether a person drew it in a builder UI or a de
 | Tool call | Calls a domain command or an external tool, including MCP tools |
 | Decision | Branches on state or on an agent step's output |
 | Human task | Waits for approval or input from a named role; can time out and escalate |
+| Task | Gives work to a participant chosen by capability (a person, an AI agent or a robot; see Participants); can be turned down, time out and escalate |
 | External task | Sends work to an outside system (such as a robot fleet) and waits for its result |
 | Timer | Waits for a duration or until a date |
 | Event wait | Waits for a domain event |
 | Subflow | Runs another workflow and returns its result |
 | Parallel / join | Runs branches side by side and joins them |
+| Plan | An agent writes the steps for this instance as a graph spec. The engine checks them against the tools, node types and limits the node allows, adds approval and undo steps, records the plan, and runs it as a child instance. See [plan-node-proposal.md](plan-node-proposal.md) |
 
 **Data and conditions.** Each workflow instance has a JSON state document. A node declares which parts of the state it reads as input and where its output is written. Decision conditions and these mappings are expressions in one expression language, evaluated against the state. The validator checks every expression against the declared schemas before a spec can be published.
 
@@ -168,6 +170,15 @@ One engine runs every workflow, whether a person drew it in a builder UI or a de
 **Builder.** The library ships the schema, a validator and a test runner. A visual builder is an application on top: the commerce kit's builder (the existing LangGraph-style UI, with its backend changed to save and validate graph specs) is the first one.
 
 ## Participants
+
+Status, 2026-12-15: built in `durable-agents-core` (task node, directory, presence, triggers, robots), with these differences from the text below:
+
+- There is no entity per person. A task's own entity holds its offer, acceptance and delegate; presence and workload live in Distributed Data; registrations live in the directory entity. Workload counts are approximate after a full cluster restart.
+- Presence is not journaled. A person with no presence set yet can still be given work.
+- A robot with a task counts as busy. When every robot with the capability is busy, the task goes to the role inbox named after the capability; tasks are not queued for the next free robot.
+- A robot's task progress is not journaled, only accepted, done, failed and fault.
+- A session started by a trigger shows its trigger only in the turn id (`trigger:<name>/<key>`); a workflow records it as "started by".
+- Inbox lists are updated one message after a task opens or closes.
 
 A participant is anything a workflow can give work to. There are three kinds. "Agent" on its own keeps its meaning in this spec: one LLM task.
 
@@ -245,8 +256,9 @@ A read-only web page, shipped as a separate module, that shows what the library 
 | Cluster | Each node and the sessions and workflow instances it holds |
 | Timeline | One session's events in order, with model, tokens and cost |
 | Replay | A replay report: recorded run beside the new run, with the point of divergence marked |
+| Participants | People, agents and robots with their presence, open tasks and capabilities; robots' last report; triggers and their next run |
 
-**Demo mode.** With a flag set at startup, the cluster view has a "stop node" button. Stopping a node mid-workflow shows the instances moving to another node and resuming at the last finished step, with no model call repeated. Without the flag the button is absent.
+**Demo mode.** With a flag set at startup, the cluster view has a "stop node" button, and the participants view can make a simulated robot fault or go offline. Stopping a node mid-workflow shows the instances moving to another node and resuming at the last finished step, with no model call repeated. Without the flag the button is absent.
 
 The viewer is drawn in SVG and fed over server-sent events from Pekko HTTP, reading the journal through Persistence Query. It can be left out of a production build.
 

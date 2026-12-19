@@ -1,6 +1,6 @@
 # Participants: AI agents, robots and people
 
-Status: proposal, not built. 2026-12-15. Implementation plan: [participants-implementation-plan.md](participants-implementation-plan.md).
+Status: built, 2026-12-15; see the status line of [participants-implementation-plan.md](participants-implementation-plan.md) for where the build differs. Implementation plan: [participants-implementation-plan.md](participants-implementation-plan.md).
 
 This note proposes one model for the three kinds of worker the library deals with: AI agents, robots and people. It follows the structure of the original notes: the three kinds first, then the standards for the abstractions.
 

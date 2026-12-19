@@ -11,6 +11,8 @@ import org.apache.pekko.persistence.typed.javadsl.EventSourcedBehavior;
 import org.apache.pekko.persistence.typed.javadsl.RetentionCriteria;
 
 import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -26,34 +28,58 @@ public final class BudgetEntity extends EventSourcedBehavior<BudgetEntity.Comman
 
     public sealed interface Command extends JsonSerializable {}
 
-    public record Reserve(String callId, long tokens, BigDecimal spend, long maxTokens, BigDecimal maxSpend,
+    /**
+     * Reserves a call's input and as much of its reply as the day has left, up to {@code wantOut} tokens.
+     * The reply granted is at least {@code minOut} tokens, or the call is refused.
+     */
+    public record Reserve(String callId, long inTokens, BigDecimal inSpend, long wantOut, long minOut,
+                          BigDecimal outPerToken, long maxTokens, BigDecimal maxSpend,
                           ActorRef<Reservation> replyTo) implements Command {}
 
     public record Settle(String callId, long tokens, BigDecimal spend) implements Command {}
 
     public record GetUsage(ActorRef<Usage> replyTo) implements Command {}
 
-    public record Reservation(String callId, boolean granted, String reason) implements JsonSerializable {}
+    /**
+     * @param outTokens the reply size granted; the session limits the call's reply to it
+     * @param retryLater refused only because other calls hold open reservations: try again shortly
+     */
+    public record Reservation(String callId, boolean granted, String reason, long outTokens, boolean retryLater)
+            implements JsonSerializable {}
 
     public record Usage(long tokens, BigDecimal spend, long reservedTokens, BigDecimal reservedSpend)
             implements JsonSerializable {}
 
     public sealed interface Event extends JsonSerializable {}
 
-    public record Reserved(String callId, long tokens, BigDecimal spend) implements Event {}
+    public record Reserved(String callId, long tokens, BigDecimal spend, long outTokens, Instant at) implements Event {}
 
     public record Settled(String callId, long tokens, BigDecimal spend) implements Event {}
 
-    public record Held(long tokens, BigDecimal spend) implements JsonSerializable {}
+    public record Held(long tokens, BigDecimal spend, long outTokens, Instant at) implements JsonSerializable {
+        /** A reservation whose call never settled (its session was lost) stops counting after this long. */
+        boolean live(Instant now) {
+            return at == null || at.isAfter(now.minus(RESERVATION_TTL));
+        }
+    }
+
+    static final Duration RESERVATION_TTL = Duration.ofMinutes(15);
 
     public record State(long usedTokens, BigDecimal usedSpend, Map<String, Held> reservations)
             implements JsonSerializable {
         long reservedTokens() {
-            return reservations.values().stream().mapToLong(Held::tokens).sum();
+            Instant now = Instant.now();
+            return reservations.values().stream().filter(h -> h.live(now)).mapToLong(Held::tokens).sum();
         }
 
         BigDecimal reservedSpend() {
-            return reservations.values().stream().map(Held::spend).reduce(BigDecimal.ZERO, BigDecimal::add);
+            Instant now = Instant.now();
+            return reservations.values().stream().filter(h -> h.live(now)).map(Held::spend).reduce(BigDecimal.ZERO, BigDecimal::add);
+        }
+
+        boolean hasLiveReservations() {
+            Instant now = Instant.now();
+            return reservations.values().stream().anyMatch(h -> h.live(now));
         }
     }
 
@@ -74,24 +100,36 @@ public final class BudgetEntity extends EventSourcedBehavior<BudgetEntity.Comman
     public CommandHandler<Command, Event, State> commandHandler() {
         return newCommandHandlerBuilder().forAnyState()
                 .onCommand(Reserve.class, (s, c) -> {
-                    if (s.reservations().containsKey(c.callId())) {
-                        c.replyTo().tell(new Reservation(c.callId(), true, null));
+                    Held held = s.reservations().get(c.callId());
+                    if (held != null) {
+                        c.replyTo().tell(new Reservation(c.callId(), true, null, held.outTokens(), false));
                         return Effect().none();
                     }
-                    long tokensAfter = s.usedTokens() + s.reservedTokens() + c.tokens();
-                    BigDecimal spendAfter = s.usedSpend().add(s.reservedSpend()).add(c.spend());
-                    if (c.maxTokens() > 0 && tokensAfter > c.maxTokens()) {
-                        c.replyTo().tell(new Reservation(c.callId(), false,
-                                "Daily token budget of " + c.maxTokens() + " would be exceeded"));
+                    // Room left for the reply once this call's input and every open reservation are counted.
+                    long tokenRoom = c.maxTokens() > 0
+                            ? c.maxTokens() - s.usedTokens() - s.reservedTokens() - c.inTokens() : Long.MAX_VALUE;
+                    long spendRoom = Long.MAX_VALUE;
+                    if (c.maxSpend() != null && c.maxSpend().signum() > 0) {
+                        BigDecimal left = c.maxSpend().subtract(s.usedSpend()).subtract(s.reservedSpend()).subtract(c.inSpend());
+                        if (left.signum() < 0) spendRoom = -1;
+                        else if (c.outPerToken().signum() > 0) {
+                            spendRoom = left.divide(c.outPerToken(), 0, java.math.RoundingMode.FLOOR).longValue();
+                        }
+                    }
+                    long out = Math.min(c.wantOut(), Math.min(tokenRoom, spendRoom));
+                    if (out < c.minOut()) {
+                        // If the room is held by calls still in flight, it may come back when they settle.
+                        boolean retryLater = s.hasLiveReservations() && roomIgnoringReservations(s, c) >= c.minOut();
+                        String what = tokenRoom <= spendRoom
+                                ? "Daily token budget of " + c.maxTokens()
+                                : "Daily spend budget of " + c.maxSpend().toPlainString();
+                        c.replyTo().tell(new Reservation(c.callId(), false, what + " has no room left for this call", 0, retryLater));
                         return Effect().none();
                     }
-                    if (c.maxSpend() != null && c.maxSpend().signum() > 0 && spendAfter.compareTo(c.maxSpend()) > 0) {
-                        c.replyTo().tell(new Reservation(c.callId(), false,
-                                "Daily spend budget of " + c.maxSpend().toPlainString() + " would be exceeded"));
-                        return Effect().none();
-                    }
-                    return Effect().persist(new Reserved(c.callId(), c.tokens(), c.spend()))
-                            .thenRun(ns -> c.replyTo().tell(new Reservation(c.callId(), true, null)));
+                    final long granted = out;
+                    BigDecimal spend = c.inSpend().add(c.outPerToken().multiply(BigDecimal.valueOf(granted)));
+                    return Effect().persist(new Reserved(c.callId(), c.inTokens() + granted, spend, granted, Instant.now()))
+                            .thenRun(ns -> c.replyTo().tell(new Reservation(c.callId(), true, null, granted, false)));
                 })
                 .onCommand(Settle.class, (s, c) -> s.reservations().containsKey(c.callId())
                         ? Effect().persist(new Settled(c.callId(), c.tokens(), c.spend()))
@@ -103,12 +141,26 @@ public final class BudgetEntity extends EventSourcedBehavior<BudgetEntity.Comman
                 .build();
     }
 
+    /** The reply room the day would have if no other call held a reservation. */
+    private static long roomIgnoringReservations(State s, Reserve c) {
+        long tokenRoom = c.maxTokens() > 0 ? c.maxTokens() - s.usedTokens() - c.inTokens() : Long.MAX_VALUE;
+        long spendRoom = Long.MAX_VALUE;
+        if (c.maxSpend() != null && c.maxSpend().signum() > 0) {
+            BigDecimal left = c.maxSpend().subtract(s.usedSpend()).subtract(c.inSpend());
+            if (left.signum() < 0) spendRoom = -1;
+            else if (c.outPerToken().signum() > 0) {
+                spendRoom = left.divide(c.outPerToken(), 0, java.math.RoundingMode.FLOOR).longValue();
+            }
+        }
+        return Math.min(tokenRoom, spendRoom);
+    }
+
     @Override
     public EventHandler<State, Event> eventHandler() {
         return newEventHandlerBuilder().forAnyState()
                 .onEvent(Reserved.class, (s, e) -> {
                     Map<String, Held> m = new HashMap<>(s.reservations());
-                    m.put(e.callId(), new Held(e.tokens(), e.spend()));
+                    m.put(e.callId(), new Held(e.tokens(), e.spend(), e.outTokens(), e.at()));
                     return new State(s.usedTokens(), s.usedSpend(), m);
                 })
                 .onEvent(Settled.class, (s, e) -> {

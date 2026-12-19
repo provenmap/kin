@@ -85,6 +85,17 @@ public class ReturnsTools {
         return Map.of("orderId", orderId, "refundId", refundId == null ? "" : refundId, "status", "reversed");
     }
 
+    @AgentTool(description = "Reserves a replacement unit of a SKU for an order, to ship today", idempotent = true)
+    public Map<String, Object> reserveReplacement(@Description("Order id") String orderId, @Description("SKU to reserve") String sku) {
+        return Map.of("orderId", orderId, "sku", sku, "reservationId", "RS-" + Math.abs((orderId + sku).hashCode() % 100000));
+    }
+
+    /** The plan's undo step for {@code reserve_replacement}; it gets the same arguments. */
+    @AgentTool(description = "Releases the replacement unit reserved for an order", idempotent = true)
+    public Map<String, Object> releaseReplacement(@Description("Order id") String orderId, @Description("SKU that was reserved") String sku) {
+        return Map.of("orderId", orderId, "sku", sku == null ? "" : sku, "status", "released");
+    }
+
     @AgentTool(description = "Sends the customer a message about their order", idempotent = true)
     public Map<String, Object> notifyCustomer(String orderId, String message) {
         return Map.of("orderId", orderId, "sent", true, "chars", message.length());

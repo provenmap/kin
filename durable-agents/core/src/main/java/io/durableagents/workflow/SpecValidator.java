@@ -28,9 +28,10 @@ import java.util.regex.Pattern;
  */
 public final class SpecValidator {
 
-    static final Set<String> TYPES = Set.of("agent", "tool", "decision", "human", "external", "timer", "event",
-            "subflow", "parallel", "join", "end", "fail");
-    private static final Set<String> CALLING = Set.of("agent", "tool", "human", "external", "event", "subflow", "timer");
+    static final Set<String> TYPES = Set.of("agent", "tool", "decision", "human", "task", "external", "timer", "event",
+            "subflow", "parallel", "join", "end", "fail", "plan");
+    private static final Set<String> CALLING = Set.of("agent", "tool", "human", "task", "external", "event", "subflow",
+            "timer", "plan");
     private static final Pattern STATE_READ = Pattern.compile("\\bstate\\.([A-Za-z_][A-Za-z0-9_]*)");
     private static final Pattern PATH = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*");
 
@@ -174,6 +175,51 @@ public final class SpecValidator {
                 case "human" -> {
                     if (n.role() == null) errors.add(id + ": a human node needs role");
                 }
+                case "task" -> {
+                    // Capabilities are registered at run time, so only their presence is checked here.
+                    if (n.assignTo() == null || n.assignTo().capability() == null || n.assignTo().capability().isBlank()) {
+                        errors.add(id + ": a task node needs assignTo.capability");
+                    } else if (n.assignTo().kinds() != null && n.assignTo().kinds().isEmpty()) {
+                        errors.add(id + ": assignTo.kinds must name at least one kind, or be left out");
+                    }
+                }
+                case "plan" -> {
+                    if (n.agent() == null) errors.add(id + ": a plan node needs agent (the planner)");
+                    else if (agents != null && agents.latest(n.agent()).isEmpty()) errors.add(id + ": no agent named " + n.agent());
+                    if (n.goal() == null || n.goal().isBlank()) errors.add(id + ": a plan node needs goal");
+                    if (n.allow() == null) errors.add(id + ": a plan node needs allow");
+                    else {
+                        if (n.allow().nodeTypes() != null) {
+                            for (String t : n.allow().nodeTypes()) {
+                                if (!TYPES.contains(t)) errors.add(id + ": allow.nodeTypes has unknown type " + t);
+                                if ("plan".equals(t)) errors.add(id + ": a plan cannot contain a plan node");
+                            }
+                        }
+                        if (n.allow().tools() != null && tools != null) {
+                            for (NodeSpec.PlanTool pt : n.allow().tools()) {
+                                if (!tools.contains(pt.tool())) errors.add(id + ": allow.tools names " + pt.tool() + ", which is not registered");
+                                if (pt.compensate() != null && !tools.contains(pt.compensate())) {
+                                    errors.add(id + ": compensate tool " + pt.compensate() + " is not registered");
+                                }
+                            }
+                        }
+                        if (n.allow().tools() != null) {
+                            for (NodeSpec.PlanTool pt : n.allow().tools()) {
+                                if (pt.approval() != null && pt.approval().when() != null) {
+                                    try {
+                                        expressions.check(pt.approval().when());
+                                    } catch (ExpressionException ex) {
+                                        errors.add(id + ": allow.tools " + pt.tool() + " approval: " + ex.getMessage());
+                                    }
+                                }
+                            }
+                        }
+                        if (n.allow().agents() != null && agents != null) {
+                            for (String a : n.allow().agents()) if (agents.latest(a).isEmpty()) errors.add(id + ": no agent named " + a);
+                        }
+                    }
+                    if (n.limits() != null) checkDuration(errors, id, "limits.timeout", n.limits().timeout());
+                }
                 case "external" -> {
                     if (n.system() == null) errors.add(id + ": an external node needs system");
                     else if (externalSystems != null && !externalSystems.contains(n.system())) {
@@ -203,6 +249,8 @@ public final class SpecValidator {
             if (n.until() != null) exprs.add(n.until());
             if (n.correlation() != null) exprs.add(n.correlation());
             if (n.result() != null) exprs.add(n.result());
+            if (n.assignTo() != null && n.assignTo().when() != null) exprs.add(n.assignTo().when());
+            if (n.approvePlan() != null && n.approvePlan().when() != null) exprs.add(n.approvePlan().when());
             if (n.branches() != null) for (NodeSpec.Branch b : n.branches()) if (b.when() != null) exprs.add(b.when());
             for (String e : exprs) {
                 try {

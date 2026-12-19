@@ -254,7 +254,7 @@ The targets below are proposed starting points, to be confirmed by the first loa
 | Recovery | Workflows on a failed node resume on another node | Within 30 seconds of the failure |
 | Scale (fleet sim) | Many robots and agents run at once on a cluster | 10,000 simulated robots on a 3-node cluster |
 | Laptop mode | The full kit runs on one machine with local models | 16 GB RAM, no paid API keys |
-| Cost control | LLM spend is capped per agent and per day | Stops at the budget. Until the library limits each call's reply to what the budget has left, the last call can go over it by up to one reply. |
+| Cost control | LLM spend is capped per agent and per day | Hard stop at the budget (within the error of the input token estimate) |
 | Security | Every human, agent and external agent has its own identity and scoped permissions | No shared credentials; secrets never in events or logs |
 | Privacy | Customer personal data can be removed on request | Personal data kept outside the events, referenced by id; prompt, response and tool text kept in the payload store and deleted on request |
 | Portability | Runs on any Kubernetes and on Docker Compose | No cloud-specific service required |

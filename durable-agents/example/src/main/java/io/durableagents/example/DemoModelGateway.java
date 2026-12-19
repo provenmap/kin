@@ -64,6 +64,8 @@ final class DemoModelGateway implements ModelGateway {
     private ModelResponse answer(ModelRequest r) {
         String system = r.messages().isEmpty() ? "" : r.messages().get(0).content();
         if (system.startsWith("You summarise")) return reply(r, "Earlier, the customer asked about an order and got an answer.");
+        if (system.startsWith("You approve")) return approve(r);
+        if (system.startsWith("You plan")) return plan(r);
         if (r.outputSchema() != null) return classify(r);
         return assist(r);
     }
@@ -157,6 +159,60 @@ final class DemoModelGateway implements ModelGateway {
             }
         }
         return reply(r, Json.write(Json.object().put("category", category).put("refundable", refundable).put("reason", why)));
+    }
+
+    /** The last user message that is a JSON object. */
+    private static JsonNode jsonInput(ModelRequest r) {
+        JsonNode in = Json.object();
+        for (var msg : r.messages()) {
+            if (msg.role() == io.durableagents.model.Role.USER && msg.content() != null && msg.content().strip().startsWith("{")) {
+                try {
+                    in = Json.parseLenient(msg.content());
+                } catch (RuntimeException ignored) {
+                    // Not JSON after all.
+                }
+            }
+        }
+        return in;
+    }
+
+    /** refund-approver: takes the returns desk's task when the assignment policy lets an agent have it. */
+    private ModelResponse approve(ModelRequest r) {
+        JsonNode in = jsonInput(r);
+        double amount = in.path("amount").asDouble();
+        String category = in.path("category").asText("");
+        boolean ok = !"changed_mind".equals(category);
+        return reply(r, Json.write(Json.object().put("decision", ok ? "APPROVE" : "REJECT")
+                .put("note", ok ? "A " + category.replace('_', ' ') + " claim of " + (int) amount + ", within my limit."
+                        : "Changed-mind returns above the no-questions limit go back to the customer.")));
+    }
+
+    /**
+     * returns-planner: checks the order and the stock, then writes a plan. In stock: reserve a replacement and tell
+     * the customer. Out of stock, or asked again after a failed plan: refund and tell the customer.
+     */
+    private ModelResponse plan(ModelRequest r) {
+        JsonNode in = jsonInput(r);
+        String orderId = in.path("input").path("orderId").asText("");
+        double amount = in.path("input").path("amount").asDouble();
+        JsonNode order = result(r, "lookup_order");
+        if (order == null) return callTool(r, "Looking up what was ordered.", "lookup_order", Map.of("orderId", orderId));
+        String sku = order.path("sku").asText();
+        JsonNode stock = result(r, "warehouse_stock_level");
+        if (stock == null) return callTool(r, "Checking whether a replacement is in stock.", "warehouse_stock_level", Map.of("sku", sku));
+        boolean replace = stock.path("units").asInt() > 0 && !in.has("feedback");
+        String plan = replace ? """
+                {"start":"reserve","nodes":[
+                  {"id":"reserve","type":"tool","name":"Reserve a replacement","tool":"reserve_replacement","input":"{'orderId': input.orderId, 'sku': '%s'}","next":"tell"},
+                  {"id":"tell","type":"tool","name":"Tell the customer","tool":"notify_customer","input":"{'orderId': input.orderId, 'message': 'The right item is on its way today. Please send the wrong one back with the label.'}","next":"end"},
+                  {"id":"end","type":"end","name":"Replacement sent","result":"{'outcome': 'replacement', 'reservation': state.reserve.reservationId}"}]}"""
+                .formatted(sku) : """
+                {"start":"refund","nodes":[
+                  {"id":"refund","type":"tool","name":"Refund the order","tool":"issue_refund","input":"{'orderId': input.orderId, 'amount': %s}","next":"tell"},
+                  {"id":"tell","type":"tool","name":"Tell the customer","tool":"notify_customer","input":"{'orderId': input.orderId, 'message': 'No replacement is in stock, so we have refunded you. Please send the item back with the label.'}","next":"end"},
+                  {"id":"end","type":"end","name":"Refunded","result":"{'outcome': 'refunded', 'refundId': state.refund.refundId}"}]}"""
+                .formatted(amount == Math.floor(amount) ? String.valueOf((long) amount) : String.valueOf(amount));
+        return reply(r, plan.strip());
     }
 
     /** A tool's result anywhere in the conversation, so feedback from output validation does not repeat the checks. */

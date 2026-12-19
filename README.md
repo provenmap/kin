@@ -25,15 +25,16 @@ The first run downloads dependencies and builds the modules. Postgres runs on a 
 
 Then open http://127.0.0.1:8090/.
 
-The example is a returns desk. A classifier agent reads each return request and decides for itself what to check first: the order, the carrier's tracking record, the customer's recent returns, or replacement stock (over MCP). A low-value claim gets no checks; a high-value damage claim gets two at once. A workflow routes it to an automatic refund, a human review or a decline, calls a warehouse tool over MCP, waits for a carrier (an external task) and a parcel-received event, and settles after a timer. A returns-assistant agent answers customer chats in parallel. Built-in traffic starts a request every 6 seconds, and a built-in reviewer answers the human tasks.
+The example is a returns desk. A classifier agent reads each return request and decides for itself what to check first: the order, the carrier's tracking record, the customer's recent returns, or replacement stock (over MCP). A low-value claim gets no checks; a high-value damage claim gets two at once. A workflow routes it to an automatic refund, a review, a plan or a decline. A review is a task node: it goes to whoever has the `approve-refund` capability with a high enough limit, chosen from three demo people (and, with `--autonomy`, a `refund-approver` agent for amounts up to 70). A wrong item goes to a plan node: a `returns-planner` agent checks the order and the stock, then writes the steps (reserve a replacement, or refund) and the engine checks, guards and runs them. The workflow then calls a warehouse tool over MCP, waits for a carrier (an external task) and a parcel-received event, has one of five simulated robots shelve the parcel (a task node for robots), and settles after a timer. Every third request arrives as a `return-requested` event, which a trigger turns into a workflow, and a schedule starts a `stock-check` workflow every two minutes. A returns-assistant agent answers customer chats in parallel. Built-in traffic starts a request every 6 seconds; built-in reviewers act as the three people and answer their tasks, and now and then one turns a task down so it moves to the next person.
 
 ### What to look at in the viewer
 
 | Tab | Try this |
 | --- | --- |
-| Workflows | Pick an instance. The graph colours each node as it runs: blue running, amber waiting, green finished. The step list below shows attempts and results. Click the **Classify** step to see the path the agent took inside it: which tools it chose at each model call, retries, and its answer. The workflow is fixed; the agent's path is not, and it differs between instances. |
+| Workflows | Pick an instance. The graph colours each node as it runs: blue running, amber waiting, green finished. The step list below shows attempts and results. Click the **Classify** step to see the path the agent took inside it: which tools it chose at each model call, retries, and its answer. The workflow is fixed; the agent's path is not, and it differs between instances. The review node shows who holds the task. A **Resolve a wrong item** node shows the plan's version; click it to open the plan the agent wrote, with the approval and undo steps the engine added, and "back to" returns to the workflow. The header shows what started the instance (a trigger, a plan, or the application). |
 | Cluster | With `--cluster 3`, press **Stop node** on a worker. The JVM halts at once. After about 10 seconds the cluster removes it, and its workflow instances and sessions show up on the other nodes and carry on from their last finished step. |
 | Sessions | One agent session's path as a graph (each model call, the tools it chose, approvals, the outcome), then tokens and cost per call, then its events in order. Chats that ask for a refund above 50 show the approval between the model's choice and the refund. The text itself is not shown: it stays in the payload store. |
+| Participants | The three people, the agent and the five robots: presence, open tasks, capabilities with their limits, and each robot's last report and position. The triggers show their runs and next run. In demo mode, **fault** makes a robot's next task fail (the step moves to another robot) and **disconnect** takes it offline. With `--cluster 3`, these buttons act on the first node's copy of the simulated fleet, so they affect only robots whose entity runs there. |
 | Replay | Pick a finished workflow, choose model `demo-v2` and run a step replay or a run replay. `demo-v2` refunds changed-mind returns up to 60 instead of 30, so replays of those requests show where the new model turns off. |
 
 The activity strip at the bottom shows every event as it is persisted: ids, names, counts and costs only.
@@ -46,6 +47,7 @@ The activity strip at the bottom shows every event as it is persisted: ids, name
 | `--rate SECONDS` | Start a return request this often (default 6) |
 | `--no-traffic` | Start nothing |
 | `--no-auto-review` | Leave human tasks open |
+| `--autonomy` | Let the `refund-approver` agent take reviews up to 70. The spec does not change; only the assignment policy does. |
 | `--demo` | Demo mode without `--cluster`. **Stop node** appears only on other nodes, never on the viewer's own. |
 | `--viewer-port`, `--mcp-port` | Defaults 8090 and 8091 |
 
@@ -71,8 +73,14 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 
 | Module | Tests | Covers |
 | --- | --- | --- |
-| core: AgentSessionTest | 21 | Tools, approvals (ask above a limit, reject, propose only), output schema retry, budgets per call, session and day, durability rules 2 and 3 after a crash, pause, resume, rollback, fallback model, streaming, summarising history, guardrails, repeated turn ids, erasure |
+| core: AgentSessionTest | 23 | Tools, approvals (ask above a limit, reject, propose only), output schema retry, budgets per call, session and day, durability rules 2 and 3 after a crash, pause, resume, rollback, fallback model, streaming, summarising history, guardrails, repeated turn ids, erasure |
 | core: WorkflowTest | 14 | Every node type, retries then onError, parallel and join, compensation, a non-idempotent tool sent to a person after a crash, version pinning, validation, cancel |
+| core: DirectoryTest | 5 | Role and person inboxes, delegation, register, update, retire and find, presence kept out of the journal and surviving the loss of one node of three |
+| core: TaskNodeTest | 9 | The same directory state gives the same choice, a crash after assignment offers the task once, declines move the task on and never back, going away hands tasks on, escalation by capability, the policy alone moves a step between an agent and a person, limits in the `when` expression, no names in the journal, validation |
+| core: TriggerTest | 5 | An event published twice starts one workflow, an event starts a session, schedules on time with a test clock, missed runs run once or skipped and never fired twice, cron |
+| core: RobotTest | 5 | A task done only when the robot reports done, a fault moves the task to another robot and the work is recorded once, commands queued while offline then sent or expired, a thousand position reports write nothing to the journal, stale state after a restart |
+| core: PlanNodeTest | 7 | A plan recorded once and resumed after a crash without asking the planner again, a plan that breaks the rules sent back then failed, the engine's approval before a refund, compensation of steps a plan ran, re-planning only the remaining work, plan approval with an edited plan checked again, replay reporting the plan difference |
+| core: SerializationTest | 3 | Commands and state that cross nodes keep their null fields null |
 | core: ReplayTest | 6 | Step replay with the same and a different model, run replay divergence, replay writes nothing, expressions |
 | postgres | 2 | Full restart on a new actor system recovers a waiting workflow and its human task; payload write, read and erase |
 | langchain4j | 5 | The gateway against fake LangChain4j models |
@@ -112,6 +120,20 @@ runtime.workflows().start("return-request", "instance-1", input, StartOptions.de
 runtime.tasks().pending("finance");
 ```
 
+Participants, triggers and robots are set on the same builder:
+
+```java
+        .people(StaticPersonDirectory.of(new Person("asha", "Asha", List.of(Capability.of("approve-refund", limits)), "desk")))
+        .assignmentPolicy(AssignmentPolicy.NO_AGENTS)   // or AS_DECLARED to let agents take task nodes
+        .trigger(Trigger.onEvent("return-requested").named("return-requested").startWorkflow("return-request").build())
+        .trigger(Trigger.cron("0 6 * * *").named("morning-check").startWorkflow("stock-check").build())
+        .fleet(myRobotType, myFleetConnector)
+
+runtime.tasks().pendingFor(ParticipantId.person("asha"));
+runtime.tasks().decline(taskId, "person:asha", "On a call");
+runtime.directory().setPresence(ParticipantId.person("asha"), Presence.State.AWAY);
+```
+
 [Main.java](durable-agents/example/src/main/java/io/durableagents/example/Main.java) shows a full setup, including cluster configuration. The workflow spec is [return-request.json](durable-agents/example/src/main/resources/io/durableagents/example/return-request.json).
 
 ## Where this differs from the spec
@@ -124,10 +146,13 @@ runtime.tasks().pending("finance");
 | Minimum Pekko version: open question | Pekko 1.7, pekko-persistence-r2dbc 1.2, Pekko HTTP 1.4 | The r2dbc plugin for Pekko 2 was still a milestone release |
 | Payload store: plain or encrypted rows (open) | Plain rows, deleted on erasure | Simplest option that meets rule 7 |
 | Expressions checked against declared schemas | Syntax is checked, and every `state.x` an expression reads must be declared by the input schema or a node's output | Field types inside the schemas are not checked |
-| An agent stops when its budget runs out; a session reserves its spend from the daily budget before each model call | Per-call budgets are enforced: the request's maximum reply tokens are lowered to fit. Session and daily budgets count only the input before a call, because the reply's size is not known yet. The last call that starts within a session or daily budget can take the total over it, and several sessions near the daily limit can each do so. The next call is then refused. | Reserving the largest possible reply refused even the first call. Not yet fixed: budgets are soft limits, not hard caps. |
+| An agent stops when its budget runs out | Each model call's maximum reply size is cut to what the per-call, session and daily budgets have left, and the daily budget reserves that reply before the call. Budgets therefore hold, within the error of the input token estimate, also when sessions run at once. A call with room for fewer than 32 reply tokens is refused; a call that finds the day's room held by calls still in flight waits for them. | A long answer can be cut off when a budget is nearly spent. Budgeted calls ask for at most 4096 reply tokens unless a per-call budget sets fewer. |
+| Participants: one entity per person | No person entity. A task's own entity holds its offer, acceptance and delegate; presence and workload are in Distributed Data; registrations are in the directory entity | Presence changes often and need not survive a restart. Workload counts are approximate after a full cluster restart. |
+| Robots accept, queue or refuse tasks | A robot with a task is busy. When every robot with the capability is busy, the task goes to the role inbox named after the capability | Waiting for a free robot is not built |
+| Plan node (proposal) | Built as proposed, except: the failed plan's own compensation runs before a re-plan; the viewer opens a plan as its child instance; the rules that plan expressions read only input and earlier outputs, and that plans carry no free text, are not enforced | |
 | Version 1 done when: killing a node mid-workflow passes a test | A full-restart test in the Postgres module, plus the manual Stop node demo | There is no automated multi-JVM kill test yet |
 
-The example also sets two cluster options for a small demo cluster: split brain resolver `keep-majority` with `stable-after = 5s`, and the sharding coordinator's `write-majority-plus` and `read-majority-plus` set to 0. While a stopped node is unreachable (about 10 seconds), the coordinator logs warnings that it cannot update its state. They stop once the node is removed.
+The example also sets two cluster options for a small demo cluster: split brain resolver `keep-majority` with `stable-after = 5s`, and the sharding coordinator's `write-majority-plus` and `read-majority-plus` set to 0. While a stopped node is unreachable (about 10 seconds), the coordinator logs warnings that it cannot update its state. They stop once the node is removed. With `--cluster 3`, each sharded entity type also logs this warning once about 4 seconds after start-up, while the worker nodes' shard regions register; the retry that follows succeeds.
 
 ## Not built
 

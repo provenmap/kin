@@ -1,6 +1,14 @@
 # Participants: implementation plan
 
-Status: plan, not started. 2026-12-15.
+Status: built, 2026-12-15. All four phases are in `durable-agents-core`, with tests in DirectoryTest, TaskNodeTest, TriggerTest, RobotTest and SerializationTest, and the example uses each part. Differences from this plan:
+
+- No `PersonEntity`. `TaskEntity` (one per task) holds the offer, acceptance and delegate; presence and workload live in Distributed Data (`PresenceStore`); registrations live in `DirectoryEntity`.
+- Workload counts are approximate after a full cluster restart, because Distributed Data is not durable here.
+- A robot with a task is busy. When every robot with the capability is busy, the task goes to the capability's role inbox instead of waiting for a free robot.
+- Robot task progress is not journaled.
+- A session started by a trigger shows its trigger only in the turn id.
+- Inbox lists lag one message behind a task opening or closing.
+- `AssignmentPolicy` has `AS_DECLARED`, `NO_AGENTS` and `PEOPLE_ONLY`. `PEOPLE_ONLY` also keeps robots out.
 
 This plan builds the Participants section of the library spec ([Durable Agents for Apache Pekko functional spec.md](Durable%20Agents%20for%20Apache%20Pekko%20functional%20spec.md)). The reasoning behind it is in [abstract-agents.md](abstract-agents.md). It is written against the code in `durable-agents/` as it stands on 2026-12-15.
 

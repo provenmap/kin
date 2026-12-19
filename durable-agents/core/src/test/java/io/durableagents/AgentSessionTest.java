@@ -143,7 +143,7 @@ class AgentSessionTest {
                     }
                 });
         for (String type : List.of("plain", "tooluser", "refunder", "proposer", "structured", "budgeted", "daily",
-                "crashy", "toolcrash", "pausable", "fallback", "streamer", "summariser", "guarded")) {
+                "crashy", "toolcrash", "pausable", "fallback", "streamer", "summariser", "guarded", "capped", "dailycap")) {
             b.agent(def(type, "1").build());
         }
         b.agent(def("versioned", "1").prompt("versioned-prompt", "1", "Version one").build());
@@ -154,6 +154,8 @@ class AgentSessionTest {
         b.agent(def("structured", "1").outputType(Verdict.class).build());
         b.agent(def("budgeted", "1").budget(Budget.unlimited().perSession(0, "0.5")).model("priced").build());
         b.agent(def("daily", "1").budget(Budget.unlimited().perDay(400, null)).build());
+        b.agent(def("capped", "1").budget(Budget.unlimited().perSession(600, null)).build());
+        b.agent(def("dailycap", "1").budget(Budget.unlimited().perDay(3000, null)).build());
         b.agent(def("toolcrash", "1").tool("ship_parcel").tool("reserve_stock").build());
         b.agent(def("fallback", "1").model("flaky", "steady")
                 .modelRetries(new RetryPolicy(2, Duration.ofMillis(10), Duration.ofMillis(20))).build());
@@ -247,6 +249,8 @@ class AgentSessionTest {
         CompletionStage<TurnResult> f = runtime.agents().ask("refunder", "big", Json.text("Refund A1"),
                 AskOptions.defaults().onApprovalPending(pending::add));
         waitUntil(Duration.ofSeconds(5), () -> !pending.isEmpty());
+        waitUntil(Duration.ofSeconds(5), () -> await(runtime.tasks().pending("finance")).stream()
+                .anyMatch(t -> t.task().taskId().equals(pending.get(0).taskId())));
         List<PendingTask> tasks = await(runtime.tasks().pending("finance"));
         PendingTask task = tasks.stream().filter(t -> t.task().taskId().equals(pending.get(0).taskId())).findFirst().orElseThrow();
         assertThat(task.task().kind()).isEqualTo(HumanTask.Kind.APPROVAL);
@@ -299,6 +303,7 @@ class AgentSessionTest {
         CompletionStage<TurnResult> f = runtime.agents().ask("proposer", "p1", Json.text("refund"),
                 AskOptions.defaults().onApprovalPending(pending::add));
         waitUntil(Duration.ofSeconds(5), () -> !pending.isEmpty());
+        waitUntil(Duration.ofSeconds(5), () -> !await(runtime.tasks().pending("ops")).isEmpty());
         PendingTask t = await(runtime.tasks().pending("ops")).get(0);
         assertThat(t.task().kind()).isEqualTo(HumanTask.Kind.PROPOSAL);
         assertThat(await(runtime.tasks().decide(t.task().taskId(), Decision.approve("dan"))).accepted()).isFalse();
@@ -335,6 +340,45 @@ class AgentSessionTest {
         assertThat(third.failureKind()).isEqualTo("BUDGET");
         assertThat(controlEvents).anyMatch(e -> e.kind().equals("BudgetExceeded") && e.source().contains("budgeted"));
         assertThat(count(events("budgeted", "s1"), SessionEvent.BudgetExceeded.class)).isEqualTo(1);
+        // The spend budget holds: each reply was cut to what the budget had left.
+        BigDecimal spent = events("budgeted", "s1").stream().filter(e -> e instanceof SessionEvent.ModelCallFinished)
+                .map(e -> ((SessionEvent.ModelCallFinished) e).cost()).reduce(BigDecimal.ZERO, BigDecimal::add);
+        assertThat(spent).isLessThanOrEqualTo(new BigDecimal("0.5"));
+    }
+
+    @Test
+    void aSessionTokenBudgetIsNeverExceeded() {
+        script("capped", r -> reply(r, "x".repeat(4000)));
+        TurnResult last = null;
+        for (int i = 0; i < 10; i++) {
+            last = await(runtime.agents().ask("capped", "c1", "tell me everything " + i));
+            if (!last.completed()) break;
+        }
+        assertThat(last.completed()).isFalse();
+        assertThat(last.failureKind()).isEqualTo("BUDGET");
+        long used = events("capped", "c1").stream().filter(e -> e instanceof SessionEvent.ModelCallFinished)
+                .mapToLong(e -> ((SessionEvent.ModelCallFinished) e).inputTokens() + ((SessionEvent.ModelCallFinished) e).outputTokens())
+                .sum();
+        assertThat(used).isPositive().isLessThanOrEqualTo(600);
+    }
+
+    @Test
+    void aDailyBudgetHoldsWhenSessionsRunAtOnce() {
+        script("dailycap", r -> reply(r, "y".repeat(4000)));
+        List<CompletableFuture<TurnResult>> asks = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            asks.add(runtime.agents().ask("dailycap", "dc" + i, "hello " + i).toCompletableFuture());
+        }
+        List<TurnResult> results = asks.stream().map(f -> await(f)).toList();
+        long used = 0;
+        for (int i = 0; i < 12; i++) {
+            used += events("dailycap", "dc" + i).stream().filter(e -> e instanceof SessionEvent.ModelCallFinished)
+                    .mapToLong(e -> ((SessionEvent.ModelCallFinished) e).inputTokens() + ((SessionEvent.ModelCallFinished) e).outputTokens())
+                    .sum();
+        }
+        assertThat(results).anyMatch(TurnResult::completed);
+        assertThat(results).anyMatch(r -> "BUDGET".equals(r.failureKind()));
+        assertThat(used).isLessThanOrEqualTo(3000);
     }
 
     @Test
@@ -391,6 +435,9 @@ class AgentSessionTest {
         waitUntil(Duration.ofSeconds(5), () -> !pending.isEmpty());
         assertThat(gateOnce.calls).hasSize(gateCalls + 1);  // not called again
         assertThat(modelCalls.get()).isEqualTo(1);          // the recorded answer was read, not re-asked
+        // The inbox is updated by the task entity, so it can lag the callback by a moment.
+        waitUntil(Duration.ofSeconds(5), () -> await(runtime.tasks().pending("operator")).stream()
+                .anyMatch(t -> t.task().taskId().equals(pending.get(0).taskId())));
         PendingTask task = await(runtime.tasks().pending("operator")).stream()
                 .filter(t -> t.task().taskId().equals(pending.get(0).taskId())).findFirst().orElseThrow();
         assertThat(task.task().kind()).isEqualTo(HumanTask.Kind.OUTCOME_UNKNOWN);

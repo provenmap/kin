@@ -73,7 +73,8 @@ public final class Workflows {
      */
     public CompletionStage<Integer> start(String workflowId, String instanceId, JsonNode input, StartOptions options) {
         return instance(instanceId).<WorkflowCommand.StartAck>ask(r -> new WorkflowCommand.Start(workflowId,
-                        options.version(), input, options.subjectId(), null, options.agentOverrides(), r), svc.askTimeout)
+                        options.version(), input, options.subjectId(), null, options.agentOverrides(), r, options.startedBy(), null),
+                        svc.askTimeout)
                 .thenApply(ack -> {
                     if (!ack.accepted()) throw new StartRefused(ack.message());
                     return ack.version();
@@ -127,11 +128,27 @@ public final class Workflows {
                 null, error, r), svc.askTimeout).thenApply(a -> new Tasks.DecisionResult(a.accepted(), a.message()));
     }
 
-    /** Publishes a domain event to the workflow steps waiting for it. Returns how many were waiting. */
+    /**
+     * Publishes a domain event to the workflow steps waiting for it, then to the event triggers for its type.
+     * Returns how many steps were waiting. Publishing the same event again is safe: a trigger's instance id
+     * comes from the event, so the second start finds the instance already started.
+     */
     public CompletionStage<Integer> publishEvent(String eventType, String correlationKey, JsonNode payload) {
         return svc.sharding().entityRefFor(EventWaitEntity.TYPE_KEY, eventType + "|" + correlationKey)
                 .<EventWaitEntity.Delivered>ask(r -> new EventWaitEntity.Publish(payload, r), svc.askTimeout)
-                .thenApply(EventWaitEntity.Delivered::waiters);
+                .thenCompose(d -> svc.triggers.onEvent(eventType, correlationKey, payload).thenApply(x -> d.waiters()));
+    }
+
+    /** The spec an instance runs: the published version it started on, or the plan it was given. */
+    public CompletionStage<JsonNode> specOf(String instanceId) {
+        return instance(instanceId).<WorkflowCommand.SpecJson>ask(WorkflowCommand.GetSpec::new, svc.askTimeout)
+                .thenApply(WorkflowCommand.SpecJson::spec);
+    }
+
+    /** A schedule trigger's runs so far and when the next is due. */
+    public CompletionStage<io.durableagents.trigger.internal.ScheduleEntity.State> schedule(String triggerName) {
+        return svc.sharding().entityRefFor(io.durableagents.trigger.internal.ScheduleEntity.TYPE_KEY, triggerName)
+                .ask(io.durableagents.trigger.internal.ScheduleEntity.Get::new, svc.askTimeout);
     }
 
     public CompletionStage<Tasks.DecisionResult> cancel(String instanceId, String by, String reason) {

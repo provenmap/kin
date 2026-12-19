@@ -61,6 +61,7 @@
     recentArrivals: new Set(),
     allTurns: false,        // Sessions tab: draw every turn of the path, not only the last three
     wfPath: null,           // {wf, nodeId, stepKey}: the agent step whose path shows under the workflow graph
+    wfExtra: { holders: {}, plans: {} }, // from the workflow's events: who holds each task node, the plan each plan node runs
   };
 
   // ---------------------------------------------------------------- tabs
@@ -75,6 +76,7 @@
     if (name === 'replay') { loadReplays(); fillTargets(); }
     if (name === 'sessions') loadSessions();
     if (name === 'workflows') loadWorkflows();
+    if (name === 'participants') loadParticipants();
     location.hash = name;
   }
 
@@ -155,6 +157,7 @@
       if (a.data && a.data.nodeId) ping(a.data.nodeId);
     }
     if (a.entityType === 'session' && a.entityId === state.selectedSession) refreshSession();
+    if (state.tab === 'participants' && ['robot', 'participant', 'inbox', 'trigger'].includes(a.entityType)) refreshParticipants();
     if (a.kind === 'EntityStarted' || a.kind === 'EntityStopped') refreshCluster();
     else if (state.tab === 'cluster') renderCluster();
   }
@@ -220,7 +223,17 @@
     badge.className = 'badge ' + ({ COMPLETED: 'ok', RUNNING: 'run', COMPENSATING: 'warn', FAILED: 'bad', CANCELLED: 'bad' }[s.status] || '');
     const node = state.entityNode.get(`workflow/${id}`);
     $('#wf-meta').textContent = [s.workflowId && `${s.workflowId} v${s.version}`, s.startedAt && `started ${time(s.startedAt)}`,
-      s.finishedAt && `took ${took(s.startedAt, s.finishedAt)}`, node && `on ${shortNode(node)}`].filter(Boolean).join(' · ');
+      s.finishedAt && `took ${took(s.startedAt, s.finishedAt)}`, node && `on ${shortNode(node)}`,
+      s.startedBy && `started by ${s.startedBy}`].filter(Boolean).join(' · ');
+    const parent = /^(.*)~([^~]+?)(~v\d+)?$/.exec(id);
+    const back = $('#wf-parent');
+    if (back) back.remove();
+    if (parent && s.startedBy && s.startedBy.startsWith('plan:')) {
+      $('#wf-meta').after(el('button', { id: 'wf-parent', class: 'link', type: 'button', text: `back to ${parent[1]}`,
+        onclick: () => selectWorkflow(parent[1]) }));
+    }
+    await loadWfExtra(id, s);
+    if (state.selectedWf !== id) return;
     const fail = $('#wf-failure');
     fail.hidden = !s.failure;
     fail.textContent = s.failure ? `${s.failureKind}: ${s.failure}` : '';
@@ -228,6 +241,33 @@
     renderSteps(s);
     if (state.wfPath && state.wfPath.wf === id) loadStepPath();
     else $('#wf-path-box').hidden = true;
+  }
+
+  /** Who holds each task node and which plan each plan node runs, read from the workflow's own events. */
+  async function loadWfExtra(id, s) {
+    const extra = { holders: {}, plans: {} };
+    const hasTyped = (s.steps || []).some((x) => x.type === 'task' || x.type === 'plan');
+    if (hasTyped) {
+      try {
+        const events = await api(`api/workflows/${encodeURIComponent(id)}/events`);
+        const nodeOf = Object.fromEntries((s.steps || []).map((x) => [x.stepKey, x.nodeId]));
+        for (const e of events) {
+          const nodeId = nodeOf[e.stepKey];
+          if (!nodeId) continue;
+          if (e.type === 'TaskAssigned') extra.holders[nodeId] = e.participant;
+          if (e.type === 'TaskDeclined') extra.holders[nodeId] = null;
+          if (e.type === 'PlanAccepted') {
+            extra.plans[nodeId] = { version: e.planVersion, child: `${id}~${e.stepKey}${e.planVersion > 1 ? '~v' + e.planVersion : ''}` };
+          }
+          if (e.type === 'PlanProposed' && e.needsApproval) extra.plans[nodeId] = { version: e.planVersion, child: null, waiting: true };
+        }
+      } catch (err) { console.warn(err); }
+    }
+    state.wfExtra = extra;
+  }
+  function holderText(h) {
+    if (!h) return '';
+    return h.startsWith('role|') ? `in ${h.slice(5)} inbox` : h;
   }
 
   function selectAgentStep(nodeId, stepKey) {
@@ -270,6 +310,8 @@
     tb.replaceChildren(...(s.steps || []).map((st) => el('tr', st.type === 'agent'
         ? { class: 'clickable' + (state.wfPath && state.wfPath.stepKey === st.stepKey ? ' sel' : ''), title: 'Show the path the agent took',
             onclick: () => selectAgentStep(st.nodeId, st.stepKey) }
+        : st.type === 'plan' && state.wfExtra.plans[st.nodeId] && state.wfExtra.plans[st.nodeId].child
+        ? { class: 'clickable', title: 'Open the plan this step runs', onclick: () => selectWorkflow(state.wfExtra.plans[st.nodeId].child) }
         : {},
       el('td', { class: 'mono', text: st.stepKey }),
       el('td', { class: 'mono', text: st.nodeId }),
@@ -279,7 +321,8 @@
       el('td', { class: 'num', text: st.attempt }),
       el('td', { class: 'mono', text: time(st.startedAt) }),
       el('td', { class: 'mono', text: took(st.startedAt, st.finishedAt) }),
-      el('td', { text: st.message || '' }))));
+      el('td', { text: [st.message, st.type === 'task' && state.wfExtra.holders[st.nodeId]
+        ? '→ ' + holderText(state.wfExtra.holders[st.nodeId]) : ''].filter(Boolean).join(' · ') }))));
   }
   const stepBadge = (status) => ({ FINISHED: 'ok', STARTED: 'run', FAILED: 'bad', RETRYING: 'warn', OUTCOME_UNKNOWN: 'warn' }[status] || '');
 
@@ -291,7 +334,7 @@
       states[st.nodeId] = { FINISHED: 'finished', STARTED: 'running', FAILED: 'failed', RETRYING: 'retrying',
         OUTCOME_UNKNOWN: 'waiting' }[st.status] || states[st.nodeId];
     }
-    const waitingTypes = new Set(['human', 'external', 'timer', 'event', 'subflow']);
+    const waitingTypes = new Set(['human', 'task', 'external', 'timer', 'event', 'subflow', 'plan']);
     const byId = Object.fromEntries(spec.nodes.map((n) => [n.id, n]));
     for (const p of s.active || []) {
       const n = byId[p.nodeId];
@@ -464,15 +507,21 @@
       const p = pos[n.id];
       if (!p) continue;
       const agentStep = n.type === 'agent';
+      const plan = n.type === 'plan' ? state.wfExtra.plans[n.id] : null;
       const picked = agentStep && state.wfPath && state.wfPath.nodeId === n.id;
-      const g = sv('g', { class: `g-node ${states[n.id]}${agentStep ? ' clickable' : ''}${picked ? ' selected' : ''}`,
+      const clickable = agentStep || (plan && plan.child);
+      const g = sv('g', { class: `g-node ${states[n.id]}${clickable ? ' clickable' : ''}${picked ? ' selected' : ''}`,
         transform: `translate(${p.x},${p.y})`, 'data-node': n.id });
       if (agentStep) g.addEventListener('click', () => selectAgentStep(n.id, null));
+      if (plan && plan.child) g.addEventListener('click', () => selectWorkflow(plan.child));
       g.append(sv('rect', { width: W, height: H, rx: 9 }));
       const t = sv('text', { x: 10, y: 15, class: 't' });
       t.textContent = n.type + (detailOf(n) ? ' · ' + detailOf(n) : '');
       const name = sv('text', { x: 10, y: 33 });
       name.textContent = trim(n.name || n.id, 21);
+      const holder = n.type === 'task' ? state.wfExtra.holders[n.id] : null;
+      if (holder) name.textContent = trim('→ ' + holderText(holder), 24);
+      if (plan) name.textContent = plan.waiting ? `plan v${plan.version}: awaiting approval` : `plan v${plan.version} · open ▸`;
       const id = sv('text', { x: W - 8, y: 15, class: 'n', 'text-anchor': 'end' });
       const attempts = (s.steps || []).filter((x) => x.nodeId === n.id).reduce((m, x) => Math.max(m, x.attempt || 0), 0);
       id.textContent = attempts > 1 ? `try ${attempts}` : '';
@@ -493,7 +542,8 @@
   }
   const trim = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
   function detailOf(n) {
-    return trim(n.agent || n.tool || n.role || n.system || n.event || n.workflow || n.duration || '', 14);
+    return trim(n.agent || n.tool || (n.assignTo && n.assignTo.capability) || n.role || n.system || n.event || n.workflow
+      || n.duration || '', 14);
   }
   function ping(nodeId) {
     const g = document.querySelector(`#wf-graph g[data-node="${CSS.escape(nodeId)}"]`);
@@ -1013,6 +1063,49 @@
   }
 
   // ---------------------------------------------------------------- start
+  // ---------------------------------------------------------------- participants
+  const refreshParticipants = debounce(() => loadParticipants(), 400);
+  const ago = (iso) => {
+    if (!iso) return '';
+    const s = Math.max(0, Math.round((Date.now() - new Date(iso)) / 1000));
+    return s < 60 ? `${s} s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
+  };
+  const presenceBadge = (p) => el('span', { class: 'badge ' + ({ AVAILABLE: 'ok', BUSY: 'run', AWAY: 'warn', OFFLINE: 'bad' }[p] || ''), text: p });
+  async function loadParticipants() {
+    let d;
+    try { d = await api('api/participants'); } catch (e) { console.warn(e); return; }
+    $('#p-people tbody').replaceChildren(...d.people.map((p) => el('tr', {},
+      el('td', { class: 'mono', text: p.id }), el('td', { text: p.name || '' }),
+      el('td', {}, presenceBadge(p.presence)), el('td', { class: 'num', text: p.open }),
+      el('td', { text: (p.capabilities || []).join(', ') }))));
+    $('#p-agents tbody').replaceChildren(...d.agents.map((p) => el('tr', {},
+      el('td', { class: 'mono', text: p.id }), el('td', {}, presenceBadge(p.presence)),
+      el('td', { text: (p.capabilities || []).join(', ') }))));
+    $('#p-robots tbody').replaceChildren(...d.robots.map((r) => {
+      const st = r.state || {};
+      const where = st.x != null ? `x ${Number(st.x).toFixed(1)}, y ${Number(st.y).toFixed(1)}, battery ${st.battery}%` : '';
+      const actions = el('td', {});
+      if (d.demoMode) {
+        actions.append(el('button', { class: 'link', type: 'button', text: 'fault', title: 'Its current or next task faults',
+          onclick: () => fetch('api/demo/robot-fault', { method: 'POST', body: JSON.stringify({ robotId: r.id.slice(6) }) }).then(refreshParticipants) }),
+        ' ',
+        el('button', { class: 'link', type: 'button', text: r.online === false ? 'reconnect' : 'disconnect',
+          onclick: () => fetch('api/demo/robot-connection', { method: 'POST',
+            body: JSON.stringify({ robotId: r.id.slice(6), online: r.online === false }) }).then(refreshParticipants) }));
+      }
+      return el('tr', {},
+        el('td', { class: 'mono', text: r.id }), el('td', {}, presenceBadge(r.presence)),
+        el('td', { class: 'mono', text: r.task ? `${r.task} (${r.taskStatus})` : '' }),
+        el('td', { text: (r.stale ? 'stale · ' : '') + ago(r.stateAt) }),
+        el('td', { text: where }),
+        el('td', { text: (r.capabilities || []).join(', ') }), actions);
+    }));
+    $('#p-triggers tbody').replaceChildren(...d.triggers.map((t) => el('tr', {},
+      el('td', { class: 'mono', text: t.name }), el('td', { text: t.on }), el('td', { text: t.target }),
+      el('td', { class: 'num', text: t.runs != null ? t.runs + (t.skipped ? ` (${t.skipped} skipped)` : '') : '' }),
+      el('td', { class: 'mono', text: t.next ? time(t.next) : '' }))));
+  }
+
   async function start() {
     try {
       const info = await api('api/info');
@@ -1027,8 +1120,9 @@
     } catch (e) { console.warn(e); }
     connect();
     const first = (location.hash || '#workflows').slice(1);
-    showTab(['workflows', 'cluster', 'sessions', 'replay'].includes(first) ? first : 'workflows');
+    showTab(['workflows', 'cluster', 'sessions', 'participants', 'replay'].includes(first) ? first : 'workflows');
     setInterval(() => { if (state.tab === 'cluster') loadCluster(); }, 2500);
+    setInterval(() => { if (state.tab === 'participants') loadParticipants(); }, 3000);
   }
   start();
 })();

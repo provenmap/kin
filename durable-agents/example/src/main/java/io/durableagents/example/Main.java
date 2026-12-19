@@ -22,6 +22,13 @@ import io.durableagents.mcp.HttpMcpTransport;
 import io.durableagents.model.ModelGateway;
 import io.durableagents.model.PriceTable;
 import io.durableagents.model.RoutingModelGateway;
+import io.durableagents.participant.AssignmentPolicy;
+import io.durableagents.participant.Capability;
+import io.durableagents.participant.Person;
+import io.durableagents.participant.StaticPersonDirectory;
+import io.durableagents.robot.RobotInfo;
+import io.durableagents.robot.SimulatedFleet;
+import io.durableagents.trigger.Trigger;
 import io.durableagents.postgres.DurableAgentsSchema;
 import io.durableagents.postgres.DevPostgres;
 import io.durableagents.postgres.PostgresPayloadStore;
@@ -59,9 +66,16 @@ import java.util.concurrent.atomic.AtomicReference;
  * The Durable Agents example: a returns desk.
  *
  * <ul>
- *   <li>Two agents: {@code returns-classifier} (structured output; chooses its own checks with read-only tools) and {@code returns-assistant} (tools, approval above a limit)</li>
- *   <li>One workflow, {@code return-request}: agent step, decision, human review, tool with compensation, parallel
- *       branches, an MCP tool, an external carrier, an event and a timer</li>
+ *   <li>Four agents: {@code returns-classifier} (structured output; chooses its own checks with read-only tools),
+ *       {@code returns-assistant} (tools, approval above a limit), {@code returns-planner} (writes the plan for a
+ *       wrong item) and {@code refund-approver} (takes the desk's review when {@code --autonomy} allows it)</li>
+ *   <li>Workflow {@code return-request}: agent step, decision, a task node given to a person on the returns desk,
+ *       a plan node, tool with compensation, parallel branches, an MCP tool, an external carrier, an event, a task
+ *       node given to a robot, and a timer</li>
+ *   <li>Workflow {@code stock-check}, started every two minutes by a schedule trigger; {@code return-request} is also
+ *       started by a {@code return-requested} event trigger</li>
+ *   <li>Participants: three demo people (a static person directory), the agents' capabilities, and five simulated
+ *       shelving robots</li>
  *   <li>MCP: the warehouse's tools are served from an MCP endpoint and used through the MCP client</li>
  *   <li>Postgres: an embedded server, started by the example, holds the journal and the payloads</li>
  *   <li>The dev viewer at http://127.0.0.1:8090/</li>
@@ -75,7 +89,8 @@ public final class Main {
     static final String SYSTEM_NAME = "durable-agents-example";
 
     record Options(int nodes, int viewerPort, int mcpPort, int seedPort, Duration rate, boolean traffic,
-                   boolean autoReview, boolean worker, int index, int dbPort, long parentPid, boolean demo) {}
+                   boolean autoReview, boolean worker, int index, int dbPort, long parentPid, boolean demo,
+                   boolean autonomy) {}
 
     public static void main(String[] args) throws Exception {
         Options o = parse(args);
@@ -88,7 +103,7 @@ public final class Main {
         int nodes = 1, viewerPort = 8090, mcpPort = 8091, seedPort = 0, index = 1, dbPort = 0;
         long parentPid = 0;
         Duration rate = Duration.ofSeconds(6);
-        boolean traffic = true, autoReview = true, worker = false, demo = false;
+        boolean traffic = true, autoReview = true, worker = false, demo = false, autonomy = false;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--cluster" -> nodes = Integer.parseInt(args[++i]);
@@ -99,6 +114,7 @@ public final class Main {
                 case "--no-traffic" -> traffic = false;
                 case "--no-auto-review" -> autoReview = false;
                 case "--demo" -> demo = true;
+                case "--autonomy" -> autonomy = true;
                 case "--worker" -> worker = true;
                 case "--index" -> index = Integer.parseInt(args[++i]);
                 case "--db-port" -> dbPort = Integer.parseInt(args[++i]);
@@ -106,12 +122,13 @@ public final class Main {
                 case "--help", "-h" -> {
                     System.out.println("""
                             Usage: run-example.sh [--cluster N] [--rate SECONDS] [--no-traffic] [--no-auto-review] [--demo]
-                                                  [--viewer-port 8090] [--mcp-port 8091]
+                                                  [--autonomy] [--viewer-port 8090] [--mcp-port 8091]
                               --cluster N        run N nodes (this one and N-1 worker JVMs); turns on demo mode
                               --rate SECONDS     start a return request this often (default 6)
                               --no-traffic       start nothing; drive it yourself
                               --no-auto-review   leave human tasks open
                               --demo             show the "stop node" button even with one node
+                              --autonomy         let the refund-approver agent take the desk's review up to 70
                             Model: DURABLE_AGENTS_MODEL=ollama:llama3.2 or openai:gpt-4o-mini (needs OPENAI_API_KEY);
                                    without it the example uses a built-in demo model.""");
                     System.exit(0);
@@ -120,7 +137,7 @@ public final class Main {
             }
         }
         return new Options(nodes, viewerPort, mcpPort, seedPort, rate, traffic, autoReview, worker, index, dbPort,
-                parentPid, demo || nodes > 1);
+                parentPid, demo || nodes > 1, autonomy);
     }
 
     // ------------------------------------------------------------------------------------------------
@@ -167,21 +184,27 @@ public final class Main {
         new McpHttpEndpoint(mcp, auth).bind(system, "127.0.0.1", o.mcpPort()).toCompletableFuture().get(10, TimeUnit.SECONDS);
 
         // Workers first, so every node runs sharding before the first entity is used.
-        for (int i = 2; i <= o.nodes(); i++) workers.add(startWorker(i, seedPort, pg.port(), o.mcpPort(), mcpToken));
+        for (int i = 2; i <= o.nodes(); i++) workers.add(startWorker(i, seedPort, pg.port(), o.mcpPort(), mcpToken, o.autonomy()));
         AtomicReference<DurableAgents> ref = new AtomicReference<>();
-        DurableAgents runtime = buildLayer(system, o.mcpPort(), mcpToken, ref);
+        DurableAgents runtime = buildLayer(system, o.mcpPort(), mcpToken, ref, o.autonomy(), true);
         if (o.nodes() > 1) waitForWorkers(system, o.nodes() - 1, Duration.ofSeconds(120), log);
 
-        PublishResult published = runtime.workflows().publish(readSpec(), "example").toCompletableFuture().get(10, TimeUnit.SECONDS);
-        if (!published.published()) throw new IllegalStateException("The example workflow is not valid: " + published.validation());
-        log.info("Published workflow return-request v{} ({})", published.version(), published.validation());
+        for (String spec : List.of("return-request", "stock-check")) {
+            PublishResult published = runtime.workflows().publish(readSpec(spec), "example").toCompletableFuture().get(10, TimeUnit.SECONDS);
+            if (!published.published()) throw new IllegalStateException("Workflow " + spec + " is not valid: " + published.validation());
+            log.info("Published workflow {} v{} ({})", spec, published.version(), published.validation());
+        }
 
         DevViewer.start(runtime, new DevViewer.Options("127.0.0.1", o.viewerPort(), o.demo(), "Returns desk"))
                 .toCompletableFuture().get(10, TimeUnit.SECONDS);
 
 
+        // The demo's people are signed in from the start. A real app sets presence from its own login and idle state.
+        for (Person p : PEOPLE.all()) {
+            runtime.directory().setPresence(p.participantId(), io.durableagents.participant.Presence.State.AVAILABLE);
+        }
         Traffic traffic = new Traffic(runtime);
-        if (o.autoReview()) traffic.startReviewer(Duration.ofSeconds(6));
+        if (o.autoReview()) traffic.startReviewer(Duration.ofSeconds(6), PEOPLE.all());
         if (o.traffic()) traffic.startReturns(o.rate());
 
         String model = modelName();
@@ -191,7 +214,8 @@ public final class Main {
         System.out.println("  MCP endpoint: http://127.0.0.1:" + o.mcpPort() + "/mcp (warehouse tools; bearer token required)");
         System.out.println("  Postgres:     localhost:" + pg.port() + " (embedded, removed on exit)");
         System.out.println("  Model:        " + model + (model.startsWith("demo") ? " (built in; set DURABLE_AGENTS_MODEL to use a real one)" : ""));
-        if (o.demo()) System.out.println("  Demo mode:    the Cluster tab can stop a worker node mid-workflow.");
+        if (o.demo()) System.out.println("  Demo mode:    the Cluster tab can stop a worker node mid-workflow; the Participants tab can fault a robot.");
+        System.out.println("  Autonomy:     " + (o.autonomy() ? "the refund-approver agent takes reviews up to 70" : "people only (add --autonomy to let an agent take small reviews)"));
         System.out.println("  Press Ctrl+C to stop.");
         System.out.println();
         Thread.currentThread().join();
@@ -201,12 +225,13 @@ public final class Main {
     // Worker nodes
     // ------------------------------------------------------------------------------------------------
 
-    static Process startWorker(int index, int seedPort, int dbPort, int mcpPort, String mcpToken) throws IOException {
+    static Process startWorker(int index, int seedPort, int dbPort, int mcpPort, String mcpToken, boolean autonomy) throws IOException {
         String java = ProcessHandle.current().info().command().orElse("java");
         List<String> cmd = new ArrayList<>(List.of(java, "-Xmx384m", "-Dnode=node-" + index, "-cp",
                 System.getProperty("java.class.path"), Main.class.getName(), "--worker", "--index", String.valueOf(index),
                 "--seed-port", String.valueOf(seedPort), "--db-port", String.valueOf(dbPort),
                 "--mcp-port", String.valueOf(mcpPort), "--parent-pid", String.valueOf(ProcessHandle.current().pid())));
+        if (autonomy) cmd.add("--autonomy");
         ProcessBuilder pb = new ProcessBuilder(cmd).inheritIO();
         pb.environment().put("DURABLE_AGENTS_EXAMPLE_MCP_TOKEN", mcpToken);
         return pb.start();
@@ -221,7 +246,7 @@ public final class Main {
         ActorSystem<Void> system = ActorSystem.create(Behaviors.empty(), SYSTEM_NAME, nodeConfig(0, o.seedPort(), db));
         awaitUp(system);
         String token = System.getenv("DURABLE_AGENTS_EXAMPLE_MCP_TOKEN");
-        buildLayer(system, o.mcpPort(), token, new AtomicReference<>());
+        buildLayer(system, o.mcpPort(), token, new AtomicReference<>(), o.autonomy(), false);
         // Registered last: the first node waits for it, so it knows this node's sharding has started.
         DemoNode.install(system, true);
         log.info("Worker node {} joined the cluster", o.index());
@@ -232,8 +257,20 @@ public final class Main {
     // What every node runs
     // ------------------------------------------------------------------------------------------------
 
-    static DurableAgents buildLayer(ActorSystem<?> system, int mcpPort, String mcpToken, AtomicReference<DurableAgents> ref)
-            throws Exception {
+    /** The returns desk. Made up for the demo; only their ids reach the journal. */
+    static final StaticPersonDirectory PEOPLE = StaticPersonDirectory.of(
+            new Person("asha", "Asha (returns desk)", List.of(Capability.of("approve-refund", Json.object().put("maxAmount", 80))), "desk"),
+            new Person("ben", "Ben (returns desk)", List.of(Capability.of("approve-refund", Json.object().put("maxAmount", 150))), "desk"),
+            new Person("chen", "Chen (returns lead)", List.of(Capability.of("approve-refund", Json.object().put("maxAmount", 1000)),
+                    Capability.of("returns-lead")), "desk"));
+
+    /**
+     * @param telemetry whether this node's simulated robots report their position. Every node runs a copy of the
+     *                  simulated fleet, so a robot's entity can reach it wherever the entity lives; only the first
+     *                  node's copy reports positions.
+     */
+    static DurableAgents buildLayer(ActorSystem<?> system, int mcpPort, String mcpToken, AtomicReference<DurableAgents> ref,
+                                    boolean autonomy, boolean telemetry) throws Exception {
         ToolRegistry tools = new ToolRegistry().registerAnnotated(new ReturnsTools());
         McpClient warehouse = new McpClient(new HttpMcpTransport(URI.create("http://127.0.0.1:" + mcpPort + "/mcp"),
                 () -> mcpToken, Duration.ofSeconds(30)));
@@ -282,7 +319,34 @@ public final class Main {
                         .tool("issue_refund", ApprovalRule.above("args.amount > limits.refundLimit", "finance"))
                         .budget(Budget.unlimited().perSession(20_000, null))
                         .build())
+                .agent(AgentDefinition.builder("returns-planner", "1")
+                        .prompt("returns-planner", "1", """
+                                You plan how to resolve a return. You get a goal, the order, the node types and tools you                                 may use, and the schema of a plan. Check the order and the stock first, then answer with                                 only the plan as a JSON object: {"start": first node id, "nodes": [...]}. Use only the                                 allowed tools. Every path must end in an end node.""")
+                        .model(model)
+                        .tool("lookup_order")
+                        .tool("warehouse_stock_level")
+                        .outputSchema(Json.parse("""
+                                {"type":"object","required":["start","nodes"],
+                                 "properties":{"start":{"type":"string"},"nodes":{"type":"array"}}}"""))
+                        .build())
+                .agent(AgentDefinition.builder("refund-approver", "1")
+                        .prompt("refund-approver", "1", """
+                                You approve refunds for the returns desk. You get the order id, the amount and the category.                                 Answer with only a JSON object: {"decision": "APPROVE" or "REJECT", "note": one short sentence}.""")
+                        .model(model)
+                        .capability(Capability.of("approve-refund", Json.object().put("maxAmount", 70)))
+                        .outputSchema(Json.parse("""
+                                {"type":"object","required":["decision"],
+                                 "properties":{"decision":{"enum":["APPROVE","REJECT"]},"note":{"type":"string"}}}"""))
+                        .build())
                 .externalTasks("carrier", new Carrier(ref))
+                .people(PEOPLE)
+                // Autonomy is a policy, not a spec change: the same task node goes to a person or to the agent.
+                .assignmentPolicy(autonomy ? AssignmentPolicy.AS_DECLARED : AssignmentPolicy.NO_AGENTS)
+                .trigger(Trigger.onEvent("return-requested").named("return-requested").startWorkflow("return-request")
+                        .instanceId("'return-ev-' & key").input("payload").subject("'customer-of-' & payload.orderId").build())
+                .trigger(Trigger.every(Duration.ofMinutes(2)).named("stock-check").startWorkflow("stock-check")
+                        .missedRuns(Trigger.MissedRuns.SKIP).build())
+                .fleet(SimulatedFleet.TYPE, fleet(telemetry))
                 .start();
         ref.set(runtime);
         return runtime;
@@ -305,8 +369,21 @@ public final class Main {
         return new RoutingModelGateway().route("demo", demo).route("ollama:", real).route("openai:", real);
     }
 
-    static JsonNode readSpec() throws IOException {
-        try (InputStream in = Main.class.getResourceAsStream("/io/durableagents/example/return-request.json")) {
+    /**
+     * Five shelving robots. Each task takes about three seconds of simulated work. A robot with a task is busy, and a
+     * task node finds no robot when all are busy (it then goes to the {@code shelve} role inbox), so the fleet is sized
+     * for the traffic.
+     */
+    static SimulatedFleet fleet(boolean telemetry) {
+        List<RobotInfo> robots = new ArrayList<>();
+        for (String id : List.of("shelf-bot-1", "shelf-bot-2", "shelf-bot-3", "shelf-bot-4", "shelf-bot-5")) {
+            robots.add(new RobotInfo(id, List.of(Capability.of("shelve")), "warehouse"));
+        }
+        return new SimulatedFleet(robots, Duration.ofSeconds(3), telemetry ? Duration.ofSeconds(2) : null);
+    }
+
+    static JsonNode readSpec(String id) throws IOException {
+        try (InputStream in = Main.class.getResourceAsStream("/io/durableagents/example/" + id + ".json")) {
             return Json.parse(new String(in.readAllBytes(), StandardCharsets.UTF_8));
         }
     }

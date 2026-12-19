@@ -1,6 +1,10 @@
 # Plan node: workflows an agent plans at run time
 
-Status: proposal, not built. 2026-12-15.
+Status: built, 2026-12-15, in `durable-agents-core` (`PlanCompiler`, `PlanDiff`, the plan node in the workflow engine), tested in PlanNodeTest and used by the example's `resolve` step. Differences from this proposal:
+
+- On a re-plan, the failed plan's own compensation runs first; the planner is then told which steps had finished.
+- The dev viewer shows a plan as its child instance, one click from the plan node, not drawn beneath the node.
+- Two rules are not enforced: that a plan's expressions read only its input and earlier steps' outputs, and that a plan carries no free text.
 
 Today a workflow's graph is drawn in advance. Agents decide inside steps: an agent step chooses its own tool calls, and a decision node can branch on an agent's output, but every instance follows a route someone drew. This note proposes a **plan node**: an agent writes the steps for this instance, the library checks them, records them, and runs them with the same durability as a drawn graph.
 

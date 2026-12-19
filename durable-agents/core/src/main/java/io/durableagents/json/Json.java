@@ -45,6 +45,14 @@ public final class Json {
         return MAPPER;
     }
 
+    /**
+     * Java null for a missing or JSON-null node. A {@code JsonNode} field that was null comes back from Jackson as a
+     * JSON null node after the message or event crosses a node or the journal, so compare through this.
+     */
+    public static JsonNode orNull(JsonNode node) {
+        return node == null || node.isNull() || node.isMissingNode() ? null : node;
+    }
+
     public static ObjectNode object() {
         return JsonNodeFactory.instance.objectNode();
     }
