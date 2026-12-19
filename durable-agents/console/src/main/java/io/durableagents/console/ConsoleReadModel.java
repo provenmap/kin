@@ -56,6 +56,7 @@ final class ConsoleReadModel {
     /** Today's numbers for one agent type (UTC day). */
     private final java.util.LinkedHashSet<String> sessions = new java.util.LinkedHashSet<>();
     private final Map<String, Long> nodePolicy = new java.util.HashMap<>();
+    private final Map<String, java.util.Set<String>> subjects = new java.util.HashMap<>();
 
     static final class AgentDay {
         LocalDate day = LocalDate.now(ZoneOffset.UTC);
@@ -259,6 +260,10 @@ final class ConsoleReadModel {
             day.roll();
             switch (a.kind()) {
                 case "TurnStarted" -> {
+                    String subject = d.path("subjectId").asText(null);
+                    if (subject != null && !subject.isBlank() && subjects.size() < 50_000) {
+                        subjects.computeIfAbsent(subject, k -> new java.util.LinkedHashSet<>()).add(a.entityId());
+                    }
                     openTurns.put(a.entityId() + "/" + turnId, new Turn(type, sid, turnId, "running", a.at(), null, null, 0, null));
                     changed = true;
                 }
@@ -300,6 +305,12 @@ final class ConsoleReadModel {
     /** Session entity ids ({@code agentType|sessionId}) seen since this node started; for policy previews. */
     synchronized List<String> sessionsSeen() {
         return new ArrayList<>(sessions);
+    }
+
+    /** Sessions ({@code agentType|sessionId}) that had a turn about this data subject since this node started. */
+    synchronized List<String> sessionsOf(String subjectId) {
+        var s = subjects.get(subjectId);
+        return s == null ? List.of() : new ArrayList<>(s);
     }
 
     /** The policy version each node said it applied, by node address. */

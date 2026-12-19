@@ -83,6 +83,16 @@ public final class PostgresPayloadStore implements PayloadStore {
     }
 
     @Override
+    public CompletionStage<Integer> countSubject(String subjectId) {
+        return R2dbc.withConnection(factory, c -> Flux.from(c.createStatement(
+                                "SELECT count(*) AS n FROM durable_agents_payload WHERE subject_id = $1")
+                        .bind("$1", subjectId).execute())
+                .flatMap(r -> Mono.from(r.map((row, meta) -> row.get("n", Long.class))))
+                .reduce(0L, Long::sum)
+                .map(Long::intValue));
+    }
+
+    @Override
     public CompletionStage<Integer> eraseSubject(String subjectId) {
         return R2dbc.withConnection(factory, c -> Flux.from(c.createStatement(
                                 "DELETE FROM durable_agents_payload WHERE subject_id = $1")

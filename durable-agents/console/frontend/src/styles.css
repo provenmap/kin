@@ -264,7 +264,55 @@ blockquote { margin: 0; padding: 8px 14px; border-left: 3px solid var(--line); c
 .history .btn { margin-top: 10px; }
 .nodes { margin-top: -6px; }
 
+/* ---- workflows, participants, audit, data ---- */
+.filters { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; margin: 0 0 12px; }
+.filters label { display: grid; gap: 3px; font-size: 13px; font-weight: 700; color: var(--dim); }
+.filters input, .filters select { min-width: 150px; }
+.sec-big { font-size: 1.2rem; margin: 22px 0 10px; }
+.wf-specs { margin-bottom: 8px; }
+.inline-select { font-size: 13.5px; display: inline-flex; gap: 6px; align-items: center; }
+.inline-select select { font: inherit; }
+.graph-wrap { overflow: auto; background: var(--ground); border-radius: var(--r); padding: 4px; margin: 4px 0 8px; }
+.graph { display: block; }
+.graph .node rect { fill: var(--surface); stroke: var(--line); stroke-width: 1.5; }
+.graph .node[role="button"] { cursor: pointer; }
+.graph .node:focus { outline: none; }
+.graph .node:focus rect, .graph .node.sel rect { stroke: var(--sign); stroke-width: 3; }
+.graph .n-name { font: 700 13px var(--font); fill: var(--ink); }
+.graph .n-type { font: 12px var(--font); fill: var(--dim); }
+.graph .n-mark { font: 700 14px var(--font); }
+.graph .n-diff, .graph .n-err { font: 700 11.5px var(--font); }
+.graph .node.done rect { fill: var(--ok-soft); stroke: var(--ok); } .graph .node.done .n-mark { fill: var(--ok); }
+.graph .node.active rect { fill: var(--sign-soft); stroke: var(--sign); stroke-width: 2.5; } .graph .node.active .n-mark { fill: var(--sign); }
+.graph .node.failed rect { fill: var(--bad-soft); stroke: var(--bad); stroke-width: 2.5; } .graph .node.failed .n-mark { fill: var(--bad); }
+.graph .node.skipped rect, .graph .node.cancelled rect { fill: var(--line-soft); stroke: var(--dim); stroke-dasharray: 4 3; } .graph .node.skipped .n-mark { fill: var(--dim); }
+.graph .node.added rect { stroke: var(--ok); stroke-width: 2.5; stroke-dasharray: 6 3; } .graph .node.added .n-diff { fill: var(--ok); }
+.graph .node.changed rect { stroke: var(--sign); stroke-width: 2.5; } .graph .node.changed .n-diff { fill: var(--sign); }
+.graph .node.invalid rect { fill: var(--bad-soft); stroke: var(--bad); stroke-width: 2.5; } .graph .node.invalid .n-err { fill: var(--bad); }
+.graph .edge path { fill: none; stroke: #8792a2; stroke-width: 1.5; }
+.graph .edge.error path { stroke: var(--bad); stroke-dasharray: 5 4; }
+.graph .edge.undo path { stroke: var(--warn); stroke-dasharray: 2 4; }
+.graph .edge text { font: 11px var(--font); fill: var(--dim); paint-order: stroke; stroke: var(--ground); stroke-width: 4px; }
+.graph .arrow { fill: #8792a2; }
+.spec-edit { width: 100%; font: 12.5px/1.45 var(--mono); padding: 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+.problems { margin: 6px 0; padding-left: 18px; color: var(--bad); font-size: 13.5px; }
+.grid td.note { color: var(--dim); font-size: 13px; max-width: 360px; overflow-wrap: anywhere; }
+.grid td.actions { white-space: nowrap; text-align: right; }
+.grid td.actions .btn + .btn { margin-left: 6px; }
+.grid tr.focus { background: var(--sign-soft); }
+.grid td.caps { font-size: 13px; color: var(--dim); max-width: 300px; }
+.btn.small { padding: 2px 9px; font-size: 12.5px; margin-top: 3px; }
+.mini { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.linkish { font: inherit; background: none; border: 0; padding: 0; color: var(--sign); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; text-align: left; }
+.audit tr.open td { background: var(--sign-soft); }
+.audit tr.details td { background: var(--ground); }
+.before-after { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.instance .facts dd, .data .facts dd { font-size: 1rem; }
+
 @media (max-width: 760px) {
+  .before-after { grid-template-columns: 1fr; }
+  .filters input, .filters select { min-width: 0; width: 100%; }
+  .filters label { flex: 1 1 140px; }
   .policy-layout { grid-template-columns: 1fr; }
   .draft { position: static; }
   .levels { grid-template-columns: 1fr 1fr; }

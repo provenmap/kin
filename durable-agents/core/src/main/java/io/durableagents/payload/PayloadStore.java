@@ -30,4 +30,9 @@ public interface PayloadStore {
 
     /** Deletes every payload of the subject. Returns how many were deleted. */
     CompletionStage<Integer> eraseSubject(String subjectId);
+
+    /** How many payloads the subject has: what {@link #eraseSubject} would delete. -1 when the store cannot tell. */
+    default CompletionStage<Integer> countSubject(String subjectId) {
+        return java.util.concurrent.CompletableFuture.completedFuture(-1);
+    }
 }

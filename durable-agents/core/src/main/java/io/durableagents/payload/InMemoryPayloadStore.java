@@ -51,6 +51,12 @@ public final class InMemoryPayloadStore implements PayloadStore {
         return CompletableFuture.completedFuture(n[0]);
     }
 
+    @Override
+    public CompletionStage<Integer> countSubject(String subjectId) {
+        return CompletableFuture.completedFuture((int) rows.values().stream()
+                .filter(r -> Objects.equals(r.subjectId, subjectId)).count());
+    }
+
     public int size() {
         return rows.size();
     }

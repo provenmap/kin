@@ -48,6 +48,9 @@ final class ConsoleApi extends AllDirectives {
     /** The signed-in principal and their session id (for the CSRF token). */
     record Caller(Principal principal, String sid) {}
 
+    /** An instance with no progress for this long is listed as stuck. */
+    static final Duration STUCK = Duration.ofMinutes(30);
+
     static final class NotFound extends RuntimeException {
         NotFound(String message) {
             super(message);
@@ -185,7 +188,7 @@ final class ConsoleApi extends AllDirectives {
                 if (failed.size() < 10) failed.add(instanceJson(i));
             }
             ArrayNode stuck = out.putArray("stuck");
-            for (var i : model.stuck(Duration.ofMinutes(30))) {
+            for (var i : model.stuck(STUCK)) {
                 if (!gov.may(p, ControlAction.VIEW, Target.instance(i.id(), i.workflowId()))) continue;
                 if (stuck.size() < 10) stuck.add(instanceJson(i));
             }

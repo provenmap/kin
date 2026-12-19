@@ -400,4 +400,127 @@ class ConsoleTest {
             return List.of();
         }
     }
+
+    static String stepOf(String instanceId, String nodeId) throws Exception {
+        return runtime.workflows().status(instanceId).toCompletableFuture().get(5, TimeUnit.SECONDS).active().stream()
+                .filter(p -> p.nodeId().equals(nodeId)).findFirst().orElseThrow().stepKey();
+    }
+
+    static String statusOf(String instanceId) {
+        try {
+            return runtime.workflows().status(instanceId).toCompletableFuture().get(5, TimeUnit.SECONDS).status().name();
+        } catch (Exception e) {
+            return "?";
+        }
+    }
+
+    @Test
+    void operatorsRunWorkflowsFromTheConsoleAndEveryActionIsAudited() throws Exception {
+        User vic = new User().signIn("vic", "pw-v");
+        User pia = new User().signIn("pia", "pw-p");
+        User olu = new User().signIn("olu", "pw-o");
+        User ana = new User().signIn("ana", "pw-a");
+
+        // Publishing checks the spec first; errors name the node.
+        String bad = "{\"schemaVersion\":\"1\",\"id\":\"c-review\",\"start\":\"review\",\"nodes\":[{\"id\":\"review\",\"type\":\"human\",\"role\":\"ops\",\"title\":\"Check it\",\"next\":\"nowhere\"}]}";
+        JsonNode checked = Json.parse(pia.post("api/v1/workflows/validate", "{\"spec\":" + bad + "}").body());
+        assertThat(checked.path("valid").asBoolean()).isFalse();
+        assertThat(checked.path("errors").toString()).contains("review");
+        String good = bad.replace("\"next\":\"nowhere\"}]", "\"next\":\"done\"},{\"id\":\"done\",\"type\":\"end\"}]");
+        assertThat(olu.post("api/v1/workflows/publish", "{\"spec\":" + good + ",\"reason\":\"x\"}").statusCode()).isEqualTo(403);
+        HttpResponse<String> published = pia.post("api/v1/workflows/publish", "{\"spec\":" + good + ",\"reason\":\"First review flow\"}");
+        assertThat(Json.parse(published.body()).path("done").asBoolean()).as(published.body()).isTrue();
+        JsonNode spec = vic.json("api/v1/workflows/c-review");
+        assertThat(spec.path("version").asInt()).isEqualTo(1);
+        assertThat(spec.path("spec").path("nodes").size()).isEqualTo(2);
+
+        for (String id : List.of("w-1", "w-2")) {
+            runtime.workflows().start("c-review", id, Json.object(), io.durableagents.workflow.StartOptions.defaults().subject("cust-" + id))
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+        waitUntil(() -> {
+            try {
+                return vic.json("api/v1/instances?workflow=c-review").path("total").asInt() == 2;
+            } catch (Exception e) {
+                return false;
+            }
+        });
+        assertThat(vic.json("api/v1/workflows").path("workflows").toString()).contains("c-review");
+        assertThat(vic.json("api/v1/instances?workflow=c-review&subject=cust-w-1").path("total").asInt()).isEqualTo(1);
+        assertThat(vic.json("api/v1/instances?status=COMPLETED&workflow=c-review").path("total").asInt()).isZero();
+
+        // The instance page: status, spec, open task, and what the caller may do.
+        waitUntil(() -> {
+            try {
+                return vic.json("api/v1/instances/w-1").path("tasks").size() == 1;
+            } catch (Exception e) {
+                return false;
+            }
+        });
+        JsonNode inst = vic.json("api/v1/instances/w-1");
+        assertThat(inst.path("may").path("cancel").asBoolean()).isFalse();
+        assertThat(inst.path("spec").path("id").asText()).isEqualTo("c-review");
+        assertThat(vic.get("api/v1/instances/nope").statusCode()).isEqualTo(404);
+        String taskId = inst.path("tasks").get(0).path("taskId").asText();
+
+        // Reassign the task, retry and skip the step: each needs a reason.
+        assertThat(olu.post("api/v1/tasks/" + enc(taskId) + "/reassign", "{\"to\":\"p-9\"}").statusCode()).isEqualTo(400);
+        HttpResponse<String> moved = olu.post("api/v1/tasks/" + enc(taskId) + "/reassign", "{\"to\":\"p-9\",\"reason\":\"Sam is out\"}");
+        assertThat(Json.parse(moved.body()).path("done").asBoolean()).as(moved.body()).isTrue();
+        String step = stepOf("w-1", "review");
+        HttpResponse<String> retried = olu.post("api/v1/instances/w-1/retry", "{\"stepKey\":\"" + step + "\",\"reason\":\"Stuck in the inbox\"}");
+        assertThat(Json.parse(retried.body()).path("done").asBoolean()).as(retried.body()).isTrue();
+        HttpResponse<String> skipped = olu.post("api/v1/instances/w-1/skip", "{\"stepKey\":\"" + stepOf("w-1", "review")
+                + "\",\"output\":{\"decision\":\"APPROVE\"},\"reason\":\"Checked on the phone\"}");
+        assertThat(Json.parse(skipped.body()).path("done").asBoolean()).as(skipped.body()).isTrue();
+        waitUntil(() -> statusOf("w-1").equals("COMPLETED"));
+
+        // Cancel: refused without the role, and without a reason.
+        assertThat(vic.post("api/v1/instances/w-2/cancel", "{\"reason\":\"x\"}").statusCode()).isEqualTo(403);
+        assertThat(olu.post("api/v1/instances/w-2/cancel", "{}").statusCode()).isEqualTo(400);
+        assertThat(Json.parse(olu.post("api/v1/instances/w-2/cancel", "{\"reason\":\"Customer withdrew\"}").body()).path("done").asBoolean()).isTrue();
+        waitUntil(() -> statusOf("w-2").equals("CANCELLED"));
+
+        // Participants, triggers and robots are listed.
+        JsonNode parts = vic.json("api/v1/participants");
+        assertThat(parts.has("people")).isTrue();
+        assertThat(parts.has("robots")).isTrue();
+        assertThat(parts.has("triggers")).isTrue();
+
+        // The audit log: search, and CSV export.
+        waitUntil(() -> {
+            try {
+                return ana.json("api/v1/audit?action=CANCEL_WORKFLOW").path("entries").toString().contains("Customer withdrew");
+            } catch (Exception e) {
+                return false;
+            }
+        });
+        JsonNode skips = ana.json("api/v1/audit?action=SKIP_STEP&by=olu");
+        assertThat(skips.path("entries").get(0).path("reason").asText()).isEqualTo("Checked on the phone");
+        HttpResponse<String> csv = ana.get("api/v1/audit.csv?by=olu");
+        assertThat(csv.statusCode()).isEqualTo(200);
+        assertThat(csv.headers().firstValue("content-type").orElse("")).contains("text/csv");
+        assertThat(csv.body()).startsWith("at,by,action,").contains("REASSIGN_TASK").contains("Sam is out");
+        assertThat(ConsoleOps.cell("=HYPERLINK(1)")).isEqualTo("'=HYPERLINK(1)");
+        assertThat(ConsoleOps.cell("a,b")).isEqualTo("\"a,b\"");
+
+        // Erasure: the preview needs the admin role and lists what goes; the erase needs the typed id.
+        runtime.agents().ask("refunder", "e-1", Json.text("refund E1 5"),
+                AskOptions.defaults().subject("cust-e").timeout(Duration.ofMinutes(1))).toCompletableFuture().get(20, TimeUnit.SECONDS);
+        assertThat(olu.get("api/v1/subjects/cust-e/preview").statusCode()).isEqualTo(403);
+        waitUntil(() -> {
+            try {
+                return ana.json("api/v1/subjects/cust-e/preview").path("sessions").toString().contains("refunder|e-1");
+            } catch (Exception e) {
+                return false;
+            }
+        });
+        JsonNode preview = ana.json("api/v1/subjects/cust-e/preview");
+        assertThat(preview.path("payloads").asInt()).isGreaterThan(0);
+        assertThat(ana.post("api/v1/subjects/cust-e/erase", "{\"confirmation\":\"cust-x\",\"reason\":\"Customer asked\"}").statusCode()).isEqualTo(400);
+        HttpResponse<String> erased = ana.post("api/v1/subjects/cust-e/erase", "{\"confirmation\":\"cust-e\",\"reason\":\"Customer asked\"}");
+        assertThat(Json.parse(erased.body()).path("done").asBoolean()).as(erased.body()).isTrue();
+        assertThat(ana.json("api/v1/subjects/cust-e/preview").path("payloads").asInt()).isZero();
+        assertThat(ana.json("api/v1/subjects/cust-w-1/preview").path("instances").toString()).contains("w-1");
+    }
 }

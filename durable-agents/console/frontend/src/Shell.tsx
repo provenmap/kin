@@ -8,6 +8,10 @@ import { Home } from './pages/Home';
 import { Approvals } from './pages/Approvals';
 import { Agents } from './pages/Agents';
 import { Policies } from './pages/Policies';
+import { Specs, Workflows } from './pages/Workflows';
+import { Participants } from './pages/Participants';
+import { Audit } from './pages/Audit';
+import { Data } from './pages/Data';
 
 export type PageProps = { me: Me; route: Route };
 
@@ -18,6 +22,11 @@ export const PAGES: Page[] = [
   { id: 'approvals', label: 'Approvals', key: 'i', component: Approvals },
   { id: 'agents', label: 'Agents', key: 'a', component: Agents },
   { id: 'policies', label: 'Policies', key: 'p', component: Policies },
+  { id: 'workflows', label: 'Workflows', key: 'w', component: Workflows },
+  { id: 'specs', label: 'Workflow specs', key: 's', component: Specs, show: () => false },
+  { id: 'participants', label: 'Participants', key: 'm', component: Participants },
+  { id: 'audit', label: 'Audit log', key: 'l', component: Audit },
+  { id: 'data', label: 'Erase data', key: 'e', component: Data, show: (me) => me.can.admin },
 ];
 
 export function Shell({ me, route, onSignOut }: { me: Me; route: Route; onSignOut: () => void }) {
@@ -57,7 +66,7 @@ export function Shell({ me, route, onSignOut }: { me: Me; route: Route; onSignOu
       <button class="btn ghost" onClick={signOut}>Sign out</button>
     </header>
     <nav id="nav" class="nav" aria-label="Pages">
-      {PAGES.filter((p) => !p.show || p.show(me)).map((p) => <a key={p.id} href={`#/${p.id}`} aria-current={p.id === page.id ? 'page' : undefined}
+      {PAGES.filter((p) => !p.show || p.show(me)).map((p) => <a key={p.id} href={`#/${p.id}`} aria-current={p.id === (page.id === 'specs' ? 'workflows' : page.id) ? 'page' : undefined}
         title={`g then ${p.key}`}>
         {p.label}{p.id === 'approvals' && waiting > 0 && <span class="count" aria-label={`${waiting} waiting for you`}>{waiting}</span>}
       </a>)}

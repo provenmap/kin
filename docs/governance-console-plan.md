@@ -1,6 +1,6 @@
 # Governance console: plan
 
-Status: phase 0 (core) built 2026-12-19; phases 1 and 2 built 2026-12-20. Where the build differs from this plan:
+Status: phase 0 (core) built 2026-12-19; phases 1 to 3 built 2026-12-20. Where the build differs from this plan:
 - The controls are a Java API, `runtime.governance()`. Each method takes a `Principal`, checks its role and scope, requires a reason where the action needs one, and writes an audit entry. The HTTP API and `ConsoleAuth` come with the console module in phase 1.
 - The policy cache gets each new version over a cluster topic, the same way the agent control cache does, and loads the current policy at start. It does not use Distributed Data.
 - The audit log is an `AuditLog` interface. The default keeps one journal entity per day, so it is as durable as the journal and needs no extra table. A search covers at most 92 days.
@@ -31,6 +31,14 @@ Phase 2 (control) built 2026-12-20:
 - **Spread:** each node reports on the activity feed when it takes a newer policy version, and the page says when all nodes that are up have it.
 - **History and revert:** every version with its diff; reverting makes a new version with an old one's settings. Diff lines now name each value even when a whole section is new.
 - Tested in `ConsoleTest`: the agents list and page, the preview's numbers against a recount, Limited to Approve applied with the expected version and refused with a stale one, a small refund then asking, history, revert, pause with a reason shown on the list, and the audit entries. Checked in a browser against the example: a change to autonomy and the refund limit applied and reverted from the history page.
+
+Phase 3 (everything else) built 2026-12-20:
+- **API:** `workflows` (list, one version with the one before, `validate`, `publish`), `instances` (filter by workflow, status, subject, id and age; one instance with its spec, steps and open tasks; `cancel`, `retry`, `skip`), `tasks/{id}/reassign`, `participants` (and robot and trigger controls), `audit` and `audit.csv`, `subjects/{id}/preview` and `erase`.
+- **Workflows:** deviation: the graph is a small component of the console's own (steps laid out by distance from the start), not code shared with the viewer, which is plain JavaScript. It shows step states, the differences from the previous version, and validation problems on their nodes. Instances read from the journal at start have no subject id until they next move, because the instance status does not carry it.
+- **Participants:** people with presence, capabilities and the tasks they hold, each with reassign; robots with the last report and pause or resume. Deviation: "take offline" is the same control as pause, as in the core. Console roles are not shown, because the directory knows capabilities, not console roles.
+- **Audit:** search and CSV export. Cells a spreadsheet would read as a formula get a leading quote mark.
+- **Erasure:** the preview counts the subject's payloads (a new `PayloadStore.countSubject`, in memory and in Postgres) and lists the instances and sessions this console has seen with that subject. Erasing needs the admin role, a reason and the subject id typed out.
+- Tested in `ConsoleTest`: publishing refused with errors that name the node, then published; instance filters; the instance page; reassign, retry and skip, each refused without a reason; cancel refused without the role; participants listed; audit search and CSV; erasure preview refused to an operator, then erase refused with the wrong id and done with the right one. Checked in a browser against the example.
 
 A web console, shipped as a new module `durable-agents-console`. In it, people who run an application built on Durable Agents can:
 - see what needs them
