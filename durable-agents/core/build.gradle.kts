@@ -13,6 +13,7 @@ dependencies {
     api(libs.pekko.stream)
     implementation(libs.pekko.slf4j)
     api(libs.jackson.databind)
+    implementation(libs.jackson.yaml)
     implementation(libs.jsonata)
     implementation(libs.json.schema.validator)
     api(libs.otel.api)

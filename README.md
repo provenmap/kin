@@ -104,7 +104,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 ./gradlew test
 ```
 
-54 tests. The Postgres tests start their own embedded Postgres. Add `--rerun` to run them again when nothing has changed.
+155 tests. The Postgres tests start their own embedded Postgres. Add `--rerun` to run them again when nothing has changed.
 
 | Module | Tests | Covers |
 | --- | --- | --- |
@@ -115,7 +115,12 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 | core: TriggerTest | 5 | An event published twice starts one workflow, an event starts a session, schedules on time with a test clock, missed runs run once or skipped and never fired twice, cron |
 | core: RobotTest | 5 | A task done only when the robot reports done, a fault moves the task to another robot and the work is recorded once, commands queued while offline then sent or expired, a thousand position reports write nothing to the journal, stale state after a restart |
 | core: PlanNodeTest | 7 | A plan recorded once and resumed after a crash without asking the planner again, a plan that breaks the rules sent back then failed, the engine's approval before a refund, compensation of steps a plan ran, re-planning only the remaining work, plan approval with an edited plan checked again, replay reporting the plan difference |
-| core: SerializationTest | 3 | Commands and state that cross nodes keep their null fields null |
+| core: SerializationTest | 6 | Commands and state that cross nodes keep their null fields null |
+| core: AgentCallTest | 13 | Agents calling agents: answers, several calls at once, timeouts, loops and depth, handoff, starting without waiting, picking by capability, spend caps, approval first, a crash during a call |
+| core: SkillsTest | 22 | Skills, profiles and their merge rules, hooks at every point, settings from the policy, on-demand loading, and a skill read from a folder running in an agent with the test kit comparing recorded calls |
+| core: SkillFolderTest | 5 | `SKILL.md` folders from the class path and from disk, skipped scripts and links, every front-matter problem at once, and the skill test kit's scenarios, hooks and problems |
+| core: GovernanceTest | 18 | Roles and scopes on every control, audit entries, reasons, autonomy and revert, stale versions, tool switches, budgets, blocked models, skill settings, rollouts, step retry and skip, paused triggers and robots, a policy change reaching every node of a 3-node cluster |
+| console: ConsoleTest | 4 | Sign-in, CSRF, approvals within scope, policy preview, apply and revert, workflows and erasure, second review and scheduled changes |
 | core: ReplayTest | 6 | Step replay with the same and a different model, run replay divergence, replay writes nothing, expressions |
 | postgres | 2 | Full restart on a new actor system recovers a waiting workflow and its human task; payload write, read and erase |
 | langchain4j | 5 | The gateway against fake LangChain4j models |
@@ -195,7 +200,13 @@ Skills group tools with their instructions and settings. Profiles share skills, 
         .agent(AgentDefinition.builder("assistant", "1").extend("returns-desk").skill("refunds").prompt(...).build())
 ```
 
-Every hook decision is recorded as a `HookApplied` event, and each turn records the skills it ran with. A skill marked `onDemand()` is only listed in the prompt. The model loads it with `use_skill` when a case needs it. See [agent-skills-plan.md](docs/agent-skills-plan.md) and [agent-calls-plan.md](docs/agent-calls-plan.md) for what is built.
+Every hook decision is recorded as a `HookApplied` event, and each turn records the skills it ran with. A skill marked `onDemand()` is only listed in the prompt. The model loads it with `use_skill` when a case needs it. A skill can also be a folder in the layout of Claude's Agent Skills: a `SKILL.md` whose front matter gives the name, version, settings and tools with their approval rules, followed by the instructions, with text files beside it as resources. `SkillFolder.read(path)` or `SkillFolder.fromClasspath("skills/refund-desk")` returns an ordinary `Skill`. Only text is read; scripts in the folder are never run. `SkillTestKit` checks one skill without a model: the instructions with settings filled in, problems such as a condition that does not parse, what each tool call would do under the skill's rules and hooks, scenarios from the folder's `tests/*.json`, and which calls recorded in real sessions a new setting would have treated differently:
+
+```java
+SkillTestKit kit = SkillTestKit.of(SkillFolder.read(Path.of("skills/refund-desk")));
+kit.run(SkillTestKit.scenarios(Path.of("skills/refund-desk/tests"))).assertPassed();
+var calls = kit.settings(Json.object().put("limit", 30)).recorded(runtime, "desk", since, List.of(), 200);
+``` See [agent-skills-plan.md](docs/agent-skills-plan.md) and [agent-calls-plan.md](docs/agent-calls-plan.md) for what is built.
 
 `runtime.governance()` holds the controls people use to run the application. Each one checks the caller's role and scope and writes an audit entry. A policy changed while the cluster runs sets autonomy, approval rules, limits, budgets, tool and model switches, skill settings and rollouts:
 

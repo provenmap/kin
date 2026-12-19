@@ -36,6 +36,7 @@ pekko-http-jackson = { module = "org.apache.pekko:pekko-http-jackson_2.13", vers
 pekko-persistence-r2dbc = { module = "org.apache.pekko:pekko-persistence-r2dbc_2.13", version.ref = "pekko-r2dbc" }
 r2dbc-postgresql = { module = "org.postgresql:r2dbc-postgresql", version.ref = "r2dbc-postgresql" }
 jackson-databind = { module = "com.fasterxml.jackson.core:jackson-databind", version.ref = "jackson" }
+jackson-yaml = { module = "com.fasterxml.jackson.dataformat:jackson-dataformat-yaml", version.ref = "jackson" }
 jsonata = { module = "com.dashjoin:jsonata", version.ref = "jsonata" }
 json-schema-validator = { module = "com.networknt:json-schema-validator", version.ref = "json-schema" }
 otel-api = { module = "io.opentelemetry:opentelemetry-api", version.ref = "opentelemetry" }

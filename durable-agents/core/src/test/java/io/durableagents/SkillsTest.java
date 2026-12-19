@@ -171,6 +171,8 @@ class SkillsTest {
                 .build());
         b.agent(def("plain").tool("issue_refund").build());
         b.agent(def("thresholds").skill("refunds").build());
+        b.skill(io.durableagents.skill.SkillFolder.fromClasspath("skills/refund-desk"));
+        b.agent(def("desk").skill("refund-desk").build());
         runtime = b.start();
     }
 
@@ -388,6 +390,44 @@ class SkillsTest {
                 .filter(x -> x.task().source().contains("thresholds")).findFirst().orElseThrow();
         await(runtime.tasks().decide(t.task().taskId(), Decision.approve("fin-1")));
         assertThat(await(waiting).text()).isEqualTo("refunded");
+    }
+
+    @Test
+    void aSkillReadFromAFolderRunsInAnAgentAndTheKitComparesANewSettingWithRecordedCalls() {
+        script("desk", r -> {
+            if (hasToolResult(r, "issue_refund")) return reply(r, "refunded");
+            String asked = r.messages().get(r.messages().size() - 1).content();
+            return callTool(r, "", "issue_refund", Map.of("amount", Integer.parseInt(asked.replaceAll("\\D", ""))));
+        });
+        CopyOnWriteArrayList<ModelRequest> seen = new CopyOnWriteArrayList<>();
+        ModelGateway desk = models.get("desk");
+        models.put("desk", (req, l) -> { seen.add(req); return desk.call(req, l); });
+        // 40 is under the folder's default limit of 100 and runs; 300 waits for finance.
+        assertThat(await(runtime.agents().ask("desk", "desk-1", "refund 40")).text()).isEqualTo("refunded");
+        assertThat(system(seen.get(0))).contains("Refunds above 100 EUR need finance.");
+        CompletionStage<TurnResult> big = runtime.agents().ask("desk", "desk-2", "refund 300");
+        waitUntil(Duration.ofSeconds(5), () -> await(runtime.tasks().pending("finance")).stream()
+                .anyMatch(t -> t.task().source().contains("desk")));
+        PendingTask t = await(runtime.tasks().pending("finance")).stream()
+                .filter(x -> x.task().source().contains("desk")).findFirst().orElseThrow();
+        await(runtime.tasks().decide(t.task().taskId(), Decision.approve("fin-1")));
+        assertThat(await(big).text()).isEqualTo("refunded");
+
+        // Would a limit of 30 have changed anything? The 40 refund would have asked; the 300 one asked anyway.
+        io.durableagents.skill.SkillTestKit kit = io.durableagents.skill.SkillTestKit
+                .of(runtime.services().skills.skill("refund-desk", "2").orElseThrow())
+                .settings(Json.object().put("limit", 30));
+        var calls = await(kit.recorded(runtime, "desk", null, List.of("desk-1", "desk-2"), 10));
+        assertThat(calls).extracting(c -> c.args().path("amount").asInt()).containsExactlyInAnyOrder(40, 300);
+        assertThat(calls).filteredOn(c -> c.args().path("amount").asInt() == 300).allMatch(c -> c.asked());
+        var cmp = kit.compare(calls);
+        assertThat(cmp.calls()).isEqualTo(2);
+        assertThat(cmp.same()).isEqualTo(1);
+        assertThat(cmp.differences()).singleElement().satisfies(d -> {
+            assertThat(d.call().sessionId()).isEqualTo("desk-1");
+            assertThat(d.call().asked()).isFalse();
+            assertThat(d.now().outcome()).isEqualTo(io.durableagents.skill.SkillTestKit.Outcome.ASKS);
+        });
     }
 
     // ------------------------------------------------------------------------------------------------

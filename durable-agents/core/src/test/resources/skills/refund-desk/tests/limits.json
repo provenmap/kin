@@ -1,0 +1,14 @@
+[
+  {"name": "default limit",
+   "calls": [
+     {"tool": "issue_refund", "args": {"amount": 40}, "expect": "runs"},
+     {"tool": "issue_refund", "args": {"amount": 140}, "expect": "asks", "role": "finance"},
+     {"tool": "lookup_order", "args": {"id": "o-1"}, "expect": "runs"},
+     {"tool": "cancel_order", "args": {"id": "o-1"}, "expect": "not_granted"}
+   ]},
+  {"name": "a lower limit set in the policy",
+   "settings": {"limit": 30},
+   "calls": [
+     {"tool": "issue_refund", "args": {"amount": 40}, "expect": "asks", "role": "finance"}
+   ]}
+]
