@@ -1,0 +1,226 @@
+# Governance console: plan
+
+Status: proposal, 2026-12-19. Not built.
+
+A web console, shipped as a new module `durable-agents-console`. In it, people who run an application built on Durable Agents can:
+- see what needs them
+- decide approvals
+- set limits and autonomy
+- pause, roll back and cancel
+- see who changed what
+
+The library spec currently lists a management console as out of scope ("applications build their own"). This plan brings it in scope. The commerce kit's ops console then reuses this console's API and screens and adds its own domain screens, such as orders and the warehouse map.
+
+## Who uses it
+
+| Role | Can |
+|---|---|
+| Viewer | See everything they are scoped to; change nothing |
+| Approver | Decide tasks and approvals for their roles; accept, decline and delegate |
+| Operator | Pause and resume agents and sessions; cancel, retry and skip workflow steps; reassign tasks; pause robots and triggers |
+| Policy admin | Change autonomy levels, limits, budgets, tool and model switches and skill settings; publish workflow specs and agent versions |
+| Admin | Manage users and roles; erase a data subject |
+
+A role can be limited to a scope: an agent type, a workflow type or a capability. For example, "approver for `approve-refund` up to 500" or "operator for returns workflows only".
+
+## What already exists to build on
+
+| Need | Existing API |
+|---|---|
+| Pause, resume or roll back an agent type | `Agents.pause`, `resume`, `rollback`, `status` |
+| Pause or resume one session | `Agents.pauseSession`, `resumeSession` |
+| Spend today | `Agents.dailyUsage` |
+| Approvals and tasks | `Tasks.pending`, `pendingFor`, `get`, `accept`, `decline`, `delegate`, `decide` |
+| Workflow specs | `Workflows.validate`, `publish`, `spec` |
+| Instances | `Workflows.status`, `details`, `cancel` |
+| People's presence | `Directory.setPresence`, `find`, `workload` |
+| Robots | `Robots.all`, `view` |
+| Rules read at the time of each call | `ApprovalPolicy.ruleFor` and `limits`, called on every tool call |
+| Erasure | `DurableAgents.erase(subjectId)` |
+| Live events | The activity stream; `DurableAgentsListener.onControlEvent` |
+
+## What the core is missing
+
+1. **A policy store that can be changed while running.** `ApprovalPolicy` is an interface the application implements in code. Add a `PolicyEntity`: one event-sourced entity for the cluster, with a replicated read cache like `AgentControlCache`. It holds:
+   - autonomy level per agent type (Suggest, Approve, Limited, Full, as in the commerce kit spec)
+   - approval rule overrides per agent and tool
+   - limits read by `ASK_ABOVE_LIMIT` conditions
+   - budget overrides per agent type
+   - tool switches: on, ask always, or off
+   - model switches: block a model, which forces the fallback
+   - assignment rules: which participant kinds may take each capability
+   - skill settings, from [agent-skills-plan.md](agent-skills-plan.md)
+
+   A built-in `ApprovalPolicy` reads this store. The application's own policy can still veto. Every change is a new policy version with a diff.
+2. **An audit log.** Every control action is recorded with who did it, the reason, the time, and the state before and after. This covers pause, rollback, policy change, decision, cancel, retry, skip, erase and role change. Some actions already record `by` (for example `AgentPaused`), but there is no single place to search them.
+3. **Sign-in and permissions.** A `ConsoleAuth` interface turns a request into a principal with roles and scopes. The library ships:
+   - built-in users for development
+   - one OpenID Connect adapter
+   - an extension point for the application's own
+
+   The principal's id is what goes into `by` on every command.
+4. **New controls:**
+   - pause all agents at once
+   - cancel a turn (`CancelTurn`, shared with the agent-calls plan)
+   - retry a failed workflow step
+   - skip a step with a given output
+   - reassign an open task
+   - pause, resume or run a trigger now
+   - pause a robot
+   - send a set share of new sessions to a new agent version, which is a gradual rollout by session hash
+5. **Read tables for lists and search.** The dev viewer finds instances by scanning the journal's first 2,000 ids. The console needs projections (Pekko Projections) into query tables for:
+   - instances
+   - sessions
+   - tasks
+   - the audit log
+   - spend per agent per day
+
+   They go in Postgres in production, with an in-memory version for development.
+6. **Previews.** "What would this change do?" answered from the journal:
+   - how many of the last 7 days' tool calls would have needed approval at a new autonomy level or limit
+   - how many open sessions a pause affects
+   - how many payloads an erasure removes
+
+## Screens
+
+### 1. Home: what needs you
+
+Only items that need someone to act, each with one click to act. When nothing needs you, the page says so.
+
+- approvals waiting for you, oldest first, with time left before they escalate
+- workflow instances that failed or are stuck past their timeout
+- agents over 80% of their daily budget
+- agents that are paused, and who paused them
+- people with open tasks who are offline; robots that are faulted or offline
+- policy changes waiting for a second person's review
+
+### 2. Approvals inbox
+
+- **Layout:** a list on the left, the selected approval on the right. It works on a phone as a single column.
+- **The approval shows:**
+  - what the agent wants to do, in words
+  - the tool and its arguments
+  - the agent's stated reason
+  - the data it used: earlier tool results in the same turn
+  - the rule that asked, for example "asked because amount 120 is above the limit 80 for Limited autonomy"
+  - what happens on approve and on reject
+- **Editing:** "Edit and approve" opens a form built from the tool's input schema, with changed fields highlighted.
+- **Keyboard:** `j`/`k` to move, `a` approve, `r` reject (reason required), `e` edit, `d` delegate.
+- **Bulk approval:** select several approvals with the same tool and rule and approve them together, after a preview of every argument set.
+- **Claiming:** claiming an item shows the others that you have it, so two people don't decide the same approval.
+
+### 3. Agents
+
+- **List:** per agent type:
+  - state and version
+  - autonomy level
+  - spend today against budget
+  - turns today
+  - share of turns that failed
+  - slowest 5% of turn times
+  - open approvals
+- **Agent page:**
+  - versions, with a diff of prompt, tools, model, budget and skills
+  - rollout share
+  - roll back
+  - pause with a reason
+  - recent turns, with links into the viewer's transcript
+  - the agent's effective configuration and where each part came from (skills plan)
+
+### 4. Policies
+
+- **Autonomy:** one control per agent with four levels: Suggest, Approve, Limited and Full. Beside it, a preview from the last 7 days, for example "Limited would have asked 41 of 132 calls".
+- **Limits, budgets, and tool and model switches:** set in forms that validate as you type.
+- **Making a change:**
+  - **Drafts:** every change starts as a draft and shows its diff.
+  - **When it applies:** now, or at a set time.
+  - **Second review:** raising autonomy, raising a limit or budget, or turning a guardrail or required skill off needs a second person. The commerce kit spec already says that moving an agent up a level is an audited event.
+  - **History:** every policy version with its diff, and "revert to this version".
+- **Speed:** a change reaches every node through the replicated cache within seconds. The page shows when all nodes have it.
+
+### 5. Workflows
+
+- **Specs:** versions with a graph diff. Publishing validates the spec and shows errors on the graph.
+- **Instances:** filter by workflow, status, age and subject.
+- **Instance page:** the graph (shared with the viewer) plus actions:
+  - cancel
+  - retry a step
+  - skip a step with an output
+  - reassign a task
+
+  Each action needs a reason.
+
+### 6. Participants
+
+- **People:** presence, roles, capabilities and load. Reassign their open tasks.
+- **Robots:** pause, take offline, and see the last report.
+- **Triggers:** pause, resume, run now, next run.
+
+### 7. Audit
+
+- **Search** by who, what, target and time.
+- **Each entry** shows the reason and the before and after.
+- **Export** to CSV.
+
+### 8. Data
+
+- **Erase a subject.** The console first shows what will be erased: the number of payloads and the sessions and instances involved. The person then types the subject id to confirm.
+
+## UX rules
+
+- **Attention first.** The home page lists only what needs action.
+- **Show the effect before confirming.** Every change shows the number of sessions, instances or calls it affects, and a diff.
+- **Reversible by default.** Policy changes can be reverted. Pause and resume need no confirmation. Cancel, skip and erase need a reason, and erase also needs the typed id.
+- **A reason on every control action.** The reason appears in the audit log and on the thing that was changed.
+- **Live without jumping.** New items arrive over server-sent events. They are marked as new and never reorder the list under the cursor.
+- **Fast to drive:**
+  - a command palette (`⌘K`) to go to any agent, workflow, instance, person or action
+  - shortcuts for the inbox
+  - every page has its own link
+- **The same words as the API:** pause, resume, roll back, approve, reject, delegate.
+- **Accessible:**
+  - WCAG AA contrast
+  - everything works from the keyboard
+  - state never shown by colour alone
+- **Approvals work on a phone.**
+- **Notifications through a plug-in.** A `Notifier` interface lets the application send new approvals and alerts to its own channels. The library sends nothing itself.
+
+## How it is built
+
+- **API:** a JSON API under `/api/v1` on Pekko HTTP, with server-sent events for live updates. Every screen uses only this API, so the same actions can be scripted.
+- **Front end:**
+  - TypeScript built with Vite at build time and bundled into the module's jar, so users still add one dependency
+  - a small component set: list, detail, form from JSON schema, diff, graph
+  - the workflow graph code is shared with the viewer
+- **Security:**
+  - session cookies with CSRF protection
+  - every endpoint checks role and scope on the server
+  - secrets and tokens are never shown
+  - payloads are shown only to roles allowed to see the subject's data
+
+## Phases
+
+| Phase | Scope | Done when |
+|---|---|---|
+| 0. Core | `PolicyEntity` and its cache; audit log; `ConsoleAuth` and roles; `CancelTurn`; retry and skip a step; reassign a task; trigger and robot controls; gradual version rollout; projections | Each control has an API, is checked against roles, and writes an audit entry; a policy change reaches all nodes in a cluster test |
+| 1. Daily use | Console shell, sign-in, command palette, home, approvals inbox | An approver clears a queue of 20 mixed approvals from the keyboard, and on a phone |
+| 2. Control | Agents list and page; policies with previews, drafts, history and revert | Moving an agent from Approve to Limited shows the preview, applies, and can be reverted |
+| 3. Everything else | Workflows, participants, audit search, erasure | Every action in the role table can be done from the console |
+| 4. Finish | Second review, scheduled changes, the `Notifier` interface, phone layout, a usability session with three people who haven't used it before | The usability session's top issues are fixed |
+
+## Tests
+
+- **Permissions matrix:** every role against every endpoint. Allowed actions succeed, and the rest are refused with 403.
+- **Audit completeness:** every control endpoint writes an audit entry with who, reason, before and after.
+- **Policy spread:** in a 3-node cluster, a change applies on all nodes, and calls made after it use the new rule.
+- **Previews:** the numbers match a recount of the journal in a fixture.
+- **End to end:** Playwright runs the main flows: approve, edit and approve, pause, change autonomy and revert, retry a step, erase.
+
+## Decisions to make
+
+1. **A separate console module, or grow the viewer.** Recommended: separate. The viewer stays a read-only dev tool, and the console is what runs in production.
+2. **Front-end stack.** Recommended: TypeScript with Vite and a small UI library such as Preact, bundled into the jar.
+3. **Where policy lives.** Recommended: the console's policy store is the default `ApprovalPolicy`. An application that already implements `ApprovalPolicy` can wrap it and veto.
+4. **Query store.** Recommended: Postgres projections in production, in-memory in development. The console doesn't run on the journal-scan approach.
+5. **Sign-in.** Recommended: the `ConsoleAuth` extension point, built-in users for development, and one OpenID Connect adapter.
+6. **Autonomy levels.** Recommended: move the four levels from the commerce kit spec into the library as a policy setting that sets approval modes, so every application gets them.

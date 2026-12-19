@@ -1,0 +1,175 @@
+# Dev viewer visualisation: plan
+
+Status: proposal, 2026-12-19. Not built.
+
+The dev viewer is how people first see Durable Agents. This plan makes it show the whole system at once, show work moving between agents, people and robots, and make a node failure visible. It also covers the features in [agent-calls-plan.md](agent-calls-plan.md): calls between agents, hand-offs and call trees.
+
+The viewer stays read-only outside demo mode. Controlling agents belongs to the console in [governance-console-plan.md](governance-console-plan.md).
+
+## What a demo must get across in five minutes
+
+1. Work moves between AI agents, people and robots, and you can see who has it.
+2. Agents choose their own path. Two returns of the same kind can take different routes.
+3. Stopping a node loses nothing. The work moves to another node and carries on from its last finished step.
+4. Every step is recorded and can be replayed against a new model or prompt.
+5. Spend is visible and bounded, and people can step in.
+
+## What is weak today
+
+The viewer ([index.html](../durable-agents/viewer/src/main/resources/io/durableagents/viewer/index.html), [app.js](../durable-agents/viewer/src/main/resources/io/durableagents/viewer/app.js)) has five tabs: Workflows, Cluster, Sessions, Participants and Replay.
+
+- **No page shows the whole system.** The first screen is an empty list of workflow instances.
+- **Scale is invisible.** The Cluster tab lists entity ids per node as text, so 200 sessions are a wall of ids.
+- **Hand-offs are invisible.** When a task moves from an agent to a person, or a workflow sends work to a robot, nothing on screen moves.
+- **Context gets lost.** A plan opens as a separate page, and an agent's path opens below the graph.
+- **The session view is hard to read.** It is an event table plus a path. There is no readable conversation.
+- **Raw log lines.** The live log prints `key=value` lines.
+- **No way to go back in time.** You can't see an instance's state at an earlier moment.
+- **Failover isn't shown, only its result.** A node card disappears and its ids reappear on another card.
+- **No totals.** Cost appears per event, with no total per agent and no comparison against its budget.
+- **No way between instances.** There are no links, no search and no deep links.
+
+## Features
+
+### 1. Live floor (the new first screen)
+
+- **What you see:** one band per cluster node, with every live session, workflow instance and robot as a dot inside it. The dot's colour is its state, using the existing palette: running, waiting, retrying, failed. When a node stops, its dots move across to their new nodes.
+- **Counters along the top:**
+  - sessions active
+  - workflows running
+  - tasks waiting for people
+  - robots busy
+  - tokens per minute
+  - spend today
+- **Sparklines** show the last 15 minutes.
+- **Interaction:** hover a dot for its id and state, and click it to open it.
+- **Drawing:** Canvas 2D, so a few thousand dots stay smooth.
+
+### 2. Work map
+
+- **What you see:** a graph of participants: workflow types, agent types, people (grouped by role), robots, tools and triggers. An edge lights up when work passes along it, for example task assigned, agent step started, tool called, agent called, hand-off or event trigger fired.
+- **Edges:** an edge's thickness is its volume over a chosen window (1, 5 or 15 minutes). Clicking an edge lists the recent instances that used it.
+- **Why it matters:** it answers "who works with whom" at a glance, which tables can't. It is also where calls between agents become visible.
+
+### 3. Workflow canvas
+
+- **Plans open in place.** A plan node expands inside the graph to show its steps, and collapses again. The current separate page for a plan stays available as "open on its own".
+- **Step drawer.** Clicking a step opens a side drawer with:
+  - its input and output
+  - who did it
+  - the decision and note
+  - attempts
+  - the agent's path, for agent steps
+  - the call tree, for agents that called other agents
+
+  Inputs and outputs are shown only when payload display is switched on (see decision 2).
+- **Timeline.** A Gantt strip under the graph shows each step as a bar from start to finish. Waits for people and timers are shaded, so you can see where the time went.
+- **Scrubber.** A slider over the instance's events redraws the graph as it was at that event, and play animates the run. The viewer already loads the instance's events. The scrubber replays them in the page and makes no server call.
+
+### 4. Agent calls (needs agent-calls phase 1)
+
+- **Call tree:** for a turn, each call to another agent shows with its agent, mode, status, time and cost, down the whole chain. Hand-offs show as an arrow to the next session.
+- **Waterfall:** a turn's model calls, tool calls and agent calls on one time axis, with nested calls indented.
+- **On the work map**, agent calls and hand-offs are edges between agent types.
+
+### 5. Session as a conversation
+
+- **Transcript:** a readable view of a session: the input, each model reply, tool calls with arguments and results, approvals with who decided, and agent calls folded into one line each. Tokens and cost appear beside each model call. The current event table stays as the "Events" view.
+- **Turn header:** the turn shows its version, prompt version and model.
+- **Skills:** once [agent-skills-plan.md](agent-skills-plan.md) lands, the header also shows the skills in use, and the transcript shows each hook that changed something.
+
+### 6. Participants board
+
+- **People:** a card each with presence, the roles they take, open tasks and their oldest task's age. A task moves from one card to another when it is reassigned.
+- **Agents:** a card each with version, paused or running, spend today against the daily budget, and open approvals.
+- **Robots:**
+  - a card each with a status light, its current task and its last report
+  - a simple bay grid, when the fleet reports positions
+  - the fault and disconnect buttons stay, in demo mode only
+- **Triggers:** each shows its next run as a countdown. An event trigger flashes when it fires.
+
+### 7. Cost and budget strip
+
+- **Per agent type:** spend and tokens today against the daily budget, as a bar that turns amber at 80% and red at 100%.
+- **Per workflow type:** average cost per instance.
+- **Data:** `Agents.dailyUsage` and the turn events already hold the numbers.
+
+### 8. Failover, shown as it happens
+
+- **Before a node stops** (demo mode), its band is outlined.
+- **While it stops:**
+  - its dots fade, then move one by one to the band of the node they restart on
+  - each instance's graph marks the step it resumed at
+- **Counters**, read from the journal:
+  - "steps redone: 0"
+  - "model calls made again because they were in flight: n"
+
+  A model call that was in flight when the node stopped is made again, by design. The viewer says so rather than claiming that no call was repeated.
+
+### 9. Scenario panel (demo mode)
+
+A side panel with scripted buttons and a caption that explains what to watch for:
+- raise traffic
+- stop a node
+- make a robot fault
+- send a burst of large refunds that need approval
+- run an agent out of budget
+- replay a session with another prompt
+
+**Traffic:** a slider sets traffic from 1 to 50 returns a minute. The example's traffic generator needs a rate it can change while running, through a new `api/demo/traffic` endpoint.
+
+### 10. Replay, side by side
+
+- **Paths:** the recorded path and the new path, drawn next to each other, with the first difference marked.
+- **Steps:** a per-step table with match, token and cost difference, as the report already has.
+
+### 11. Moving around
+
+- **URL links** for every view, for example `#/workflows/return-17/steps/review`, so a link can be pasted into chat.
+- **Search box:** find by instance id, session id, subject id or order id (from the start input).
+- **Pause live updates**, so the screen holds still while you explain it.
+- **Projector theme:** dark, with larger text.
+- **Shortcuts:** keys for the main views, and `/` for search.
+
+## Server work
+
+In [DevViewer.java](../durable-agents/viewer/src/main/java/io/durableagents/viewer/DevViewer.java) and [ActivityHub.java](../durable-agents/viewer/src/main/java/io/durableagents/viewer/ActivityHub.java):
+
+| Endpoint | Returns | Source |
+|---|---|---|
+| `api/overview` | Counters and per-node entity lists with state | Activity hub, cluster state |
+| `api/flows?window=5m` | Edges between participants with counts | New aggregation in the hub over activity events |
+| `api/agents` | Per agent type: version, paused, spend and tokens today against budget, open approvals | `Agents.status`, `Agents.dailyUsage`, task inboxes |
+| `api/sessions/{type}/{id}/transcript` | The conversation with payloads resolved | Journal plus payload store |
+| `api/workflows/{id}/steps/{key}` | One step's input, output, decision and attempts | Journal plus payload store |
+| `api/demo/traffic` | Sets the example's traffic rate (demo mode) | Example's `Traffic` |
+
+- **Activity events carry the work map's edges.** Events that move work gain a `from` and a `to` participant: task assigned, step started, tool call started, agent call started and hand-off. The session and workflow entities already publish most of these events. They gain the two fields.
+- **The live stream is batched.** At high traffic, the hub sends updates in batches every 250 ms, and the floor reads counters rather than every event.
+- **Instance lists come from the hub.** They no longer come from scanning the journal's first 2,000 ids ([DevViewer.java:197-204](../durable-agents/viewer/src/main/java/io/durableagents/viewer/DevViewer.java#L197-L204)). The hub already learns about entities from the activity stream. The scan stays only to fill the hub at startup.
+
+## Front end
+
+- **No build step.** The viewer stays plain JavaScript, split from one 1,128-line `app.js` into ES modules: `floor.js`, `workmap.js`, `workflow.js`, `session.js`, `participants.js`, `replay.js`, `router.js` and `ui.js`.
+- **Drawing:**
+  - SVG for graphs, trees and timelines
+  - Canvas 2D for the live floor
+  - no 3D, which would make the screen harder to read without showing anything more
+- **Layout:** the layered layout in `layout()` is reused for call trees and the work map.
+
+## Phases
+
+| Phase | Scope | Done when |
+|---|---|---|
+| 1. Groundwork | Split `app.js` into modules; URL links; search; pause; projector theme; `api/overview`; live floor with counters | The floor shows 1,000 simulated entities smoothly, and a stopped node's dots move |
+| 2. Who works with whom | Work map; `from`/`to` on activity events; participants board; cost strip; `api/agents` | A return's journey from trigger to agent to person to robot can be followed on the work map |
+| 3. Inside an instance | Plans opened in place; step drawer; timeline; scrubber; session transcript | One instance can be explained from start to finish without leaving its page |
+| 4. Agents together, and failure | Agent-call visuals (after agent-calls phase 1); failover shown as it happens; scenario panel; traffic control | The scenario panel runs the full demo in five minutes |
+| 5. Finish | Side-by-side replay; accessibility pass; README demo script; a recorded walkthrough | Two people who haven't seen it before can tell back the five points after a five-minute demo with no explanation |
+
+## Decisions to make
+
+1. **Front-end stack.** Recommended: keep plain JavaScript with no build step. The viewer ships inside a jar and should stay easy to change. The console in the governance plan is a larger app and may use a build.
+2. **Showing inputs and outputs.** Payloads can hold customer data. Recommended: a `showPayloads` viewer option, off by default and on in the example. Payloads of an erased subject show as erased.
+3. **Viewer and console, one app or two.** Recommended: two. The viewer stays a read-only dev tool, and the console links to the viewer's pages in development.
+4. **3D.** Recommended: none.
