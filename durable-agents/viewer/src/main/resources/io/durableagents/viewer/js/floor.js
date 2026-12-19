@@ -5,7 +5,7 @@
 // Drawn on a Canvas, so a few thousand dots stay smooth. #/floor?simulate=1000 draws simulated entities instead of
 // the real ones, with a working "Stop node", to try the floor at scale without a cluster.
 
-import { $, el, sv, api, state, shortNode, ago, trim, palette } from './ui.js';
+import { $, el, sv, api, state, shortNode, ago, trim, palette, reducedMotion } from './ui.js';
 import { register, go } from './router.js';
 import { costStrip } from './costs.js';
 
@@ -283,6 +283,7 @@ function layout() {
     bands.push(band);
     y += band.h + 8;
   }
+  describeBands();
   const height = Math.max(y, 120);
   const dpr = window.devicePixelRatio || 1;
   if (canvas.height !== Math.round(height * dpr) || canvas.width !== Math.round(width * dpr)) {
@@ -290,6 +291,26 @@ function layout() {
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
   }
+}
+
+/** The floor in words, for screen readers: the canvas itself is one image. */
+function describeBands() {
+  const box = $('#floor-sr');
+  if (!box) return;
+  const lines = bands.map((b) => {
+    const m = b.member;
+    const all = [...b.groups.w, ...b.groups.s, ...b.groups.r];
+    const by = {};
+    for (const d of all) by[d.state] = (by[d.state] || 0) + 1;
+    const status = b.node === LOST ? 'no node yet' : !m ? 'gone' : m.unreachable ? 'unreachable' : m.status;
+    return `${b.node === LOST ? 'Waiting for a node' : shortNode(b.node)} (${status}): ${b.groups.w.length} workflows, `
+      + `${b.groups.s.length} sessions, ${b.groups.r.length} robots; `
+      + (Object.entries(by).map(([k, v]) => `${v} ${k}`).join(', ') || 'nothing live');
+  });
+  const text = lines.join('. ');
+  if (box.dataset.text === text) return;
+  box.dataset.text = text;
+  box.replaceChildren(...lines.map((l) => el('li', { text: l })));
 }
 
 function kick() {
@@ -376,7 +397,7 @@ function draw() {
     const dx = dot.tx - dot.x, dy = dot.ty - dot.y;
     if (Math.abs(dx) > 0.3 || Math.abs(dy) > 0.3) {
       // A dot changing node travels slower, so the move can be followed.
-      const k = now - dot.movedAt < 2500 ? 0.06 : 0.2;
+      const k = reducedMotion() ? 1 : now - dot.movedAt < 2500 ? 0.06 : 0.2;
       dot.x += dx * k; dot.y += dy * k;
       moving = true;
     } else { dot.x = dot.tx; dot.y = dot.ty; }

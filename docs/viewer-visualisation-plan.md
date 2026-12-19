@@ -1,6 +1,6 @@
 # Dev viewer visualisation: plan
 
-Status: phases 1–4 built, 2026-12-19 and 2026-12-20. Phase 5 not built yet.
+Status: phases 1–5 built, 2026-12-19 and 2026-12-20, except the recorded walkthrough in phase 5.
 
 Phase 1, as built:
 - `app.js` is split into ES modules under `viewer/js/`: `ui.js`, `router.js`, `floor.js`, `workflow.js`, `session.js`, `participants.js` and `replay.js`. `app.js` stays as the entry point. The viewer serves `js/<name>.js` for plain lower-case names only.
@@ -33,6 +33,12 @@ Phase 4, as built:
 - Deviation: "run an agent out of budget" sets a policy daily budget of 0.0004 through the governance layer (`SetBudget`) instead of the agent's used spend, since the runtime counts a daily budget from when it is set. Turns stop with a budget error within seconds at the example's traffic. "Restore the budget" removes the policy budget.
 - Deviation: the replay scenario uses another model (`DemoControls.replayModel()`, `demo-v2` in the example) rather than another prompt: the example has one prompt version per agent.
 - `api/demo/traffic` (GET, and POST `{perMinute}` in demo mode), `api/demo/scenarios` and `api/demo/scenario` (POST `{name}`) back the panel. `api/info` carries `trafficPerMinute`.
+
+Phase 5, as built:
+- **Replay, side by side:** the Replay view draws the recorded path and the new path in two columns, one row per compared step (tool calls with their arguments, outputs, decisions), and marks the first difference. A run replay says the new path went its own way from there; a step replay says each step had the recorded inputs. The per-step table now shows the cost difference too. In a test run, a changed-mind return replayed with `demo-v2` diverged at the classifier's output (refundable false → true) and the decision (decline → refund).
+- **Accessibility:** everything drawn as clickable (graph nodes, call rows, step rows, timeline bars, map edges) gets a tab stop and the button role, with its tooltip as its name, and opens with Enter or Space. Interactive drawings are groups, not images, so their parts are reachable. The floor canvas is described by a hidden list, one line per node band with its counts by state. The current view's tab carries `aria-current`. Focus is outlined. With reduced motion asked for, dots jump instead of flying, the work map draws no pulses, a reassigned task flashes instead of flying, and CSS animations are off.
+- **README demo script:** "A five-minute demo" walks the five points in order, using the scenario panel.
+- Not done: the recorded walkthrough. It needs a person at the screen; the README script is what to record.
 
 The dev viewer is how people first see Durable Agents. This plan makes it show the whole system at once, show work moving between agents, people and robots, and make a node failure visible. It also covers the features in [agent-calls-plan.md](agent-calls-plan.md): calls between agents, hand-offs and call trees.
 

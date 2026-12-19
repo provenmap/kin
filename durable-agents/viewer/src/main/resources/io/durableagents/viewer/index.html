@@ -58,7 +58,8 @@
       <div id="floor-costs" class="costs" hidden></div>
       <div id="floor-failover" class="failover" hidden></div>
       <div class="floor-wrap">
-        <canvas id="floor-canvas" aria-label="Every live session, workflow instance and robot, by cluster node"></canvas>
+        <canvas id="floor-canvas" aria-label="Every live session, workflow instance and robot, by cluster node" aria-describedby="floor-sr"></canvas>
+        <ul id="floor-sr" class="sr-only" aria-label="Cluster nodes"></ul>
         <div id="floor-tip" class="tip" hidden></div>
       </div>
     </div>
@@ -76,7 +77,7 @@
         </span>
       </div>
       <div class="map-layout">
-        <div class="graph-wrap"><svg id="map-svg" role="img" aria-label="Work map"></svg></div>
+        <div class="graph-wrap"><svg id="map-svg" role="group" aria-label="Work map"></svg></div>
         <aside id="map-side" class="map-side"></aside>
       </div>
     </div>
@@ -110,11 +111,11 @@
           <span id="wf-scrub-label" class="dim mono"></span>
           <button id="wf-live" class="link" type="button" hidden>back to live</button>
         </div>
-        <div class="graph-wrap"><svg id="wf-graph" role="img" aria-label="Workflow graph"></svg></div>
+        <div class="graph-wrap"><svg id="wf-graph" role="group" aria-label="Workflow graph"></svg></div>
         <p class="dim hint">Click a node or a step to open it: who did it, each attempt, the decision, its input and output, and for an agent step the path the agent took. Drag the slider to see the instance as it was at any event.</p>
         <div id="wf-plans"></div>
         <h3>Timeline</h3>
-        <div class="graph-wrap tl-wrap"><svg id="wf-timeline" class="timeline" role="img" aria-label="Each step from start to finish; hatched bars wait on someone or something outside the engine"></svg></div>
+        <div class="graph-wrap tl-wrap"><svg id="wf-timeline" class="timeline" role="group" aria-label="Each step from start to finish; hatched bars wait on someone or something outside the engine"></svg></div>
         <h3>Steps</h3>
         <table class="grid" id="wf-steps">
           <thead><tr><th>Step</th><th>Node</th><th>Type</th><th>Branch</th><th>Status</th><th>Attempt</th><th>Started</th><th>Took</th><th>Note</th></tr></thead>
@@ -221,6 +222,9 @@
         <div id="r-summary" class="kv"></div>
         <div id="r-divergence" class="callout bad" hidden></div>
         <div id="r-notes"></div>
+        <h3 class="r-h">Paths</h3>
+        <div id="r-paths" class="r-paths"></div>
+        <h3 class="r-h">Each step</h3>
         <div id="r-steps"></div>
       </div>
     </div>

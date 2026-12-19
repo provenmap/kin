@@ -1,7 +1,7 @@
 // The participants board: people, agents, robots and triggers as cards. A task that moves from one participant to
 // another flies from card to card. Agent cards show spend today against the daily budget.
 
-import { $, el, sv, api, state, bus, time, ago, debounce, presenceBadge, money } from './ui.js';
+import { $, el, sv, api, state, bus, time, ago, debounce, presenceBadge, money, reducedMotion } from './ui.js';
 import { register } from './router.js';
 import { budgetBar } from './costs.js';
 
@@ -155,6 +155,7 @@ function flash(selector) {
 
 /** A task chip flies from the card of the participant who had it to the one who has it now. */
 function fly(fromId, toId) {
+  if (reducedMotion()) { flash(`[data-pid="${CSS.escape(toId)}"]`); return; }
   const from = document.querySelector(`[data-pid="${CSS.escape(fromId)}"]`);
   const to = document.querySelector(`[data-pid="${CSS.escape(toId)}"]`);
   if (!from || !to) { if (to) flash(`[data-pid="${CSS.escape(toId)}"]`); return; }

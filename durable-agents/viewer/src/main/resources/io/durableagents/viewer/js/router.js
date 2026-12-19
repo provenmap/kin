@@ -38,7 +38,10 @@ let current = null;
 export function route() {
   const r = parse();
   state.view = r.name;
-  for (const b of $$('.tabs button')) b.classList.toggle('active', b.dataset.tab === r.name);
+  for (const b of $$('.tabs button')) {
+    b.classList.toggle('active', b.dataset.tab === r.name);
+    if (b.dataset.tab === r.name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  }
   for (const s of $$('.tab')) s.classList.toggle('active', s.id === `tab-${r.name}`);
   const v = views.get(r.name);
   if (current && current !== v && current.hide) current.hide();

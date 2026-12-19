@@ -42,6 +42,20 @@ The activity strip at the bottom shows every event as it is persisted, as a shor
 
 Every view has a link that can be pasted, such as `#/workflows/<instance>` or `#/sessions/<type|id>`. The search box (`/`) finds instances and sessions by id, workflow or agent name, and subject id. **Pause** (`p`) holds the screen still while you explain it; notices that arrive meanwhile are applied on resume. **Projector** (`t`) switches to a dark theme with larger text. Keys `1` to `6` switch views, and `?` lists the keys.
 
+### A five-minute demo
+
+Start `./run-example.sh --cluster 3` and open the viewer on a projector (`t` for the projector theme). Each step names what to point at.
+
+1. **Everything at once (1 min).** The floor: three node bands, one dot per live workflow, session and robot, and the counters along the top. Raise traffic with the scenario panel and watch the dots and counters climb.
+2. **Who works with whom (1 min).** Press `2` for the work map. Follow edges from the trigger to the workflow, to the classifier agent, to the finance inbox, to a person and a robot. Click an edge to list its latest instances, then **Follow** one to number its journey on the map.
+3. **Inside one instance (1 min).** Open that instance (`3`). Click a step for the drawer: who did it, the decision, the input and output. Drag the scrubber back to show the instance as it was.
+4. **Agents working together (1 min).** Press `4` and open a `returns-assistant` chat that asked "where is my order". The calls show the assistant's model calls, its call to `carrier-desk`, and inside it the carrier agent's own model and tool calls, on one time axis.
+5. **A node fails (1 min).** Back on the floor, press **Stop a node**. The band is outlined, then its dots fade and move to the other nodes. The panel under the canvas counts what moved: steps redone 0, and model calls made again because they were in flight. Open a moved workflow: the step it was in is marked "↻ resumed".
+
+With time left: **Send five large refund requests** (five approvals appear for finance), **Run an agent out of budget** (its bar turns red and its turns stop; **Restore the budget** after), and **Replay a session with another model** (the Replay view opens with both paths side by side).
+
+The viewer works from the keyboard: `1`–`6` for views, `/` to search, `p` to pause, `t` for the theme, `?` for the list; Tab reaches graph nodes, call rows and steps, and Enter opens them. With the system setting for reduced motion, dots jump instead of flying and the map draws no pulses.
+
 ### Options
 
 | Option | Effect |

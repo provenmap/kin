@@ -48,7 +48,7 @@ export function drawCalls(box, tree) {
   const t0 = Math.min(...times), t1 = Math.max(...times, tree.finishedAt ? 0 : now);
   const span = Math.max(1, t1 - t0);
   const ROW = 22, LABEL = 400, W = Math.max(720, box.clientWidth || 720), RIGHT = 12, TOP = 18;
-  const svg = sv('svg', { class: 'calls', viewBox: `0 0 ${W} ${TOP + list.length * ROW + 6}`, role: 'img',
+  const svg = sv('svg', { class: 'calls', viewBox: `0 0 ${W} ${TOP + list.length * ROW + 6}`, role: 'group',
     'aria-label': 'Calls made in this turn, on one time axis' });
   svg.setAttribute('height', TOP + list.length * ROW + 6);
   const x = (ms) => LABEL + ((ms - t0) / span) * (W - LABEL - RIGHT);

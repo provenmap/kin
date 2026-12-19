@@ -3,7 +3,7 @@
 // window. An edge's thickness is its volume; a pulse runs along it when work passes. Clicking an edge lists the
 // instances that used it, and "Follow" numbers the edges one instance went along, in order.
 
-import { $, el, sv, api, state, bus, time, trim, debounce, splitSession } from './ui.js';
+import { $, el, sv, api, state, bus, time, trim, debounce, splitSession, reducedMotion } from './ui.js';
 import { register, go } from './router.js';
 
 // Columns, left to right, and the kinds that stand in each.
@@ -189,7 +189,7 @@ function draw() {
 
 /** A dot that runs along an edge when work passes along it. */
 function pulse(path) {
-  if (pulses.length > 80) return;
+  if (pulses.length > 80 || reducedMotion()) return;
   let len;
   try { len = path.getTotalLength(); } catch (e) { return; }
   const dot = sv('circle', { r: 4, class: 'm-pulse' });

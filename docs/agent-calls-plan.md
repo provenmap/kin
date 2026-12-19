@@ -1,6 +1,6 @@
 # Agents calling agents: plan
 
-Status: phases 0–3 built 2026-12-19 in `durable-agents-core` (`AgentCall`, `CallContext`, `ReplyTarget.ToSession`, the agent-call paths in `AgentSessionEntity`), tested in AgentCallTest (13 tests) and SerializationTest. Phase 4 (viewer) is part of the viewer plan. Differences from this plan:
+Status: phases 0–3 built 2026-12-19 in `durable-agents-core` (`AgentCall`, `CallContext`, `ReplyTarget.ToSession`, the agent-call paths in `AgentSessionEntity`), tested in AgentCallTest (13 tests) and SerializationTest. Phase 4 (viewer) was built as viewer phase 4, 2026-12-20: the call tree and waterfall in the Sessions view and the step drawer; agent calls and hand-offs were already edges on the work map. Differences from this plan:
 
 - Context is `NONE`, `LAST(n)` or `TRANSCRIPT`. A `SUMMARY` context, which needs its own model call, is not built.
 - Delegated cost always counts against the caller's per-session budget; there is no per-grant switch to turn that off.

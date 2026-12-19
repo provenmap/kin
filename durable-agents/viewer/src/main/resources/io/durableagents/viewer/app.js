@@ -1,7 +1,7 @@
 // Durable Agents dev viewer. Plain JavaScript modules, no build step. This file starts the page: the live feed,
 // the activity log, pause and the projector theme. Each view lives in its own module under js/.
 
-import { $, el, api, state, bus, noteEntity, shortNode, time, money } from './js/ui.js';
+import { $, el, api, state, bus, noteEntity, shortNode, time, money, keyboardClicks } from './js/ui.js';
 import { startRouter } from './js/router.js';
 import './js/floor.js';
 import './js/workmap.js';
@@ -150,6 +150,7 @@ async function start() {
     for (const a of await api('api/recent')) { logLine(a); noteEntity(a); }
   } catch (e) { console.warn(e); }
   connect();
+  keyboardClicks();
   startRouter();
 }
 start();

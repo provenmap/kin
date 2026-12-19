@@ -113,6 +113,41 @@ export function sortedEntities(map) {
 export const presenceBadge = (p) =>
   el('span', { class: 'badge ' + ({ AVAILABLE: 'ok', BUSY: 'run', AWAY: 'warn', OFFLINE: 'bad' }[p] || ''), text: p });
 
+/** True when the viewer asked for less motion: dots jump instead of flying, and pulses are not drawn. */
+export const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/**
+ * Keyboard access for everything drawn as clickable (graph nodes, call rows, step rows, map edges): each gets a tab
+ * stop and the button role, and Enter or Space clicks it. Its <title>, when it has one, becomes its name.
+ */
+export function keyboardClicks(root = document.body) {
+  const mark = (n) => {
+    if (n.tabIndex >= 0 && n.hasAttribute('tabindex')) return;
+    n.setAttribute('tabindex', '0');
+    n.setAttribute('role', 'button');
+    const t = n.querySelector(':scope > title');
+    if (t && !n.hasAttribute('aria-label')) n.setAttribute('aria-label', t.textContent.split('\n')[0]);
+  };
+  const scan = (node) => {
+    if (node.nodeType !== 1) return;
+    if (node.classList.contains('clickable')) mark(node);
+    for (const n of node.querySelectorAll('.clickable')) mark(n);
+  };
+  scan(root);
+  new MutationObserver((list) => {
+    for (const m of list) {
+      if (m.type === 'attributes') scan(m.target);
+      else m.addedNodes.forEach(scan);
+    }
+  }).observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+  root.addEventListener('keydown', (e) => {
+    if ((e.key !== 'Enter' && e.key !== ' ') || !e.target.classList?.contains('clickable')) return;
+    if (e.target.tagName === 'BUTTON' || e.target.tagName === 'A') return;
+    e.preventDefault();
+    e.target.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+}
+
 /** The state colours, read from the stylesheet so the projector theme changes them too. */
 export function palette() {
   const cs = getComputedStyle(document.body);
