@@ -7,8 +7,11 @@ import io.durableagents.DurableAgents;
 import io.durableagents.agent.AgentDefinition;
 import io.durableagents.agent.Budget;
 import io.durableagents.agent.RetryPolicy;
-import io.durableagents.approval.ApprovalPolicy;
 import io.durableagents.approval.ApprovalRule;
+import io.durableagents.hook.HookDecision;
+import io.durableagents.hook.Hooks;
+import io.durableagents.skill.AgentProfile;
+import io.durableagents.skill.Skill;
 import io.durableagents.json.Json;
 import io.durableagents.langchain4j.LangChain4jModelGateway;
 import io.durableagents.langchain4j.Models;
@@ -284,12 +287,34 @@ public final class Main {
                 .prices(PriceTable.free().price("demo", "0.15", "0.60").price("demo-v2", "0.10", "0.40"))
                 .payloadStore(PostgresPayloadStore.forSystem(system))
                 .tools(tools)
-                .approvalPolicy(new ApprovalPolicy() {
-                    @Override
-                    public JsonNode limits(String agentType) {
-                        return Json.object().put("refundLimit", 50);
-                    }
-                })
+                // Skills group tools with the instructions and settings that go with them. Agents pick them up
+                // directly or through a profile; the console can change a skill's settings while the cluster runs.
+                .skill(Skill.builder("orders", "1")
+                        .description("Looks up orders and warehouse stock")
+                        .tool("lookup_order")
+                        .tool("warehouse_stock_level")
+                        .build())
+                .skill(Skill.builder("carrier-checks", "1")
+                        .description("Reads the carrier's tracking record and the customer's past returns")
+                        .tool("carrier_tracking")
+                        .tool("return_history")
+                        .build())
+                .skill(Skill.builder("refunds", "1")
+                        .description("Issues refunds, asking finance above a limit")
+                        .section("refunds", "Refunds", "Refunds up to {{settings.refundLimit}} go through at once; "
+                                + "larger ones wait for finance. Tell the customer when a refund waits for approval.")
+                        .setting("refundLimit", "number", 50)
+                        .tool("issue_refund", ApprovalRule.above("args.amount > settings.refundLimit", "finance"))
+                        .build())
+                // Every returns agent extends this profile: the model, the order tools and a hard stop on large refunds.
+                .profile(AgentProfile.builder("returns-desk", "1")
+                        .model(model, null)
+                        .skill("orders")
+                        .hook(Hooks.beforeToolCall("no-refunds-over-500", (ctx, tool, args) ->
+                                "issue_refund".equals(tool) && args.path("amount").asDouble() > 500
+                                        ? HookDecision.deny("Refunds over 500 go through the returns manager, not the assistant")
+                                        : HookDecision.proceed()))
+                        .build())
                 .agent(AgentDefinition.builder("returns-classifier", "2")
                         .prompt("returns-classifier", "2", """
                                 You classify product return requests for an online store.
@@ -300,11 +325,8 @@ public final class Main {
                                 "late_delivery", "changed_mind"; "refundable": true or false; "reason": one short sentence}.
                                 Changed-mind returns are refundable only up to 30, and not for customers with 4 or \
                                 more returns in 90 days. Late deliveries are refundable only if the carrier shows them late.""")
-                        .model(model)
-                        .tool("lookup_order")
-                        .tool("carrier_tracking")
-                        .tool("return_history")
-                        .tool("warehouse_stock_level")
+                        .extend("returns-desk")
+                        .skill("carrier-checks")
                         .outputType(Classification.class)
                         .modelRetries(new RetryPolicy(3, Duration.ofSeconds(1), Duration.ofSeconds(8)))
                         .build())
@@ -313,18 +335,14 @@ public final class Main {
                                 You are the returns assistant of an online store. Be brief and friendly.
                                 Look orders up before answering. Check stock with the warehouse tool when asked about \
                                 replacements. Refund only when the customer asks for it and the order was delivered.""")
-                        .model(model)
-                        .tool("lookup_order")
-                        .tool("warehouse_stock_level")
-                        .tool("issue_refund", ApprovalRule.above("args.amount > limits.refundLimit", "finance"))
+                        .extend("returns-desk")
+                        .skill("refunds")
                         .budget(Budget.unlimited().perSession(20_000, null))
                         .build())
                 .agent(AgentDefinition.builder("returns-planner", "1")
                         .prompt("returns-planner", "1", """
                                 You plan how to resolve a return. You get a goal, the order, the node types and tools you                                 may use, and the schema of a plan. Check the order and the stock first, then answer with                                 only the plan as a JSON object: {"start": first node id, "nodes": [...]}. Use only the                                 allowed tools. Every path must end in an end node.""")
-                        .model(model)
-                        .tool("lookup_order")
-                        .tool("warehouse_stock_level")
+                        .extend("returns-desk")
                         .outputSchema(Json.parse("""
                                 {"type":"object","required":["start","nodes"],
                                  "properties":{"start":{"type":"string"},"nodes":{"type":"array"}}}"""))

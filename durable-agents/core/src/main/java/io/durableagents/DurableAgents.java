@@ -112,6 +112,11 @@ public final class DurableAgents {
         return services.agents;
     }
 
+    /** The skills and profiles agents are built from. */
+    public io.durableagents.skill.SkillRegistry skills() {
+        return services.skills;
+    }
+
     public ToolRegistry tools() {
         return services.tools;
     }
@@ -133,6 +138,8 @@ public final class DurableAgents {
     public static final class Builder {
         private final ActorSystem<?> system;
         private final AgentRegistry agents = new AgentRegistry();
+        private final java.util.List<AgentDefinition> definitions = new java.util.ArrayList<>();
+        private final io.durableagents.skill.SkillRegistry skills = new io.durableagents.skill.SkillRegistry();
         private ToolRegistry tools = new ToolRegistry();
         private ModelGateway models;
         private PriceTable prices = PriceTable.free();
@@ -157,8 +164,21 @@ public final class DurableAgents {
             this.system = system;
         }
 
+        /** Registers an agent version. One that uses profiles or skills is resolved when the runtime starts. */
         public Builder agent(AgentDefinition def) {
-            agents.register(def);
+            definitions.add(def);
+            return this;
+        }
+
+        /** Registers a skill version that agents and profiles can use. */
+        public Builder skill(io.durableagents.skill.Skill skill) {
+            skills.register(skill);
+            return this;
+        }
+
+        /** Registers a profile version that agents and other profiles can extend. */
+        public Builder profile(io.durableagents.skill.AgentProfile profile) {
+            skills.register(profile);
             return this;
         }
 
@@ -301,12 +321,16 @@ public final class DurableAgents {
                     cluster.manager().tell(Join.create(cluster.selfMember().address()));
                 }
             }
+            // Resolve every agent version against its profiles and skills; any conflict stops the start.
+            for (AgentDefinition def : definitions) {
+                agents.register(io.durableagents.skill.DefinitionResolver.resolve(def, skills));
+            }
             ActivityFeed activity = new ActivityFeed(system);
             AgentControlCache control = new AgentControlCache(system);
             Services svc = new Services(system, agents, tools, models, prices,
                     payloads != null ? payloads : new InMemoryPayloadStore(), approvals, expressions, listener, activity,
                     telemetry != null ? telemetry : new Telemetry(), control, clock, external, idle, ask, crash, people,
-                    assignmentPolicy, new io.durableagents.trigger.internal.Triggers(triggers));
+                    assignmentPolicy, new io.durableagents.trigger.internal.Triggers(triggers), skills);
 
             ClusterSharding sharding = ClusterSharding.get(system);
             ClusterShardingSettings remember = ClusterShardingSettings.create(system).withRememberEntities(true)

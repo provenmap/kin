@@ -134,6 +134,33 @@ runtime.tasks().decline(taskId, "person:asha", "On a call");
 runtime.directory().setPresence(ParticipantId.person("asha"), Presence.State.AWAY);
 ```
 
+Agents can call other agents as tools. `ask_` waits for the answer, `start_` doesn't wait, and `hand_off_to_` passes the conversation on. The caller sets limits on depth, spend and time, and can require approval:
+
+```java
+        .agent(AgentDefinition.builder("support", "1")
+                .agent("pricing")                                              // ask_pricing
+                .agent(AgentCall.to("returns").mode(AgentCall.Mode.HANDOFF))   // hand_off_to_returns
+                .agent(AgentCall.withCapability("approve-refund").maxSpend("0.50"))
+                ...
+```
+
+Skills group tools with their instructions and settings. Profiles share skills, rules, hooks and the model across agents. Hooks run at fixed points in a turn and can deny, change or send for approval:
+
+```java
+        .skill(Skill.builder("refunds", "1")
+                .section("refunds", "Refunds", "Refunds up to {{settings.refundLimit}} go through at once.")
+                .setting("refundLimit", "number", 50)
+                .tool("issue_refund", ApprovalRule.above("args.amount > settings.refundLimit", "finance"))
+                .build())
+        .profile(AgentProfile.builder("returns-desk", "1").model("demo", null).skill("orders")
+                .hook(Hooks.beforeToolCall("no-big-refunds", (ctx, tool, args) -> args.path("amount").asInt() > 500
+                        ? HookDecision.deny("Too large") : HookDecision.proceed()))
+                .build())
+        .agent(AgentDefinition.builder("assistant", "1").extend("returns-desk").skill("refunds").prompt(...).build())
+```
+
+Every hook decision is recorded as a `HookApplied` event, and each turn records the skills it ran with. A skill marked `onDemand()` is only listed in the prompt. The model loads it with `use_skill` when a case needs it. See [agent-skills-plan.md](docs/agent-skills-plan.md) and [agent-calls-plan.md](docs/agent-calls-plan.md) for what is built.
+
 [Main.java](durable-agents/example/src/main/java/io/durableagents/example/Main.java) shows a full setup, including cluster configuration. The workflow spec is [return-request.json](durable-agents/example/src/main/resources/io/durableagents/example/return-request.json).
 
 ## Where this differs from the spec

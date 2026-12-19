@@ -105,9 +105,12 @@ class SerializationTest {
         var handed = new SessionEvent.TurnHandedOff("t", "c", "hand_off_to_b", "b", "s", "a:1/t/c", "r", "h", 1, 2,
                 BigDecimal.ONE, now);
         assertThat(roundTrip(handed)).isEqualTo(handed);
+        var hook = new SessionEvent.HookApplied("t", "no-big-refunds", "1", "BEFORE_TOOL_CALL", "REPLACE", "Capped",
+                "c", "before", "after", java.time.Instant.parse("2026-12-19T00:00:00Z"));
+        assertThat(roundTrip(hook)).isEqualTo(hook);
         SessionState state = SessionState.empty("a", "1")
                 .apply(new SessionEvent.TurnStarted("t", "1", "p", "1", "m", "in", "h", null, new ReplyTarget.None(),
-                        Overrides.NONE, now, cc));
+                        Overrides.NONE, now, cc, List.of("refunds@1")));
         SessionState back = roundTrip(state);
         assertThat(back.turn().callContext()).isEqualTo(cc);
         assertThat(back.delegatedCost()).isEqualByComparingTo(BigDecimal.ZERO);

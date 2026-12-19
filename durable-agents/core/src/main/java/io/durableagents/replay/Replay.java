@@ -241,10 +241,13 @@ public final class Replay {
         List<ModelCallStarted> calls = new ArrayList<>();
         List<ModelCallFinished> finishes = new ArrayList<>();
         Map<String, String> resultRefByToolCall = new HashMap<>();
+        Map<String, String> rawResultByToolCall = new HashMap<>();
         TurnCompleted completed = null;
         for (SessionEvent e : events) {
             if (!ts.turnId().equals(e.turnId())) continue;
             switch (e) {
+                case HookApplied h when "AFTER_TOOL_CALL".equals(h.point()) && h.beforeRef() != null
+                        && h.toolCallId() != null -> rawResultByToolCall.putIfAbsent(h.toolCallId(), h.beforeRef());
                 case ModelCallStarted s -> calls.add(s);
                 case ModelCallFinished f -> finishes.add(f);
                 case ToolCallFinished t -> resultRefByToolCall.put(t.toolCallId(), t.resultRef());
@@ -264,7 +267,7 @@ public final class Replay {
             b.notReplayable(prefix + "The recorded payloads of turn " + ts.turnId() + " were erased");
             return null;
         }
-        record RecordedTool(String tool, JsonNode args, JsonNode result) {}
+        record RecordedTool(String tool, JsonNode args, JsonNode result, JsonNode rawResult) {}
         List<RecordedTool> recordedTools = new ArrayList<>();
         long recordedTokens = 0;
         BigDecimal recordedCost = BigDecimal.ZERO;
@@ -273,7 +276,9 @@ public final class Replay {
             recordedCost = recordedCost.add(f.cost());
             for (ToolCallRef r : f.toolCalls()) {
                 String resultRef = resultRefByToolCall.get(r.toolCallId());
-                recordedTools.add(new RecordedTool(r.tool(), load(r.argsRef()), resultRef == null ? null : load(resultRef)));
+                String rawRef = rawResultByToolCall.get(r.toolCallId());
+                recordedTools.add(new RecordedTool(r.tool(), load(r.argsRef()), resultRef == null ? null : load(resultRef),
+                        rawRef == null ? null : load(rawRef)));
             }
         }
         JsonNode recordedOutput = completed == null ? null : load(completed.outputRef());
@@ -320,8 +325,13 @@ public final class Replay {
                         b.notes.add(prefix + "Tool call " + (idx + 1) + " has no recorded result; replay stops there");
                         return null;
                     }
+                    JsonNode result = rec.result();
+                    if (options.runHooks() && def != null) {
+                        result = rerunToolHooks(def, ts, tc, rec.rawResult() != null ? rec.rawResult() : rec.result(),
+                                rec.result(), b, prefix + "Tool call " + (idx + 1) + ": ");
+                    }
                     messages.add(ChatMessage.toolResult(tc.id(), tc.name(),
-                            rec.result().isTextual() ? rec.result().asText() : Json.write(rec.result())));
+                            result.isTextual() ? result.asText() : Json.write(result)));
                     idx++;
                 }
                 continue;
@@ -346,6 +356,48 @@ public final class Replay {
         }
         b.diverge(prefix + "The new run made " + MAX_RUN_CALLS + " model calls without answering");
         return null;
+    }
+
+    /**
+     * Runs the agent's current tool hooks on a replayed call: a denial becomes the result the model sees, and the
+     * after-call hooks see the tool's raw recorded result. Differences from the recorded result are noted.
+     */
+    private JsonNode rerunToolHooks(AgentDefinition def, TurnStarted ts, ToolCallRequest tc, JsonNode raw,
+                                    JsonNode recorded, Builder b, String prefix) {
+        io.durableagents.hook.HookContext hc = new io.durableagents.hook.HookContext(def.type(), "replay", ts.turnId(),
+                def.version(), ts.subjectId(), svc.skillSettings(def), svc.expressions);
+        JsonNode result = raw;
+        for (io.durableagents.hook.AgentHook h : def.hooks()) {
+            if (!h.points().contains(io.durableagents.hook.HookPoint.BEFORE_TOOL_CALL)) continue;
+            io.durableagents.hook.HookDecision d = h.beforeToolCall(hc, tc.name(), tc.arguments()).toCompletableFuture().join();
+            if (d != null && (d.kind() == io.durableagents.hook.HookDecision.Kind.DENY)) {
+                result = Json.object().put("error", d.text() == null ? "Not allowed" : d.text()).put("deniedBy", "hook");
+                b.notes.add(prefix + "hook " + h.id() + " denies the call");
+                break;
+            }
+            if (d != null && d.kind() == io.durableagents.hook.HookDecision.Kind.ASK) {
+                b.notes.add(prefix + "hook " + h.id() + " would ask " + d.role() + " to approve");
+            }
+        }
+        if (!result.has("deniedBy")) {
+            List<io.durableagents.hook.AgentHook> after = new ArrayList<>();
+            for (io.durableagents.hook.AgentHook h : def.hooks()) {
+                if (h.points().contains(io.durableagents.hook.HookPoint.AFTER_TOOL_CALL)) after.add(h);
+            }
+            java.util.Collections.reverse(after);
+            for (io.durableagents.hook.AgentHook h : after) {
+                io.durableagents.hook.HookDecision d = h.afterToolCall(hc, tc.name(), tc.arguments(), result)
+                        .toCompletableFuture().join();
+                if (d != null && d.kind() == io.durableagents.hook.HookDecision.Kind.REPLACE && d.value() != null) {
+                    result = d.value();
+                }
+            }
+        }
+        if (!Json.sameContent(result, recorded)) {
+            b.notes.add(prefix + "with the hooks run again the model sees " + Json.write(result) + " where it saw "
+                    + Json.write(recorded));
+        }
+        return result;
     }
 
     private ModelRequest adjust(ModelRequest req, String promptId, String recordedVersion, ReplayOptions o, Builder b) {

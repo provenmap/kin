@@ -89,4 +89,7 @@ public sealed interface SessionCommand extends JsonSerializable {
     record Idle() implements SessionCommand {}
 
     record AgentCallTimedOut(String toolCallId, String callId) implements SessionCommand {}
+
+    /** The hooks of one point have run; {@code then} carries on with their outcome. */
+    record HooksRan(Object outcome, Throwable error, java.util.function.Consumer<Object> then) implements SessionCommand {}
 }

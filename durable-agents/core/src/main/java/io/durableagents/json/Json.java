@@ -180,4 +180,32 @@ public final class Json {
         cur.set(parts[parts.length - 1], value == null ? NullNode.getInstance() : value);
         return copy;
     }
+
+    /** Returns a copy of {@code root} without the field at {@code dotPath}; unchanged if it is absent. */
+    public static JsonNode withoutValueAt(JsonNode root, String dotPath) {
+        if (root == null || !root.isObject()) return root;
+        ObjectNode copy = ((ObjectNode) root).deepCopy();
+        String[] parts = dotPath.split("\\.");
+        JsonNode cur = copy;
+        for (int i = 0; i < parts.length - 1; i++) {
+            cur = cur.get(parts[i]);
+            if (cur == null || !cur.isObject()) return copy;
+        }
+        ((ObjectNode) cur).remove(parts[parts.length - 1]);
+        return copy;
+    }
+
+    /** Replaces {@code {{settings.name}}} in {@code text} with values from {@code settings}; unknown names stay. */
+    public static String renderSettings(String text, JsonNode settings) {
+        if (text == null || settings == null || !text.contains("{{")) return text;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\{\\{\\s*settings\\.([A-Za-z0-9_.]+)\\s*}}").matcher(text);
+        StringBuilder out = new StringBuilder();
+        while (m.find()) {
+            JsonNode v = at(settings, m.group(1));
+            String rep = v == null || v.isMissingNode() || v.isNull() ? m.group(0) : v.isTextual() ? v.asText() : v.toString();
+            m.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(rep));
+        }
+        m.appendTail(out);
+        return out.toString();
+    }
 }

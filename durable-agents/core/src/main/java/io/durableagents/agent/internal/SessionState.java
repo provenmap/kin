@@ -298,7 +298,7 @@ public record SessionState(String agentType, String sessionId, List<HistoryItem>
             }
             case SessionEvent.ApprovalRequested e -> {
                 ToolItem i = turn.tool(e.toolCallId());
-                ToolItem ni = new ToolItem(i.toolCallId(), i.tool(), i.argsRef(), ToolStatus.AWAITING_APPROVAL, null,
+                ToolItem ni = new ToolItem(i.toolCallId(), i.tool(), i.argsRef(), ToolStatus.AWAITING_APPROVAL, e.execArgsRef(),
                         e.taskId(), e.mode(), e.role(), e.escalateTo(), e.timeoutMillis(), e.deadline(), false, null,
                         false, 0, null, null);
                 yield with(history, turn.replaceTool(ni));
@@ -414,6 +414,7 @@ public record SessionState(String agentType, String sessionId, List<HistoryItem>
                 yield withCalls(history, calls, plus(pendingResults, item), wakeRequested || e.wake(), delegatedCost,
                         turn);
             }
+            case SessionEvent.HookApplied e -> this;
             case SessionEvent.SessionPaused e -> withPause(true, e.reason());
             case SessionEvent.SessionResumed e -> withPause(false, null);
         };

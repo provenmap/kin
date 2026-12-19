@@ -80,6 +80,9 @@ public final class Services {
     public final PersonDirectory people;
     public final Assigner assigner;
     public final io.durableagents.trigger.internal.Triggers triggers;
+    public final io.durableagents.skill.SkillRegistry skills;
+    /** Skill settings set while running, such as from the console's policy; read at every turn. */
+    public volatile io.durableagents.skill.SkillSettingsSource skillSettings = io.durableagents.skill.SkillSettingsSource.NONE;
 
     private final ClusterSharding sharding;
     private final java.util.Set<String> registeredInboxes = ConcurrentHashMap.newKeySet();
@@ -90,7 +93,8 @@ public final class Services {
                     DurableAgentsListener listener, ActivityFeed activity, Telemetry telemetry, AgentControlCache control,
                     Clock clock, Map<String, ExternalTaskHandler> externalHandlers, Duration sessionIdleTimeout,
                     Duration askTimeout, boolean allowSimulatedCrash, PersonDirectory people,
-                    AssignmentPolicy assignmentPolicy, io.durableagents.trigger.internal.Triggers triggers) {
+                    AssignmentPolicy assignmentPolicy, io.durableagents.trigger.internal.Triggers triggers,
+                    io.durableagents.skill.SkillRegistry skills) {
         this.system = system;
         this.agents = agents;
         this.tools = tools;
@@ -114,7 +118,27 @@ public final class Services {
         this.people = people;
         this.assigner = new Assigner(sharding, presence, expressions, assignmentPolicy, askTimeout);
         this.triggers = triggers;
+        this.skills = skills;
         triggers.bind(this);
+    }
+
+    /**
+     * The settings of every skill of an agent for one turn: each skill's resolved values with this runtime's overrides
+     * applied, flat (later skills win on a name clash), and also under {@code skills.<id>}.
+     */
+    public com.fasterxml.jackson.databind.node.ObjectNode skillSettings(io.durableagents.agent.AgentDefinition def) {
+        com.fasterxml.jackson.databind.node.ObjectNode flat = Json.object();
+        com.fasterxml.jackson.databind.node.ObjectNode bySkill = Json.object();
+        for (io.durableagents.skill.ResolvedSkill rs : def.resolvedSkills()) {
+            com.fasterxml.jackson.databind.node.ObjectNode one = rs.settings() == null ? Json.object()
+                    : ((com.fasterxml.jackson.databind.node.ObjectNode) rs.settings()).deepCopy();
+            com.fasterxml.jackson.databind.JsonNode over = skillSettings.settingsFor(def.type(), rs.id());
+            if (over != null && over.isObject()) one.setAll((com.fasterxml.jackson.databind.node.ObjectNode) over);
+            flat.setAll(one);
+            bySkill.set(rs.id(), one);
+        }
+        flat.set("skills", bySkill);
+        return flat;
     }
 
     public ClusterSharding sharding() {

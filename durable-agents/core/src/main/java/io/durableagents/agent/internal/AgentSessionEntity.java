@@ -19,6 +19,13 @@ import io.durableagents.agent.internal.SessionState.*;
 import io.durableagents.approval.ApprovalMode;
 import io.durableagents.approval.ApprovalRule;
 import io.durableagents.approval.Decision;
+import io.durableagents.hook.AgentHook;
+import io.durableagents.hook.HookContext;
+import io.durableagents.hook.HookDecision;
+import io.durableagents.hook.HookPoint;
+import io.durableagents.skill.InstructionSection;
+import io.durableagents.skill.ResolvedSkill;
+import io.durableagents.skill.Skill;
 import io.durableagents.inbox.HumanTask;
 import io.durableagents.internal.Services;
 import io.durableagents.json.Json;
@@ -119,6 +126,9 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
     private boolean hydrated = false;
     private String busy = null;
     private boolean wakeSent = false;
+    /** HookApplied events and payloads to write with the next step's events. */
+    private final List<SessionEvent> pendingHookEvents = new ArrayList<>();
+    private final List<Payload> pendingHookPayloads = new ArrayList<>();
 
     private AgentSessionEntity(ActorContext<SessionCommand> ctx, TimerScheduler<SessionCommand> timers,
                                ActorRef<ClusterSharding.ShardCommand> shard, String entityId, Services services) {
@@ -213,6 +223,12 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
                 yield Effect().none();
             }
             case ApprovalTimeout c -> onApprovalTimeout(s, c);
+            case HooksRan c -> {
+                busy = null;
+                HookChain o = c.error() != null ? HookChain.failed(c.error()) : (HookChain) c.outcome();
+                c.then().accept(o);
+                yield busy == null ? Effect().unstashAll() : Effect().none();
+            }
             case Idle c -> {
                 if (s.turn() == null && busy == null) shard.tell(new ClusterSharding.Passivate<>(ctx.getSelf()));
                 yield Effect().none();
@@ -273,15 +289,38 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
             return Effect().none();
         }
         String model = ov.model() != null ? ov.model() : def.model().primary();
+        JsonNode input = c.input() == null ? Json.text("") : c.input();
+        List<AgentHook> hooks = hooksFor(def, HookPoint.TURN_START);
+        if (hooks.isEmpty()) {
+            beginTurn(c, def, promptVersion, model, ov, cc, input);
+            return Effect().none();
+        }
+        HookContext hc = hookContext(def, c.turnId(), c.subjectId());
+        withHooks(hooks, HookPoint.TURN_START, input, (h, in) -> h.turnStart(hc, in), o -> {
+            if (o.stop != null) {
+                publish("TurnRefused", Json.object().put("turnId", c.turnId()).put("reason", o.stop.text()));
+                deliverResult(new TurnResult(agentType, sessionId, c.turnId(), TurnResult.Status.FAILED, null, "HOOK",
+                        o.stop.text(), 0, 0, BigDecimal.ZERO, def.version(), null), c.replyTo());
+                return;
+            }
+            recordHooks(c.turnId(), HookPoint.TURN_START, null, o, input, o.subject);
+            beginTurn(c, def, promptVersion, model, ov, cc, o.subject);
+        });
+        return Effect().none();
+    }
+
+    private void beginTurn(StartTurn c, AgentDefinition def, String promptVersion, String model, Overrides ov,
+                           CallContext cc, JsonNode input) {
         ObjectNode inputBody = Json.object();
-        inputBody.set("input", c.input() == null ? Json.text("") : c.input());
+        inputBody.set("input", input);
         PayloadRef ref = PayloadRef.of(inputBody);
         String subject = c.subjectId();
         TurnStarted ev = new TurnStarted(c.turnId(), def.version(), def.prompt().id(), promptVersion, model, ref.id(),
-                ref.hash(), subject, c.replyTo() == null ? new ReplyTarget.None() : c.replyTo(), ov, now(), cc);
+                ref.hash(), subject, c.replyTo() == null ? new ReplyTarget.None() : c.replyTo(), ov, now(), cc,
+                def.skillSet());
         storeAndPersist(List.of(ref.payload(subject, inputBody)), List.of(ev), ns -> publish("TurnStarted",
-                Json.object().put("turnId", c.turnId()).put("agentVersion", def.version()).put("model", model)));
-        return Effect().none();
+                Json.object().put("turnId", c.turnId()).put("agentVersion", def.version()).put("model", model)
+                        .put("skills", String.join(", ", def.skillSet()))));
     }
 
     private Effect<SessionEvent, SessionState> onDecide(SessionState s, Decide c) {
@@ -306,7 +345,7 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
             }
             switch (d.kind()) {
                 case APPROVE -> events.add(new ApprovalDecided(t.turnId(), item.toolCallId(), d.kind(), by, d.note(),
-                        item.argsRef(), null, null, at));
+                        item.execArgsRef() != null ? item.execArgsRef() : item.argsRef(), null, null, at));
                 case EDIT_AND_APPROVE -> {
                     Tool tool = svc.tools.get(item.tool()).orElse(null);
                     List<String> errors = tool == null ? List.of()
@@ -366,6 +405,13 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
             c.replyTo().tell(new DecisionAck(true, null));
             publish("Decided", Json.object().put("toolCallId", item.toolCallId()).put("decision", d.kind().name())
                     .put("by", by));
+            AgentDefinition hdef = svc.agents.get(agentType, t.agentVersion()).orElse(null);
+            if (hdef != null) {
+                HookContext hc = hookContext(hdef, t.turnId(), t.subjectId());
+                for (AgentHook h : hooksFor(hdef, HookPoint.APPROVAL_DECIDED)) {
+                    CompletableFuture.runAsync(() -> h.approvalDecided(hc, item.tool(), d));
+                }
+            }
             afterTurnEnded(s, ns);
         });
         return Effect().none();
@@ -555,7 +601,35 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
             return;
         }
         PromptTemplate prompt = svc.agents.prompt(t.promptId(), t.promptVersion()).orElse(def.prompt());
-        ModelRequest request = buildRequest(s, def, prompt, t.model());
+        ModelRequest built = buildRequest(s, def, prompt, t.model());
+        List<AgentHook> hooks = hooksFor(def, HookPoint.BEFORE_MODEL_CALL);
+        if (hooks.isEmpty()) {
+            continueModelCall(s, t, def, built);
+            return;
+        }
+        HookContext hc = hookContext(def, t.turnId(), t.subjectId());
+        withHooks(hooks, HookPoint.BEFORE_MODEL_CALL, null, (h, x) -> h.beforeModelCall(hc, built), o -> {
+            recordHooks(t.turnId(), HookPoint.BEFORE_MODEL_CALL, null, o, null, null);
+            if (o.stop != null) {
+                storeAndPersist(List.of(), List.of(failEvent(t, "HOOK", "Refused by a hook: " + o.stop.text())),
+                        ns -> afterTurnEnded(s, ns));
+                return;
+            }
+            continueModelCall(s, t, def, o.context.length() == 0 ? built : withSystemText(built, o.context.toString()));
+        });
+    }
+
+    private static ModelRequest withSystemText(ModelRequest r, String text) {
+        List<ChatMessage> msgs = new ArrayList<>(r.messages());
+        if (!msgs.isEmpty() && msgs.get(0).role() == io.durableagents.model.Role.SYSTEM) {
+            msgs.set(0, ChatMessage.system(msgs.get(0).content() + text));
+        } else {
+            msgs.add(0, ChatMessage.system(text.trim()));
+        }
+        return new ModelRequest(r.model(), msgs, r.tools(), r.outputSchema(), r.maxOutputTokens());
+    }
+
+    private void continueModelCall(SessionState s, ActiveTurn t, AgentDefinition def, ModelRequest request) {
         Budget b = def.budget();
         long estIn = estimateTokens(request);
         // Every budget is held by limiting the reply: the input is known before the call, the reply is not, so
@@ -706,6 +780,21 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         String model = r.model() == null ? t.model() : r.model();
         BigDecimal cost = svc.prices.cost(model, r.usage());
         svc.settleDailyBudget(agentType, c.callId(), r.usage().total(), cost, def.budget());
+        List<AgentHook> hooks = hooksFor(def, HookPoint.AFTER_MODEL_CALL);
+        if (hooks.isEmpty()) {
+            recordModelReply(s, t, c, r, model, cost, null);
+            return Effect().none();
+        }
+        HookContext hc = hookContext(def, t.turnId(), t.subjectId());
+        withHooks(hooks, HookPoint.AFTER_MODEL_CALL, null, (h, x) -> h.afterModelCall(hc, r), o -> {
+            recordHooks(t.turnId(), HookPoint.AFTER_MODEL_CALL, null, o, null, null);
+            recordModelReply(s, t, c, r, model, cost, o.stop);
+        });
+        return Effect().none();
+    }
+
+    private void recordModelReply(SessionState s, ActiveTurn t, ModelReplied c, ModelResponse r, String model,
+                                  BigDecimal cost, HookDecision refused) {
         JsonNode body = Json.toJson(new ModelResponse(r.text(), r.toolCalls(), r.usage(), model));
         PayloadRef ref = PayloadRef.of(body);
         List<Payload> payloads = new ArrayList<>();
@@ -722,11 +811,19 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         }
         ModelCallFinished ev = new ModelCallFinished(t.turnId(), c.callId(), ref.id(), ref.hash(), calls,
                 r.usage().inputTokens(), r.usage().outputTokens(), cost, model, now());
-        storeAndPersist(payloads, List.of(ev), ns -> publish("ModelCallFinished", Json.object()
-                .put("turnId", t.turnId()).put("callId", c.callId()).put("model", model)
-                .put("inputTokens", r.usage().inputTokens()).put("outputTokens", r.usage().outputTokens())
-                .put("cost", cost.toPlainString()).put("toolCalls", calls.size())));
-        return Effect().none();
+        List<SessionEvent> events = new ArrayList<>(List.of(ev));
+        if (refused != null) {
+            events.add(new TurnFailed(t.turnId(), "HOOK", "Refused by a hook: " + refused.text(),
+                    t.inputTokens() + r.usage().inputTokens(), t.outputTokens() + r.usage().outputTokens(),
+                    t.cost().add(cost), now()));
+        }
+        storeAndPersist(payloads, events, ns -> {
+            publish("ModelCallFinished", Json.object()
+                    .put("turnId", t.turnId()).put("callId", c.callId()).put("model", model)
+                    .put("inputTokens", r.usage().inputTokens()).put("outputTokens", r.usage().outputTokens())
+                    .put("cost", cost.toPlainString()).put("toolCalls", calls.size()));
+            afterTurnEnded(s, ns);
+        });
     }
 
     private void onModelFailure(SessionState s, ActiveTurn t, AgentDefinition def, String callId, Throwable error) {
@@ -841,7 +938,34 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
                 }
             }
         }
+        if (problem == null) {
+            List<AgentHook> hooks = hooksFor(def, HookPoint.BEFORE_OUTPUT);
+            if (!hooks.isEmpty()) {
+                HookContext hc = hookContext(def, t.turnId(), t.subjectId());
+                JsonNode out = output;
+                withHooks(hooks, HookPoint.BEFORE_OUTPUT, out, (h, x) -> h.beforeOutput(hc, out), o -> {
+                    recordHooks(t.turnId(), HookPoint.BEFORE_OUTPUT, null, o, null, null);
+                    if (o.stop != null && o.stop.kind() == HookDecision.Kind.BLOCK) {
+                        storeAndPersist(List.of(), List.of(failEvent(t, "GUARDRAIL", "Blocked: " + o.stop.text())),
+                                ns -> afterTurnEnded(s, ns));
+                    } else if (o.stop != null) {
+                        rejectOutput(s, t, def, "The answer was not accepted: " + o.stop.text());
+                    } else {
+                        completeTurn(s, t, out);
+                    }
+                });
+                return;
+            }
+        }
         if (problem != null) {
+            rejectOutput(s, t, def, problem);
+            return;
+        }
+        completeTurn(s, t, output);
+    }
+
+    private void rejectOutput(SessionState s, ActiveTurn t, AgentDefinition def, String problem) {
+        {
             if (t.outputRetries() >= def.outputRetries()) {
                 storeAndPersist(List.of(), List.of(failEvent(t, "INVALID_OUTPUT", problem)), ns -> afterTurnEnded(s, ns));
                 return;
@@ -853,8 +977,10 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
             storeAndPersist(List.of(ref.payload(t.subjectId(), fb)),
                     List.of(new OutputRejected(t.turnId(), problem, ref.id(), ref.hash(), now())),
                     ns -> publish("OutputRejected", Json.object().put("turnId", t.turnId()).put("reason", reason)));
-            return;
         }
+    }
+
+    private void completeTurn(SessionState s, ActiveTurn t, JsonNode output) {
         PayloadRef ref = PayloadRef.of(output);
         TurnCompleted ev = new TurnCompleted(t.turnId(), ref.id(), ref.hash(), t.inputTokens(), t.outputTokens(),
                 t.cost(), t.agentVersion(), t.model(), now());
@@ -866,13 +992,17 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
     // ------------------------------------------------------------------------------------------------
 
     private void handleToolRequest(SessionState s, ActiveTurn t, AgentDefinition def, ToolItem item) {
+        if (USE_SKILL.equals(item.tool()) || READ_RESOURCE.equals(item.tool())) {
+            handleSkillTool(s, t, def, item);
+            return;
+        }
         AgentCall call = def.agentCall(item.tool()).orElse(null);
         if (call != null) {
             handleAgentCallRequest(s, t, def, item, call);
             return;
         }
         Tool tool = svc.tools.get(item.tool()).orElse(null);
-        ToolGrant grant = def.grant(item.tool()).orElse(null);
+        ToolGrant grant = grantFor(s, def, item.tool());
         if (tool == null || grant == null) {
             toolResultNow(t, item, Json.object().put("error", "Tool " + item.tool() + " is not available to this agent"), true);
             return;
@@ -883,20 +1013,53 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
             toolResultNow(t, item, Json.object().put("error", "Invalid arguments: " + String.join("; ", errors)), true);
             return;
         }
-        if (tool.descriptor().readOnly()) {
-            startTool(t, def, item, item.argsRef());
-            return;
-        }
-        ApprovalRule rule = svc.approvals.ruleFor(agentType, item.tool(),
-                grant.approval() == null ? ApprovalRule.never() : grant.approval());
-        if (!needsApproval(rule, item, args)) {
-            startTool(t, def, item, item.argsRef());
-            return;
-        }
-        requestApproval(t, item, tool.descriptor().description(), rule, args);
+        withToolHooks(t, def, item, args, (argsRef, askRole) -> {
+            JsonNode a = cache.get(argsRef);
+            if (askRole == null && tool.descriptor().readOnly()) {
+                startTool(t, def, item, argsRef);
+                return;
+            }
+            ApprovalRule rule = askRole != null ? ApprovalRule.always(askRole) : svc.approvals.ruleFor(agentType,
+                    item.tool(), grant.approval() == null ? ApprovalRule.never() : grant.approval());
+            if (!needsApproval(def, rule, item, a)) {
+                startTool(t, def, item, argsRef);
+                return;
+            }
+            requestApproval(t, item, tool.descriptor().description(), rule, a, argsRef);
+        });
     }
 
-    private boolean needsApproval(ApprovalRule rule, ToolItem item, JsonNode args) {
+    /**
+     * Runs the BEFORE_TOOL_CALL hooks, then {@code then} with the arguments to use (their payload id) and the role a
+     * hook asked to approve, if any. A denied call gets its result here and {@code then} does not run.
+     */
+    private void withToolHooks(ActiveTurn t, AgentDefinition def, ToolItem item, JsonNode args,
+                               java.util.function.BiConsumer<String, String> then) {
+        List<AgentHook> hooks = hooksFor(def, HookPoint.BEFORE_TOOL_CALL);
+        if (hooks.isEmpty()) {
+            then.accept(item.argsRef(), null);
+            return;
+        }
+        HookContext hc = hookContext(def, t.turnId(), t.subjectId());
+        withHooks(hooks, HookPoint.BEFORE_TOOL_CALL, args, (h, a) -> h.beforeToolCall(hc, item.tool(), a), o -> {
+            recordHooks(t.turnId(), HookPoint.BEFORE_TOOL_CALL, item.toolCallId(), o, args, o.subject);
+            if (o.stop != null) {
+                toolResultNow(t, item, Json.object().put("error", o.stop.text() == null ? "Not allowed" : o.stop.text())
+                        .put("deniedBy", "hook"), true);
+                return;
+            }
+            String argsRef = item.argsRef();
+            if (o.replaced) {
+                PayloadRef ref = PayloadRef.of(o.subject);
+                pendingHookPayloads.add(ref.payload(t.subjectId(), o.subject));
+                cache.put(ref.id(), o.subject);
+                argsRef = ref.id();
+            }
+            then.accept(argsRef, o.askRole);
+        });
+    }
+
+    private boolean needsApproval(AgentDefinition def, ApprovalRule rule, ToolItem item, JsonNode args) {
         return switch (rule.mode()) {
             case NEVER_ASK -> false;
             case ALWAYS_ASK, PROPOSE_ONLY -> true;
@@ -904,6 +1067,7 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
                 ObjectNode ctxDoc = Json.object();
                 ctxDoc.set("args", args);
                 ctxDoc.set("limits", svc.approvals.limits(agentType));
+                ctxDoc.set("settings", svc.skillSettings(def));
                 try {
                     yield rule.condition() == null || svc.expressions.evaluateBoolean(rule.condition(), ctxDoc);
                 } catch (RuntimeException e) {
@@ -914,7 +1078,8 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         };
     }
 
-    private void requestApproval(ActiveTurn t, ToolItem item, String toolDescription, ApprovalRule rule, JsonNode args) {
+    private void requestApproval(ActiveTurn t, ToolItem item, String toolDescription, ApprovalRule rule, JsonNode args,
+                                 String argsRef) {
         String taskId = taskId(entityId, item.toolCallId());
         JsonNode resp = cache.get(t.lastResponseRef());
         ObjectNode details = Json.object().put("agentType", agentType).put("sessionId", sessionId)
@@ -927,7 +1092,8 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         Instant deadline = rule.timeout() == null ? null : at.plus(rule.timeout());
         String role = rule.role() == null ? "operator" : rule.role();
         ApprovalRequested ev = new ApprovalRequested(t.turnId(), item.toolCallId(), item.tool(), taskId, rule.mode(),
-                role, rule.escalateTo(), rule.timeout() == null ? null : rule.timeout().toMillis(), deadline, ref.id(), at);
+                role, rule.escalateTo(), rule.timeout() == null ? null : rule.timeout().toMillis(), deadline, ref.id(), at,
+                argsRef.equals(item.argsRef()) ? null : argsRef);
         HumanTask task = new HumanTask(taskId,
                 rule.mode() == ApprovalMode.PROPOSE_ONLY ? HumanTask.Kind.PROPOSAL : HumanTask.Kind.APPROVAL, role,
                 (rule.mode() == ApprovalMode.PROPOSE_ONLY ? "Proposed: " : "Approve: ") + item.tool() + " (" + agentType + ")",
@@ -1001,10 +1167,17 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         Throwable err = c.error();
         if (err == null) {
             JsonNode body = c.result() == null ? Json.object() : c.result();
-            PayloadRef ref = PayloadRef.of(body);
-            storeAndPersist(List.of(ref.payload(t.subjectId(), body)), List.of(new ToolCallFinished(t.turnId(),
-                    item.toolCallId(), c.callId(), item.tool(), ref.id(), ref.hash(), false, now())),
-                    ns -> publish("ToolCallFinished", Json.object().put("tool", item.tool()).put("isError", false)));
+            List<AgentHook> hooks = hooksFor(def, HookPoint.AFTER_TOOL_CALL);
+            if (hooks.isEmpty()) {
+                finishToolCall(t, item, c.callId(), body);
+                return Effect().none();
+            }
+            HookContext hc = hookContext(def, t.turnId(), t.subjectId());
+            JsonNode args = cache.get(item.execArgsRef());
+            withHooks(hooks, HookPoint.AFTER_TOOL_CALL, body, (h, res) -> h.afterToolCall(hc, item.tool(), args, res), o -> {
+                recordHooks(t.turnId(), HookPoint.AFTER_TOOL_CALL, item.toolCallId(), o, body, o.subject);
+                finishToolCall(t, item, c.callId(), o.subject);
+            });
             return Effect().none();
         }
         if (err instanceof ToolException te && te.kind() == ToolException.Kind.REJECTED) {
@@ -1039,6 +1212,13 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
                     ns -> afterTurnEnded(s, ns));
         }
         return Effect().none();
+    }
+
+    private void finishToolCall(ActiveTurn t, ToolItem item, String callId, JsonNode body) {
+        PayloadRef ref = PayloadRef.of(body);
+        storeAndPersist(List.of(ref.payload(t.subjectId(), body)), List.of(new ToolCallFinished(t.turnId(),
+                item.toolCallId(), callId, item.tool(), ref.id(), ref.hash(), false, now())),
+                ns -> publish("ToolCallFinished", Json.object().put("tool", item.tool()).put("isError", false)));
     }
 
     private void outcomeUnknown(ActiveTurn t, ToolItem item, String reason) {
@@ -1219,14 +1399,18 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
             toolResultNow(t, item, Json.object().put("error", "Invalid arguments: " + String.join("; ", errors)), true);
             return;
         }
-        ApprovalRule rule = svc.approvals.ruleFor(agentType, item.tool(), call.approvalOrNever());
-        if (needsApproval(rule, item, args)) {
-            String what = (call.mode() == AgentCall.Mode.HANDOFF ? "Hand the conversation to " : "Ask ")
-                    + target.agentType() + (targetDef.purpose() == null ? "" : ": " + targetDef.purpose());
-            requestApproval(t, item, what, rule, args);
-            return;
-        }
-        startAgentCall(s, t, def, item, call, item.argsRef());
+        withToolHooks(t, def, item, args, (argsRef, askRole) -> {
+            JsonNode a = cache.get(argsRef);
+            ApprovalRule rule = askRole != null ? ApprovalRule.always(askRole)
+                    : svc.approvals.ruleFor(agentType, item.tool(), call.approvalOrNever());
+            if (needsApproval(def, rule, item, a)) {
+                String what = (call.mode() == AgentCall.Mode.HANDOFF ? "Hand the conversation to " : "Ask ")
+                        + target.agentType() + (targetDef.purpose() == null ? "" : ": " + targetDef.purpose());
+                requestApproval(t, item, what, rule, a, argsRef);
+                return;
+            }
+            startAgentCall(s, t, def, item, call, argsRef);
+        });
     }
 
     private void startAgentCall(SessionState s, ActiveTurn t, AgentDefinition def, ToolItem item, AgentCall call,
@@ -1453,6 +1637,237 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         return Effect().none();
     }
 
+
+    // ------------------------------------------------------------------------------------------------
+    // Skills loaded on demand
+    // ------------------------------------------------------------------------------------------------
+
+    static final String USE_SKILL = "use_skill";
+    static final String READ_RESOURCE = "read_skill_resource";
+
+    /** Skills the model loaded with use_skill in this session, from the history. */
+    private List<Skill> loadedSkills(SessionState s, AgentDefinition def) {
+        List<Skill> out = new ArrayList<>();
+        for (HistoryItem h : s.history()) {
+            if (h.kind() != ItemKind.TOOL || !USE_SKILL.equals(h.toolName())) continue;
+            JsonNode body = cache.get(h.ref());
+            String id = body == null ? null : body.path("loaded").asText(null);
+            if (id == null || out.stream().anyMatch(k -> k.id().equals(id))) continue;
+            def.resolvedSkills().stream().filter(r -> r.id().equals(id)).findFirst()
+                    .flatMap(r -> svc.skills.skill(r.id(), r.version())).ifPresent(out::add);
+        }
+        return out;
+    }
+
+    private boolean hasResources(AgentDefinition def, List<Skill> loaded) {
+        for (ResolvedSkill r : def.resolvedSkills()) {
+            if (r.loading() == Skill.Loading.ALWAYS
+                    && svc.skills.skill(r.id(), r.version()).map(k -> !k.resources().isEmpty()).orElse(false)) {
+                return true;
+            }
+        }
+        return loaded.stream().anyMatch(k -> !k.resources().isEmpty());
+    }
+
+    /** The grant for a tool: the agent's own, or that of a skill the model loaded. */
+    private ToolGrant grantFor(SessionState s, AgentDefinition def, String tool) {
+        ToolGrant g = def.grant(tool).orElse(null);
+        if (g != null) return g;
+        for (Skill sk : loadedSkills(s, def)) {
+            for (ToolGrant sg : sk.tools()) if (sg.tool().equals(tool)) return sg;
+        }
+        return null;
+    }
+
+    private void handleSkillTool(SessionState s, ActiveTurn t, AgentDefinition def, ToolItem item) {
+        JsonNode args = cache.get(item.argsRef());
+        String id = args == null ? null : args.path("skill").asText(null);
+        ResolvedSkill rs = def.resolvedSkills().stream().filter(r -> r.id().equals(id)).findFirst().orElse(null);
+        Skill skill = rs == null ? null : svc.skills.skill(rs.id(), rs.version()).orElse(null);
+        if (skill == null) {
+            toolResultNow(t, item, Json.object().put("error", "No skill " + id + " for this agent"), true);
+            return;
+        }
+        if (READ_RESOURCE.equals(item.tool())) {
+            String name = args.path("name").asText("");
+            String text = skill.resources().get(name);
+            toolResultNow(t, item, text == null
+                    ? Json.object().put("error", "Skill " + id + " has no resource " + name + "; it has " + skill.resources().keySet())
+                    : Json.object().put("skill", id).put("name", name).put("text", text), text == null);
+            return;
+        }
+        ObjectNode settings = svc.skillSettings(def);
+        StringBuilder text = new StringBuilder();
+        for (InstructionSection sec : skill.instructions()) appendSection(text, sec, settings);
+        ObjectNode body = Json.object().put("loaded", skill.id()).put("version", skill.version())
+                .put("instructions", text.toString().trim());
+        var tools = body.putArray("tools");
+        for (ToolGrant g : skill.tools()) tools.add(g.tool());
+        for (AgentCall c : skill.agentCalls()) tools.add(c.name());
+        if (!skill.resources().isEmpty()) {
+            var res = body.putArray("resources");
+            skill.resources().keySet().forEach(res::add);
+        }
+        PayloadRef ref = PayloadRef.of(body);
+        storeAndPersist(List.of(ref.payload(t.subjectId(), body)), List.of(new ToolCallFinished(t.turnId(),
+                item.toolCallId(), null, item.tool(), ref.id(), ref.hash(), false, now())), ns -> {
+            publish("SkillLoaded", Json.object().put("turnId", t.turnId()).put("skill", skill.id())
+                    .put("version", skill.version()));
+            HookContext hc = hookContext(def, t.turnId(), t.subjectId());
+            for (AgentHook h : hooksFor(def, HookPoint.SKILL_LOADED)) {
+                CompletableFuture.runAsync(() -> h.skillLoaded(hc, skill.id()));
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Hooks
+    // ------------------------------------------------------------------------------------------------
+
+    private record Applied(String hookId, String version, String decision, String text) {}
+
+    /** The outcome of one point's hooks. */
+    static final class HookChain {
+        JsonNode subject;
+        boolean replaced;
+        HookDecision stop;
+        String askRole;
+        final StringBuilder context = new StringBuilder();
+        final List<Applied> applied = new ArrayList<>();
+
+        static HookChain failed(Throwable error) {
+            HookChain c = new HookChain();
+            c.stop = HookDecision.refuse("The hooks failed: " + error);
+            return c;
+        }
+    }
+
+    @FunctionalInterface
+    private interface HookCall {
+        java.util.concurrent.CompletionStage<HookDecision> call(AgentHook hook, JsonNode subject);
+    }
+
+    private List<AgentHook> hooksFor(AgentDefinition def, HookPoint point) {
+        List<AgentHook> out = new ArrayList<>();
+        for (AgentHook h : def.hooks()) if (h.points().contains(point)) out.add(h);
+        if (point.runsInnerFirst()) java.util.Collections.reverse(out);
+        return out;
+    }
+
+    private HookContext hookContext(AgentDefinition def, String turnId, String subjectId) {
+        return new HookContext(agentType, sessionId, turnId, def.version(), subjectId, svc.skillSettings(def),
+                svc.expressions);
+    }
+
+    /**
+     * Runs the hooks one after another, each seeing the value as the one before left it, off the entity's thread.
+     * The entity holds other work until they are done, then runs {@code then} with the outcome.
+     */
+    private void withHooks(List<AgentHook> hooks, HookPoint point, JsonNode subject, HookCall call,
+                           Consumer<HookChain> then) {
+        HookChain start = new HookChain();
+        start.subject = subject;
+        CompletableFuture<HookChain> f = CompletableFuture.completedFuture(start);
+        for (AgentHook h : hooks) {
+            f = f.thenCompose(o -> {
+                if (o.stop != null) return CompletableFuture.completedFuture(o);
+                CompletableFuture<HookDecision> d;
+                try {
+                    d = call.call(h, o.subject).toCompletableFuture()
+                            .orTimeout(h.timeout().toMillis(), TimeUnit.MILLISECONDS);
+                } catch (RuntimeException e) {
+                    d = CompletableFuture.failedFuture(e);
+                }
+                return d.handle((dec, err) -> {
+                    takeDecision(o, h, point, dec, unwrap(err));
+                    return o;
+                });
+            });
+        }
+        busy = "hook";
+        ctx.pipeToSelf(f, (o, err) -> new HooksRan(o, unwrap(err), x -> then.accept((HookChain) x)));
+    }
+
+    private static void takeDecision(HookChain o, AgentHook h, HookPoint point, HookDecision d, Throwable err) {
+        if (err != null) {
+            String msg = "Hook " + h.id() + " failed: " + (err instanceof TimeoutException ? "timed out" : err.getMessage());
+            if (h.failsClosed(point)) {
+                o.stop = switch (point) {
+                    case BEFORE_TOOL_CALL -> HookDecision.deny(msg);
+                    case BEFORE_OUTPUT -> HookDecision.block(msg);
+                    default -> HookDecision.refuse(msg);
+                };
+                o.applied.add(new Applied(h.id(), h.version(), "FAILED_CLOSED", msg));
+            } else {
+                o.applied.add(new Applied(h.id(), h.version(), "FAILED_OPEN", msg));
+            }
+            return;
+        }
+        if (d == null || d.proceeds()) return;
+        boolean taken = switch (d.kind()) {
+            case REPLACE -> {
+                boolean ok = d.value() != null && (point == HookPoint.TURN_START || point == HookPoint.BEFORE_TOOL_CALL
+                        || point == HookPoint.AFTER_TOOL_CALL);
+                if (ok) {
+                    o.subject = d.value();
+                    o.replaced = true;
+                }
+                yield ok;
+            }
+            case ADD_CONTEXT -> {
+                boolean ok = point == HookPoint.BEFORE_MODEL_CALL && d.text() != null;
+                if (ok) o.context.append("\n\n").append(d.text());
+                yield ok;
+            }
+            case ASK -> {
+                boolean ok = point == HookPoint.BEFORE_TOOL_CALL;
+                if (ok && o.askRole == null) o.askRole = d.role() == null ? "operator" : d.role();
+                yield ok;
+            }
+            case REFUSE -> {
+                boolean ok = point == HookPoint.TURN_START || point == HookPoint.BEFORE_MODEL_CALL
+                        || point == HookPoint.AFTER_MODEL_CALL;
+                if (ok) o.stop = d;
+                yield ok;
+            }
+            case DENY -> {
+                boolean ok = point == HookPoint.BEFORE_TOOL_CALL;
+                if (ok) o.stop = d;
+                yield ok;
+            }
+            case REJECT, BLOCK -> {
+                boolean ok = point == HookPoint.BEFORE_OUTPUT;
+                if (ok) o.stop = d;
+                yield ok;
+            }
+            case PROCEED -> false;
+        };
+        o.applied.add(new Applied(h.id(), h.version(), taken ? d.kind().name() : "IGNORED_" + d.kind().name(), d.text()));
+    }
+
+    /** Queues a HookApplied event for every hook that did something; they are written with the step's events. */
+    private void recordHooks(String turnId, HookPoint point, String toolCallId, HookChain o, JsonNode before,
+                             JsonNode after) {
+        if (o.applied.isEmpty()) return;
+        String beforeRef = null;
+        String afterRef = null;
+        if (o.replaced && before != null && after != null) {
+            PayloadRef b = PayloadRef.of(before);
+            PayloadRef a = PayloadRef.of(after);
+            beforeRef = b.id();
+            afterRef = a.id();
+            pendingHookPayloads.add(b.payload(null, before));
+            pendingHookPayloads.add(a.payload(null, after));
+        }
+        for (Applied a : o.applied) {
+            boolean change = "REPLACE".equals(a.decision());
+            pendingHookEvents.add(new HookApplied(turnId, a.hookId(), a.version(), point.name(), a.decision(), a.text(),
+                    toolCallId, change ? beforeRef : null, change ? afterRef : null, now()));
+            publish("HookApplied", Json.object().put("turnId", turnId).put("hook", a.hookId())
+                    .put("point", point.name()).put("decision", a.decision()));
+        }
+    }
+
     // ------------------------------------------------------------------------------------------------
     // Ending a turn
     // ------------------------------------------------------------------------------------------------
@@ -1493,10 +1908,17 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
             }
         }
         if (rec.handedOffTo() != null) return; // the agent that took the conversation answers
-        deliver(rec, output, rec.replyTo());
+        TurnResult result = deliver(rec, output, rec.replyTo());
+        AgentDefinition def = rec.agentVersion() == null ? null : svc.agents.get(agentType, rec.agentVersion()).orElse(null);
+        if (def != null) {
+            HookContext hc = hookContext(def, rec.turnId(), before.turn().subjectId());
+            for (AgentHook h : hooksFor(def, HookPoint.TURN_END)) {
+                CompletableFuture.runAsync(() -> h.turnEnd(hc, result));
+            }
+        }
     }
 
-    private void deliver(TurnRecord rec, JsonNode output, ReplyTarget target) {
+    private TurnResult deliver(TurnRecord rec, JsonNode output, ReplyTarget target) {
         TurnResult.Status status = rec.completed() ? TurnResult.Status.COMPLETED
                 : rec.cancelled() ? TurnResult.Status.CANCELLED : TurnResult.Status.FAILED;
         TurnResult result = new TurnResult(agentType, sessionId, rec.turnId(), status, output, rec.failureKind(),
@@ -1504,6 +1926,7 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
                 rec.delegatedCost());
         deliverResult(result, target);
         svc.listener.onTurnFinished(result);
+        return result;
     }
 
     private void deliverResult(TurnResult result, ReplyTarget target) {
@@ -1521,6 +1944,16 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
     // ------------------------------------------------------------------------------------------------
 
     private void storeAndPersist(List<Payload> payloads, List<SessionEvent> events, Consumer<SessionState> after) {
+        if (!pendingHookEvents.isEmpty() || !pendingHookPayloads.isEmpty()) {
+            List<Payload> p = new ArrayList<>(pendingHookPayloads);
+            p.addAll(payloads);
+            List<SessionEvent> e = new ArrayList<>(pendingHookEvents);
+            e.addAll(events);
+            payloads = p;
+            events = e;
+            pendingHookPayloads.clear();
+            pendingHookEvents.clear();
+        }
         busy = "store";
         for (Payload p : payloads) cache.put(p.id(), p.body());
         pipeStore(payloads, events, after, 1);
@@ -1562,7 +1995,18 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
     // ------------------------------------------------------------------------------------------------
 
     private ModelRequest buildRequest(SessionState s, AgentDefinition def, PromptTemplate prompt, String model) {
+        ObjectNode settings = svc.skillSettings(def);
         StringBuilder system = new StringBuilder(prompt.text());
+        for (InstructionSection sec : def.sections()) appendSection(system, sec, settings);
+        List<Skill> loaded = loadedSkills(s, def);
+        for (Skill sk : loaded) for (InstructionSection sec : sk.instructions()) appendSection(system, sec, settings);
+        List<ResolvedSkill> offered = def.resolvedSkills().stream()
+                .filter(r -> r.loading() == Skill.Loading.ON_DEMAND && loaded.stream().noneMatch(l -> l.id().equals(r.id())))
+                .toList();
+        if (!offered.isEmpty()) {
+            system.append("\n\nSkills you can load with the use_skill tool when a case needs them:");
+            for (ResolvedSkill r : offered) system.append("\n- ").append(r.id()).append(": ").append(r.description());
+        }
         if (def.outputSchema() != null) {
             system.append("\n\nWhen you give your final answer, reply with only a JSON document that matches this JSON Schema:\n")
                     .append(Json.write(def.outputSchema()));
@@ -1587,8 +2031,37 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         for (ToolGrant g : def.tools()) {
             svc.tools.get(g.tool()).ifPresent(tool -> specs.add(tool.descriptor().toSpec()));
         }
+        for (Skill sk : loaded) {
+            for (ToolGrant g : sk.tools()) {
+                if (def.grant(g.tool()).isEmpty()) svc.tools.get(g.tool()).ifPresent(tool -> specs.add(tool.descriptor().toSpec()));
+            }
+            for (AgentCall call : sk.agentCalls()) specs.add(agentToolSpec(call));
+        }
         for (AgentCall call : def.agentCalls()) specs.add(agentToolSpec(call));
+        if (!offered.isEmpty()) {
+            ObjectNode schema = Json.object().put("type", "object");
+            var en = schema.putObject("properties").putObject("skill").put("type", "string").putArray("enum");
+            for (ResolvedSkill r : offered) en.add(r.id());
+            schema.putArray("required").add("skill");
+            specs.add(new ToolSpec(USE_SKILL, "Loads a skill: its instructions and tools join this conversation.", schema));
+        }
+        if (hasResources(def, loaded)) {
+            ObjectNode schema = Json.object().put("type", "object");
+            ObjectNode props = schema.putObject("properties");
+            props.putObject("skill").put("type", "string");
+            props.putObject("name").put("type", "string");
+            schema.putArray("required").add("skill").add("name");
+            specs.add(new ToolSpec(READ_RESOURCE, "Reads a reference text of one of your skills.", schema));
+        }
         return new ModelRequest(model, sanitize(msgs), specs, def.outputSchema(), 0);
+    }
+
+    private static void appendSection(StringBuilder system, InstructionSection sec, ObjectNode settings) {
+        JsonNode values = sec.skillId() != null && settings.path("skills").has(sec.skillId())
+                ? settings.path("skills").get(sec.skillId()) : settings;
+        system.append("\n\n");
+        if (sec.title() != null && !sec.title().isBlank()) system.append("## ").append(sec.title()).append("\n");
+        system.append(Json.renderSettings(sec.text(), values));
     }
 
     private List<ChatMessage> toMessages(List<HistoryItem> items) {

@@ -23,7 +23,13 @@ public sealed interface SessionEvent extends JsonSerializable {
 
     record TurnStarted(String turnId, String agentVersion, String promptId, String promptVersion, String model,
                        String inputRef, String inputHash, String subjectId, ReplyTarget replyTo, Overrides overrides,
-                       Instant at, io.durableagents.agent.CallContext callContext) implements SessionEvent {}
+                       Instant at, io.durableagents.agent.CallContext callContext, List<String> skills)
+            implements SessionEvent {
+        /** @param skills the skills the agent version ran with, as {@code id@version} */
+        public TurnStarted {
+            skills = skills == null ? List.of() : List.copyOf(skills);
+        }
+    }
 
     record ModelCallStarted(String turnId, String callId, String model, String agentVersion, String promptVersion,
                             String requestRef, String requestHash, int attempt, Instant at) implements SessionEvent {}
@@ -47,7 +53,7 @@ public sealed interface SessionEvent extends JsonSerializable {
 
     record ApprovalRequested(String turnId, String toolCallId, String tool, String taskId, ApprovalMode mode,
                              String role, String escalateTo, Long timeoutMillis, Instant deadline, String detailsRef,
-                             Instant at) implements SessionEvent {}
+                             Instant at, String execArgsRef) implements SessionEvent {}
 
     record ApprovalEscalated(String turnId, String toolCallId, String role, Instant deadline, Instant at)
             implements SessionEvent {}
@@ -83,6 +89,16 @@ public sealed interface SessionEvent extends JsonSerializable {
     record SessionPaused(String turnId, String by, String reason, Instant at) implements SessionEvent {}
 
     record SessionResumed(String turnId, String by, Instant at) implements SessionEvent {}
+
+    /**
+     * A hook changed or stopped something. Recorded with the action it affected, so a replay sees what the run saw.
+     *
+     * @param decision  the hook's decision kind, or FAILED_OPEN / FAILED_CLOSED when the hook failed
+     * @param beforeRef the value before the change (arguments, result or input), when the hook replaced one
+     * @param afterRef  the value after the change
+     */
+    record HookApplied(String turnId, String hookId, String hookVersion, String point, String decision, String text,
+                       String toolCallId, String beforeRef, String afterRef, Instant at) implements SessionEvent {}
 
     /**
      * A tool call that calls another agent has started that agent's turn. Its answer is recorded as an ordinary
