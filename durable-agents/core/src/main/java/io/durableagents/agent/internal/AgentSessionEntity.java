@@ -1105,6 +1105,15 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
                 .put("mode", rule.mode().name());
         details.set("args", args);
         details.put("reason", resp == null ? "" : resp.path("text").asText(""));
+        // The turn and the rule that asked, so a person deciding can see why: the console explains it from these.
+        details.put("turnId", t.turnId()).put("toolCallId", item.toolCallId());
+        ObjectNode asked = details.putObject("rule").put("mode", rule.mode().name()).put("condition", rule.condition())
+                .put("role", rule.role()).put("escalateTo", rule.escalateTo());
+        if (rule.timeout() != null) asked.put("timeoutSeconds", rule.timeout().toSeconds());
+        if (rule.condition() != null) {
+            asked.set("limits", svc.approvals.limits(agentType));
+            svc.agents.get(agentType, t.agentVersion()).ifPresent(d -> asked.set("settings", svc.skillSettings(d)));
+        }
         PayloadRef ref = PayloadRef.of(details);
         Instant at = now();
         Instant deadline = rule.timeout() == null ? null : at.plus(rule.timeout());

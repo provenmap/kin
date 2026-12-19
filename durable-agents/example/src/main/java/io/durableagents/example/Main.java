@@ -38,6 +38,12 @@ import io.durableagents.postgres.DevPostgres;
 import io.durableagents.postgres.PostgresPayloadStore;
 import io.durableagents.tool.ToolRegistry;
 import io.durableagents.viewer.DemoNode;
+import io.durableagents.console.Console;
+import io.durableagents.console.ConsoleAuth;
+import io.durableagents.console.ConsoleAuth.DevUser;
+import io.durableagents.governance.ConsoleRole;
+import io.durableagents.governance.RoleGrant;
+import io.durableagents.governance.Scope;
 import io.durableagents.viewer.DevViewer;
 import io.durableagents.workflow.PublishResult;
 import org.apache.pekko.actor.typed.ActorSystem;
@@ -94,7 +100,7 @@ public final class Main {
 
     record Options(int nodes, int viewerPort, int mcpPort, int seedPort, Duration rate, boolean traffic,
                    boolean autoReview, boolean worker, int index, int dbPort, long parentPid, boolean demo,
-                   boolean autonomy) {}
+                   boolean autonomy, int consolePort) {}
 
     public static void main(String[] args) throws Exception {
         Options o = parse(args);
@@ -104,7 +110,7 @@ public final class Main {
     }
 
     static Options parse(String[] args) {
-        int nodes = 1, viewerPort = 8090, mcpPort = 8091, seedPort = 0, index = 1, dbPort = 0;
+        int nodes = 1, viewerPort = 8090, mcpPort = 8091, seedPort = 0, index = 1, dbPort = 0, consolePort = 8092;
         long parentPid = 0;
         Duration rate = Duration.ofSeconds(6);
         boolean traffic = true, autoReview = true, worker = false, demo = false, autonomy = false;
@@ -112,6 +118,7 @@ public final class Main {
             switch (args[i]) {
                 case "--cluster" -> nodes = Integer.parseInt(args[++i]);
                 case "--viewer-port" -> viewerPort = Integer.parseInt(args[++i]);
+                case "--console-port" -> consolePort = Integer.parseInt(args[++i]);
                 case "--mcp-port" -> mcpPort = Integer.parseInt(args[++i]);
                 case "--seed-port" -> seedPort = Integer.parseInt(args[++i]);
                 case "--rate" -> rate = Duration.ofMillis((long) (Double.parseDouble(args[++i]) * 1000));
@@ -126,7 +133,7 @@ public final class Main {
                 case "--help", "-h" -> {
                     System.out.println("""
                             Usage: run-example.sh [--cluster N] [--rate SECONDS] [--no-traffic] [--no-auto-review] [--demo]
-                                                  [--autonomy] [--viewer-port 8090] [--mcp-port 8091]
+                                                  [--autonomy] [--viewer-port 8090] [--mcp-port 8091] [--console-port 8092]
                               --cluster N        run N nodes (this one and N-1 worker JVMs); turns on demo mode
                               --rate SECONDS     start a return request this often (default 6)
                               --no-traffic       start nothing; drive it yourself
@@ -141,7 +148,7 @@ public final class Main {
             }
         }
         return new Options(nodes, viewerPort, mcpPort, seedPort, rate, traffic, autoReview, worker, index, dbPort,
-                parentPid, demo || nodes > 1, autonomy);
+                parentPid, demo || nodes > 1, autonomy, consolePort);
     }
 
     // ------------------------------------------------------------------------------------------------
@@ -207,6 +214,17 @@ public final class Main {
         // The example shows payloads in the viewer (its data is made up) and gives the scenario panel its traffic.
         DevViewer.start(runtime, new DevViewer.Options("127.0.0.1", o.viewerPort(), o.demo(), "Returns desk", true), traffic)
                 .toCompletableFuture().get(10, TimeUnit.SECONDS);
+        // The console, with made-up development users. A real application signs people in with OidcAuth or its own
+        // ConsoleAuth, and sets a signing key shared by every node.
+        Console.builder(runtime, ConsoleAuth.devUsers(
+                        DevUser.of("ana", "dev", RoleGrant.of(ConsoleRole.ADMIN)).named("Ana (admin)"),
+                        DevUser.of("pia", "dev", RoleGrant.of(ConsoleRole.POLICY_ADMIN)).named("Pia (policy admin)"),
+                        DevUser.of("olu", "dev", RoleGrant.of(ConsoleRole.OPERATOR)).named("Olu (operator)"),
+                        DevUser.of("finn", "dev", RoleGrant.of(ConsoleRole.APPROVER, Scope.role("finance").upTo("500")))
+                                .named("Finn (finance, up to 500)"),
+                        DevUser.of("vic", "dev", RoleGrant.of(ConsoleRole.VIEWER)).named("Vic (viewer)")))
+                .options(Console.Options.local(o.consolePort()).withTitle("Returns desk console"))
+                .start().toCompletableFuture().get(10, TimeUnit.SECONDS);
 
         if (o.autoReview()) traffic.startReviewer(Duration.ofSeconds(6), PEOPLE.all());
         if (o.traffic()) traffic.startReturns(o.rate());
@@ -215,6 +233,7 @@ public final class Main {
         System.out.println();
         System.out.println("  Durable Agents example is running" + (o.nodes() > 1 ? " on " + o.nodes() + " nodes" : "") + ".");
         System.out.println("  Dev viewer:   http://127.0.0.1:" + o.viewerPort() + "/");
+        System.out.println("  Console:      http://127.0.0.1:" + o.consolePort() + "/ (users ana, pia, olu, finn, vic; password dev)");
         System.out.println("  MCP endpoint: http://127.0.0.1:" + o.mcpPort() + "/mcp (warehouse tools; bearer token required)");
         System.out.println("  Postgres:     localhost:" + pg.port() + " (embedded, removed on exit)");
         System.out.println("  Model:        " + model + (model.startsWith("demo") ? " (built in; set DURABLE_AGENTS_MODEL to use a real one)" : ""));

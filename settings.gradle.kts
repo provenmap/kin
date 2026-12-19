@@ -14,6 +14,7 @@ val durableAgentsModules = mapOf(
     "durable-agents-mcp" to "durable-agents/mcp",
     "durable-agents-grpc" to "durable-agents/grpc",
     "durable-agents-viewer" to "durable-agents/viewer",
+    "durable-agents-console" to "durable-agents/console",
     "durable-agents-example" to "durable-agents/example",
 )
 durableAgentsModules.forEach { (name, dir) ->

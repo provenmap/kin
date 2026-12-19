@@ -12,6 +12,7 @@ dependencies {
     implementation(project(":durable-agents-langchain4j"))
     implementation(project(":durable-agents-mcp"))
     implementation(project(":durable-agents-viewer"))
+    implementation(project(":durable-agents-console"))
     implementation(libs.langchain4j.ollama)
     implementation(libs.langchain4j.open.ai)
     implementation(libs.embedded.postgres)

@@ -1,6 +1,6 @@
 # Governance console: plan
 
-Status: phase 0 (core) built 2026-12-19. Where the build differs from this plan:
+Status: phase 0 (core) built 2026-12-19; phase 1 built 2026-12-20. Where the build differs from this plan:
 - The controls are a Java API, `runtime.governance()`. Each method takes a `Principal`, checks its role and scope, requires a reason where the action needs one, and writes an audit entry. The HTTP API and `ConsoleAuth` come with the console module in phase 1.
 - The policy cache gets each new version over a cluster topic, the same way the agent control cache does, and loads the current policy at start. It does not use Distributed Data.
 - The audit log is an `AuditLog` interface. The default keeps one journal entity per day, so it is as durable as the journal and needs no extra table. A search covers at most 92 days.
@@ -11,6 +11,17 @@ Status: phase 0 (core) built 2026-12-19. Where the build differs from this plan:
 - Retry and skip work on steps that are running or waiting. A failed instance can't be retried; start a new one. Both actions stop the step's work: they cancel its agent turn, close its task, take back a robot's task, and cancel a child instance. Cancelling a workflow does the same for every open step.
 - Reassigning moves a task to a person or back to a role's inbox. A task given to an agent or robot is moved with retry instead.
 - Not built yet: the read tables (projections), previews, and the indicator showing when every node has a policy change. These come with the console screens that use them (phases 1 and 2).
+
+Phase 1 (daily use) built 2026-12-20, in the new module `durable-agents-console`:
+- **API:** `/api/v1` on Pekko HTTP: `me`, `home`, `search`, `approvals` (list, one, claim, decide, decline, delegate, bulk) and a server-sent `stream` of changes (topic and id only, no payloads). Every action goes through `Governance`, so it is checked against roles and scopes and audited.
+- **Sign-in:** `ConsoleAuth` with three kinds: `devUsers` (names and passwords in code; the console logs a warning), `OidcAuth` (authorization code flow; the ID token's RS256 signature, issuer, audience, expiry and nonce are checked; the application maps claims to roles) and `trustedHeader` (a proxy names the person). Sessions are HMAC-signed cookies (HttpOnly, SameSite=Strict, Secure when configured), so any node with the same signing key reads them and there is no session table. Changes need the session's CSRF token in `X-CSRF-Token`, and an `Origin` header, when sent, must be the console's own. Responses carry a strict Content-Security-Policy.
+- **Front end:** TypeScript, Vite and Preact, built into the module's resources. Deviation: the built files are committed, so building the library needs no Node; `npm run build` in `console/frontend` regenerates them. The typeface (Atkinson Hyperlegible) is bundled, so nothing loads from elsewhere.
+- **Screens:** home (only what needs action), approvals inbox (list and detail, the keys from this plan plus `c` to claim and `x` to select, bulk approval of calls to the same tool asked by the same rule after a preview of every argument set, "edit and approve" with a form built from the tool's input schema with changed fields highlighted), command palette (`⌘K`).
+- **Explaining an approval:** the approval's details now carry the turn, the tool call and the rule that asked (mode, condition, role and the limits and skill settings it read). The console turns these into "Asked because the rule args.amount > settings.refundLimit was true: amount is 95, refundLimit is 50", lists the results of the turn's earlier tool calls as the data the agent used, and says what each decision does.
+- **Claiming:** a task offered to a person is accepted (audited). Deviation: a task waiting in a role's inbox cannot be accepted in the core, so the console records a claim for 15 minutes, shared with every console node over the activity feed, which ends when the task closes. It is not audited.
+- **Read model:** deviation: the projections are not built. The console keeps an in-memory read model on each console node: workflow instances read from the journal at start (up to 5,000) and kept current from the activity feed, and per-agent numbers for today. Open tasks are read from the inboxes when asked. This suits thousands of instances, not millions.
+- **Notifier:** the interface is in place (`approvalWaiting`, `alert`, `reviewRequested`); the console calls it for new tasks, failed instances and paused agents. Notices carry ids, titles and links, never payloads.
+- Tested in `ConsoleTest`: sign-in, CSRF and origin checks, role and amount scopes in both lists, the explanation, claim, approve, bulk approve, reject with a reason, and the audit entries for decisions and refusals. Checked in a browser: an approver cleared the example's approvals from the keyboard, and on a 390-pixel-wide phone layout.
 
 A web console, shipped as a new module `durable-agents-console`. In it, people who run an application built on Durable Agents can:
 - see what needs them

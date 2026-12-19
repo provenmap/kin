@@ -56,6 +56,20 @@ With time left: **Send five large refund requests** (five approvals appear for f
 
 The viewer works from the keyboard: `1`–`6` for views, `/` to search, `p` to pause, `t` for the theme, `?` for the list; Tab reaches graph nodes, call rows and steps, and Enter opens them. With the system setting for reduced motion, dots jump instead of flying and the map draws no pulses.
 
+### The console
+
+The example also runs the governance console at http://127.0.0.1:8092/. Sign in as one of the made-up development users, all with the password `dev`:
+
+| User | Role |
+| --- | --- |
+| `ana` | admin |
+| `pia` | policy admin |
+| `olu` | operator |
+| `finn` | approver for the finance inbox, up to 500 |
+| `vic` | viewer |
+
+Run with `--no-auto-review` so approvals stay open, then press **Send five large refund requests** in the viewer's scenario panel. Sign in as `finn` and open **Approvals**. Each approval says what the agent wants to do, why it asked (the rule and the values it compared), what the agent said, the data it used, and what approving or rejecting does. From the keyboard: `j` and `k` move, `a` approves, `r` rejects with a reason, `e` edits the arguments in a form built from the tool's schema, `d` delegates, `c` claims and `x` selects several calls to the same tool for one approval. A decision lands as a seal with your name. On a phone the inbox is one column, with the buttons kept at the bottom. `⌘K` (or Ctrl+K) opens the command palette.
+
 ### Options
 
 | Option | Effect |
@@ -66,7 +80,7 @@ The viewer works from the keyboard: `1`–`6` for views, `/` to search, `p` to p
 | `--no-auto-review` | Leave human tasks open |
 | `--autonomy` | Let the `refund-approver` agent take reviews up to 70. The spec does not change; only the assignment policy does. |
 | `--demo` | Demo mode without `--cluster`. **Stop node** appears only on other nodes, never on the viewer's own. |
-| `--viewer-port`, `--mcp-port` | Defaults 8090 and 8091 |
+| `--viewer-port`, `--mcp-port`, `--console-port` | Defaults 8090, 8091 and 8092 |
 
 ### A real model
 
@@ -115,6 +129,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 | `durable-agents-mcp` | durable-agents/mcp | MCP client (HTTP and stdio) whose tools register as agent tools; MCP endpoint on Pekko HTTP that publishes a tool registry |
 | `durable-agents-grpc` | durable-agents/grpc | The gRPC tool contract (`durableagents/tool/v1/tool_service.proto`), a client tool source and a server |
 | `durable-agents-viewer` | durable-agents/viewer | The read-only dev viewer: SVG and server-sent events on Pekko HTTP |
+| `durable-agents-console` | durable-agents/console | The governance console: a JSON API under `/api/v1` and a Preact page built with Vite, for approvals, controls, policies and the audit log |
 | `durable-agents-example` | durable-agents/example | The returns desk above |
 
 ### Using the library
