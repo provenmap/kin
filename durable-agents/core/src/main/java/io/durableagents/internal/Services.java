@@ -204,8 +204,25 @@ public final class Services {
 
     public void startTurn(String agentType, String sessionId, String turnId, JsonNode input, String subjectId,
                           ReplyTarget replyTo, Overrides overrides) {
+        startTurn(agentType, sessionId, turnId, input, subjectId, replyTo, overrides, null);
+    }
+
+    public void startTurn(String agentType, String sessionId, String turnId, JsonNode input, String subjectId,
+                          ReplyTarget replyTo, Overrides overrides, io.durableagents.agent.CallContext callContext) {
         sharding.entityRefFor(AgentSessionEntity.TYPE_KEY, AgentSessionEntity.entityId(agentType, sessionId))
-                .tell(new SessionCommand.StartTurn(turnId, input, subjectId, replyTo, overrides));
+                .tell(new SessionCommand.StartTurn(turnId, input, subjectId, replyTo, overrides, callContext));
+    }
+
+    /** Sends a called agent's answer to the session that called it. */
+    public void deliverToSession(ReplyTarget.ToSession target, io.durableagents.agent.TurnResult result) {
+        sharding.entityRefFor(AgentSessionEntity.TYPE_KEY, AgentSessionEntity.entityId(target.agentType(), target.sessionId()))
+                .tell(new SessionCommand.AgentCallFinished(target.turnId(), target.toolCallId(), target.callId(), result));
+    }
+
+    /** Cancels a running turn; does nothing if the turn has ended. */
+    public void cancelTurn(String agentType, String sessionId, String turnId, String by, String reason) {
+        sharding.entityRefFor(AgentSessionEntity.TYPE_KEY, AgentSessionEntity.entityId(agentType, sessionId))
+                .tell(new SessionCommand.CancelTurn(turnId, by, reason));
     }
 
     public void registerWaitingSession(String agentType, String sessionEntityId) {

@@ -23,7 +23,7 @@ public sealed interface SessionEvent extends JsonSerializable {
 
     record TurnStarted(String turnId, String agentVersion, String promptId, String promptVersion, String model,
                        String inputRef, String inputHash, String subjectId, ReplyTarget replyTo, Overrides overrides,
-                       Instant at) implements SessionEvent {}
+                       Instant at, io.durableagents.agent.CallContext callContext) implements SessionEvent {}
 
     record ModelCallStarted(String turnId, String callId, String model, String agentVersion, String promptVersion,
                             String requestRef, String requestHash, int attempt, Instant at) implements SessionEvent {}
@@ -83,4 +83,45 @@ public sealed interface SessionEvent extends JsonSerializable {
     record SessionPaused(String turnId, String by, String reason, Instant at) implements SessionEvent {}
 
     record SessionResumed(String turnId, String by, Instant at) implements SessionEvent {}
+
+    /**
+     * A tool call that calls another agent has started that agent's turn. Its answer is recorded as an ordinary
+     * {@link ToolCallFinished}, so history and replay treat it as any tool result.
+     *
+     * @param mode        CALL or START
+     * @param timeoutAt   when the caller stops waiting (CALL only)
+     * @param inputRef    the called turn's input, kept so the call can be sent again after a crash
+     * @param callContext the chain and limits sent with the call
+     */
+    record AgentCallStarted(String turnId, String toolCallId, String callId, String tool, String agentType,
+                            String sessionId, String childTurnId, String mode, Instant timeoutAt, String inputRef,
+                            io.durableagents.agent.CallContext callContext, Instant at)
+            implements SessionEvent {}
+
+    /**
+     * What a called agent spent, added to the caller's session as delegated cost, and to the turn that made the
+     * call when {@code toolCallId} is set (a CALL); a START call's answer arrives later and counts for the session only.
+     */
+    record DelegatedCostAdded(String turnId, String toolCallId, long inputTokens, long outputTokens, BigDecimal cost,
+                              Instant at) implements SessionEvent {}
+
+    /**
+     * The turn handed its conversation to another agent and ended. The other agent answers the turn's reply target.
+     * The tool call's result, saying where the conversation went, is in {@code resultRef}.
+     */
+    record TurnHandedOff(String turnId, String toolCallId, String tool, String agentType, String sessionId,
+                         String childTurnId, String resultRef, String resultHash, long inputTokens, long outputTokens,
+                         BigDecimal cost, Instant at) implements SessionEvent {}
+
+    record TurnCancelled(String turnId, String by, String reason, long inputTokens, long outputTokens, BigDecimal cost,
+                         Instant at) implements SessionEvent {}
+
+    /**
+     * The answer of an agent started with mode START arrived. It joins the history at once when no turn is running,
+     * or when the running turn ends.
+     *
+     * @param turnId the turn that started the call
+     */
+    record AgentResultArrived(String turnId, String callId, String agentType, String resultRef, String resultHash,
+                              boolean wake, Instant at) implements SessionEvent {}
 }

@@ -250,6 +250,7 @@ public final class Replay {
                 case ToolCallFinished t -> resultRefByToolCall.put(t.toolCallId(), t.resultRef());
                 case ApprovalDecided a -> { if (a.resultRef() != null) resultRefByToolCall.put(a.toolCallId(), a.resultRef()); }
                 case ToolOutcomeResolved r -> { if (r.resultRef() != null) resultRefByToolCall.put(r.toolCallId(), r.resultRef()); }
+                case TurnHandedOff h -> resultRefByToolCall.put(h.toolCallId(), h.resultRef());
                 case TurnCompleted c -> completed = c;
                 default -> { }
             }

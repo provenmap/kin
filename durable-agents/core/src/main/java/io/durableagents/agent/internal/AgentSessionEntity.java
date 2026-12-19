@@ -2,7 +2,9 @@ package io.durableagents.agent.internal;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.durableagents.agent.AgentCall;
 import io.durableagents.agent.AgentDefinition;
+import io.durableagents.agent.CallContext;
 import io.durableagents.agent.AgentReply;
 import io.durableagents.agent.Budget;
 import io.durableagents.agent.Guardrail;
@@ -116,6 +118,7 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
     private final Set<String> summaryTried = new HashSet<>();
     private boolean hydrated = false;
     private String busy = null;
+    private boolean wakeSent = false;
 
     private AgentSessionEntity(ActorContext<SessionCommand> ctx, TimerScheduler<SessionCommand> timers,
                                ActorRef<ClusterSharding.ShardCommand> shard, String entityId, Services services) {
@@ -189,9 +192,12 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
                 yield Effect().none();
             }
             case BudgetChecked c -> onBudgetChecked(s, c);
-            case ModelReplied c -> onModelReplied(s, c);
+            case ModelReplied c -> busy != null ? Effect().stash() : onModelReplied(s, c);
             case SummaryReplied c -> onSummaryReplied(s, c);
-            case ToolReplied c -> onToolReplied(s, c);
+            case ToolReplied c -> busy != null ? Effect().stash() : onToolReplied(s, c);
+            case CancelTurn c -> (!hydrated || busy != null) ? Effect().stash() : onCancelTurn(s, c);
+            case AgentCallFinished c -> (!hydrated || busy != null) ? Effect().stash() : onAgentCallFinished(s, c);
+            case AgentCallTimedOut c -> (!hydrated || busy != null) ? Effect().stash() : onAgentCallTimedOut(s, c);
             case Stored c -> onStored(s, c);
             case StoreAgain c -> {
                 pipeStore(c.payloads(), c.events(), c.after(), c.attempt());
@@ -216,6 +222,12 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
 
     private Effect<SessionEvent, SessionState> onStartTurn(SessionState s, StartTurn c) {
         TurnRecord done = s.recentTurn(c.turnId());
+        if (done != null && done.handedOffTo() != null) {
+            // The turn handed its conversation over: the agent that took it answers, from its own record if done.
+            String[] to = done.handedOffTo().split("\t", 3);
+            svc.startTurn(to[0], to[1], to[2], c.input(), c.subjectId(), c.replyTo(), Overrides.NONE, c.callContext());
+            return Effect().none();
+        }
         if (done != null) {
             // Never re-run a finished turn: answer again from the record.
             ReplyTarget target = c.replyTo();
@@ -232,6 +244,14 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
             TurnResult busyResult = new TurnResult(agentType, sessionId, c.turnId(), TurnResult.Status.FAILED, null,
                     "BUSY", "The session is running turn " + s.turn().turnId(), 0, 0, BigDecimal.ZERO, null, null);
             deliverResult(busyResult, c.replyTo());
+            return Effect().none();
+        }
+        CallContext cc = c.callContext();
+        if (cc != null && (cc.contains(entityId) || cc.depth() > cc.maxDepth())) {
+            deliverResult(new TurnResult(agentType, sessionId, c.turnId(), TurnResult.Status.FAILED, null, "CALL_REFUSED",
+                    cc.contains(entityId) ? "Session " + entityId + " is already in the chain of calls"
+                            : "The chain of calls is longer than " + cc.maxDepth(), 0, 0, BigDecimal.ZERO, null, null),
+                    c.replyTo());
             return Effect().none();
         }
         String version = c.overrides() != null && c.overrides().agentVersion() != null ? c.overrides().agentVersion()
@@ -258,7 +278,7 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         PayloadRef ref = PayloadRef.of(inputBody);
         String subject = c.subjectId();
         TurnStarted ev = new TurnStarted(c.turnId(), def.version(), def.prompt().id(), promptVersion, model, ref.id(),
-                ref.hash(), subject, c.replyTo() == null ? new ReplyTarget.None() : c.replyTo(), ov, now());
+                ref.hash(), subject, c.replyTo() == null ? new ReplyTarget.None() : c.replyTo(), ov, now(), cc);
         storeAndPersist(List.of(ref.payload(subject, inputBody)), List.of(ev), ns -> publish("TurnStarted",
                 Json.object().put("turnId", c.turnId()).put("agentVersion", def.version()).put("model", model)));
         return Effect().none();
@@ -379,6 +399,12 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         }
         cache.putAll(c.loaded());
         hydrated = true;
+        for (OpenCall oc : s.openCalls()) {
+            // Sending again is safe: a session never runs a turn id twice.
+            svc.startTurn(oc.agentType(), oc.sessionId(), oc.childTurnId(), cache.get(oc.inputRef()), oc.subjectId(),
+                    new ReplyTarget.ToSession(agentType, sessionId, oc.turnId(), null, oc.callId()), Overrides.NONE,
+                    oc.callContext());
+        }
         Set<String> missing = new HashSet<>(c.requested());
         missing.removeAll(c.loaded().keySet());
         if (!missing.isEmpty() && s.turn() != null) {
@@ -399,9 +425,17 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         if (!hydrated || busy != null) return;
         ActiveTurn t = s.turn();
         if (t == null) {
+            if (s.wakeRequested() && !s.paused() && !wakeSent) {
+                wakeSent = true;
+                ctx.getSelf().tell(new StartTurn("wake-" + UUID.randomUUID(), Json.text(
+                        "Answers from agents you started have arrived; they are in the conversation above. Continue."),
+                        null, new ReplyTarget.None(), Overrides.NONE, null));
+                return;
+            }
             ctx.setReceiveTimeout(svc.sessionIdleTimeout, new Idle());
             return;
         }
+        wakeSent = false;
         ctx.cancelReceiveTimeout();
         if (s.paused()) return;
         AgentDefinition def = svc.agents.get(agentType, t.agentVersion()).orElse(null);
@@ -444,10 +478,12 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
             }
             case FINAL -> finishTurn(s, t, def);
             case TOOLS -> {
+                // Every call that needs an action gets it, one write at a time; calls that only wait are skipped.
+                // An agent that asks for sequential tools handles the first unfinished call only.
                 for (ToolItem item : t.tools()) {
                     if (item.status() == ToolStatus.DONE) continue;
                     driveTool(s, t, def, item);
-                    return;
+                    if (busy != null || def.sequentialTools()) return;
                 }
             }
         }
@@ -455,7 +491,7 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
 
     private void driveTool(SessionState s, ActiveTurn t, AgentDefinition def, ToolItem item) {
         switch (item.status()) {
-            case PENDING -> handleToolRequest(t, def, item);
+            case PENDING -> handleToolRequest(s, t, def, item);
             case AWAITING_APPROVAL -> {
                 if (!tasksReopened.contains(item.taskId())) {
                     tasksReopened.add(item.taskId());
@@ -470,16 +506,27 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
                     }
                 }
             }
-            case APPROVED -> startTool(t, def, item, item.execArgsRef() == null ? item.argsRef() : item.execArgsRef());
+            case APPROVED -> {
+                AgentCall call = def.agentCall(item.tool()).orElse(null);
+                String argsRef = item.execArgsRef() == null ? item.argsRef() : item.execArgsRef();
+                if (call != null) startAgentCall(s, t, def, item, call, argsRef);
+                else startTool(t, def, item, argsRef);
+            }
             case WAITING_RETRY -> {
                 if (item.retryAt() != null && item.retryAt().isAfter(now())) {
-                    armRetry(item.retryAt());
+                    timers.startSingleTimer("retry-" + item.toolCallId(), new RetryTick(),
+                            Duration.ofMillis(Math.max(10, Duration.between(now(), item.retryAt()).toMillis())));
                 } else {
                     startTool(t, def, item, item.execArgsRef());
                 }
             }
             case RUNNING -> {
                 if (issued.contains(item.callId())) return;
+                if (item.isAgentCall()) {
+                    // Recovery: send the call again; the called session answers from its record or keeps running.
+                    resendAgentCall(t, item);
+                    return;
+                }
                 // Recovery: the call started before a crash and has no recorded result.
                 if (item.idempotent()) {
                     issueTool(t, def, item, item.callId(), item.execArgsRef());
@@ -532,19 +579,35 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
             scope = "SESSION";
             why = "The session has used " + sessionTokens + " tokens; its budget is " + b.maxTokensPerSession();
         }
+        BigDecimal sessionSpend = s.cost().add(s.delegatedCost());
         if (b.maxSpendPerSession() != null && b.maxSpendPerSession().signum() > 0) {
-            long room = replyRoom(b.maxSpendPerSession().subtract(s.cost()).subtract(inputCost), outPerToken);
+            long room = replyRoom(b.maxSpendPerSession().subtract(sessionSpend).subtract(inputCost), outPerToken);
             if (room < maxOut) {
                 maxOut = room;
                 scope = "SESSION";
-                why = "The session has spent " + s.cost().toPlainString() + "; its budget is " + b.maxSpendPerSession().toPlainString();
+                why = "The session has spent " + sessionSpend.toPlainString() + ", including the agents it called; "
+                        + "its budget is " + b.maxSpendPerSession().toPlainString();
             }
+        }
+        CallContext cc = t.callContext();
+        if (cc != null && cc.spendCap() != null) {
+            long room = replyRoom(cc.spendCap().subtract(t.totalCost()).subtract(inputCost), outPerToken);
+            if (room < maxOut) {
+                maxOut = room;
+                scope = "CALLER";
+                why = "The calling agent allowed this call to spend " + cc.spendCap().toPlainString();
+            }
+        }
+        if (cc != null && cc.tokenCap() > 0 && cc.tokenCap() - t.totalTokens() - estIn < maxOut) {
+            maxOut = cc.tokenCap() - t.totalTokens() - estIn;
+            scope = "CALLER";
+            why = "The calling agent allowed this call " + cc.tokenCap() + " tokens";
         }
         if (maxOut < MIN_REPLY_TOKENS) {
             budgetExceeded(s, t, scope, why);
             return;
         }
-        if (b.limitsReplies()) {
+        if (b.limitsReplies() || (cc != null && (cc.spendCap() != null || cc.tokenCap() > 0))) {
             request = new ModelRequest(request.model(), request.messages(), request.tools(), request.outputSchema(),
                     (int) maxOut);
         }
@@ -802,7 +865,12 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
     // Tool calls
     // ------------------------------------------------------------------------------------------------
 
-    private void handleToolRequest(ActiveTurn t, AgentDefinition def, ToolItem item) {
+    private void handleToolRequest(SessionState s, ActiveTurn t, AgentDefinition def, ToolItem item) {
+        AgentCall call = def.agentCall(item.tool()).orElse(null);
+        if (call != null) {
+            handleAgentCallRequest(s, t, def, item, call);
+            return;
+        }
         Tool tool = svc.tools.get(item.tool()).orElse(null);
         ToolGrant grant = def.grant(item.tool()).orElse(null);
         if (tool == null || grant == null) {
@@ -821,7 +889,15 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         }
         ApprovalRule rule = svc.approvals.ruleFor(agentType, item.tool(),
                 grant.approval() == null ? ApprovalRule.never() : grant.approval());
-        boolean ask = switch (rule.mode()) {
+        if (!needsApproval(rule, item, args)) {
+            startTool(t, def, item, item.argsRef());
+            return;
+        }
+        requestApproval(t, item, tool.descriptor().description(), rule, args);
+    }
+
+    private boolean needsApproval(ApprovalRule rule, ToolItem item, JsonNode args) {
+        return switch (rule.mode()) {
             case NEVER_ASK -> false;
             case ALWAYS_ASK, PROPOSE_ONLY -> true;
             case ASK_ABOVE_LIMIT -> {
@@ -836,14 +912,13 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
                 }
             }
         };
-        if (!ask) {
-            startTool(t, def, item, item.argsRef());
-            return;
-        }
+    }
+
+    private void requestApproval(ActiveTurn t, ToolItem item, String toolDescription, ApprovalRule rule, JsonNode args) {
         String taskId = taskId(entityId, item.toolCallId());
         JsonNode resp = cache.get(t.lastResponseRef());
         ObjectNode details = Json.object().put("agentType", agentType).put("sessionId", sessionId)
-                .put("tool", item.tool()).put("toolDescription", tool.descriptor().description())
+                .put("tool", item.tool()).put("toolDescription", toolDescription)
                 .put("mode", rule.mode().name());
         details.set("args", args);
         details.put("reason", resp == null ? "" : resp.path("text").asText(""));
@@ -1021,6 +1096,363 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         return Effect().none();
     }
 
+
+    // ------------------------------------------------------------------------------------------------
+    // Calls to other agents
+    // ------------------------------------------------------------------------------------------------
+
+    /** The input schema callers use when the called agent declares none. */
+    static final JsonNode DEFAULT_AGENT_INPUT = Json.parse("""
+            {"type":"object","properties":{"request":{"type":"string","description":"What you need from this agent"}},
+             "required":["request"]}""");
+
+    private JsonNode agentInputSchema(AgentCall call, AgentDefinition target) {
+        JsonNode base = target != null && target.inputSchema() != null ? target.inputSchema() : DEFAULT_AGENT_INPUT;
+        if (call.capability() == null || call.pick() != AgentCall.Pick.MODEL) return base;
+        ObjectNode schema = base.deepCopy();
+        ObjectNode props = schema.has("properties") ? (ObjectNode) schema.get("properties") : schema.putObject("properties");
+        ObjectNode agent = props.putObject("agent").put("type", "string")
+                .put("description", "Which agent to ask");
+        var en = agent.putArray("enum");
+        for (String a : agentsWithCapability(call.capability())) en.add(a);
+        var req = schema.has("required") ? (com.fasterxml.jackson.databind.node.ArrayNode) schema.get("required")
+                : schema.putArray("required");
+        req.add("agent");
+        return schema;
+    }
+
+    private List<String> agentsWithCapability(String capability) {
+        List<String> out = new ArrayList<>();
+        for (String type : new java.util.TreeSet<>(svc.agents.types())) {
+            AgentDefinition d = latestDefinition(type);
+            if (d != null && d.hasCapability(capability)) out.add(type);
+        }
+        return out;
+    }
+
+    private AgentDefinition latestDefinition(String type) {
+        String v = svc.control.activeVersion(type);
+        return v == null ? svc.agents.latest(type).orElse(null) : svc.agents.get(type, v).orElse(null);
+    }
+
+    private ToolSpec agentToolSpec(AgentCall call) {
+        AgentDefinition target = call.agentType() == null ? null : latestDefinition(call.agentType());
+        String desc = call.description();
+        if (desc == null || desc.isBlank()) {
+            if (target != null) {
+                desc = "Ask the " + target.type() + " agent. " + (target.purpose() == null ? "" : target.purpose());
+            } else {
+                desc = "Ask an agent with the " + call.capability() + " capability: "
+                        + String.join(", ", agentsWithCapability(call.capability())) + ".";
+            }
+        }
+        desc = switch (call.mode()) {
+            case CALL -> desc + " Returns the agent's answer.";
+            case START -> desc + " Starts the agent and returns at once; its answer arrives later as a message.";
+            case HANDOFF -> desc + " Hands the whole conversation to the agent; you will not speak again in this turn.";
+        };
+        return new ToolSpec(call.name(), desc.trim(), agentInputSchema(call, target));
+    }
+
+    /** The agent a call goes to, or an error message for the model. */
+    private record Target(String agentType, String error) {}
+
+    private Target resolveTarget(AgentCall call, JsonNode args) {
+        if (call.agentType() != null) {
+            return latestDefinition(call.agentType()) == null
+                    ? new Target(null, "No agent named " + call.agentType() + " is registered")
+                    : new Target(call.agentType(), null);
+        }
+        List<String> candidates = agentsWithCapability(call.capability());
+        if (candidates.isEmpty()) return new Target(null, "No agent has the capability " + call.capability());
+        return switch (call.pick()) {
+            case MODEL -> {
+                String named = args == null ? null : args.path("agent").asText(null);
+                yield named != null && candidates.contains(named) ? new Target(named, null)
+                        : new Target(null, "Name one of these agents in 'agent': " + String.join(", ", candidates));
+            }
+            case FIRST -> new Target(candidates.get(0), null);
+            case LEAST_BUSY -> {
+                String best = candidates.get(0);
+                long load = Long.MAX_VALUE;
+                for (String c : candidates) {
+                    long l = svc.presence.workload(io.durableagents.participant.ParticipantId.agent(c));
+                    if (l < load) {
+                        load = l;
+                        best = c;
+                    }
+                }
+                yield new Target(best, null);
+            }
+        };
+    }
+
+    private String childSessionId(AgentCall call, ActiveTurn t, ToolItem item, JsonNode args) {
+        return switch (call.session()) {
+            case FRESH -> "call-" + PayloadRef.of(Json.text(entityId + "/" + t.turnId() + "/" + item.toolCallId()))
+                    .hash().substring(0, 16);
+            case PER_CALLER -> "from-" + agentType + "-" + sessionId;
+            case NAMED -> {
+                ObjectNode doc = Json.object();
+                doc.set("args", args);
+                doc.put("subjectId", t.subjectId()).put("caller", entityId);
+                JsonNode v = svc.expressions.evaluate(call.sessionExpr(), doc);
+                if (v == null || v.isNull() || v.isMissingNode() || v.asText().isBlank()) {
+                    throw new IllegalArgumentException("The session expression gave no session id");
+                }
+                yield v.asText();
+            }
+        };
+    }
+
+    private void handleAgentCallRequest(SessionState s, ActiveTurn t, AgentDefinition def, ToolItem item, AgentCall call) {
+        JsonNode args = cache.get(item.argsRef());
+        if (args == null) args = Json.object();
+        Target target = resolveTarget(call, args);
+        if (target.error() != null) {
+            toolResultNow(t, item, Json.object().put("error", target.error()), true);
+            return;
+        }
+        AgentDefinition targetDef = latestDefinition(target.agentType());
+        List<String> errors = SchemaValidator.validate(agentInputSchema(call, targetDef), args);
+        if (!errors.isEmpty()) {
+            toolResultNow(t, item, Json.object().put("error", "Invalid arguments: " + String.join("; ", errors)), true);
+            return;
+        }
+        ApprovalRule rule = svc.approvals.ruleFor(agentType, item.tool(), call.approvalOrNever());
+        if (needsApproval(rule, item, args)) {
+            String what = (call.mode() == AgentCall.Mode.HANDOFF ? "Hand the conversation to " : "Ask ")
+                    + target.agentType() + (targetDef.purpose() == null ? "" : ": " + targetDef.purpose());
+            requestApproval(t, item, what, rule, args);
+            return;
+        }
+        startAgentCall(s, t, def, item, call, item.argsRef());
+    }
+
+    private void startAgentCall(SessionState s, ActiveTurn t, AgentDefinition def, ToolItem item, AgentCall call,
+                                String argsRef) {
+        JsonNode args = cache.get(argsRef);
+        if (args == null) args = Json.object();
+        Target target = resolveTarget(call, args);
+        if (target.error() != null) {
+            toolResultNow(t, item, Json.object().put("error", target.error()), true);
+            return;
+        }
+        String childSession;
+        try {
+            childSession = childSessionId(call, t, item, args);
+        } catch (RuntimeException e) {
+            toolResultNow(t, item, Json.object().put("error", "Could not choose a session: " + e.getMessage()), true);
+            return;
+        }
+        String childEntity = AgentSessionEntity.entityId(target.agentType(), childSession);
+        CallContext parent = t.callContext();
+        int depthAfter = (parent == null ? 0 : parent.depth()) + 1;
+        int maxDepth = parent == null ? call.maxDepthOrDefault() : Math.min(parent.maxDepth(), call.maxDepthOrDefault());
+        if (childEntity.equals(entityId) || (parent != null && parent.contains(childEntity))) {
+            toolResultNow(t, item, Json.object().put("error", "Refused: " + target.agentType()
+                    + " session " + childSession + " is already in this chain of calls").put("failureKind", "CALL_REFUSED"), true);
+            return;
+        }
+        if (depthAfter > maxDepth) {
+            toolResultNow(t, item, Json.object().put("error", "Refused: the chain of calls would be longer than "
+                    + maxDepth).put("failureKind", "CALL_REFUSED"), true);
+            return;
+        }
+        if (call.mode() == AgentCall.Mode.CALL) {
+            long open = t.tools().stream().filter(i -> i.status() == ToolStatus.RUNNING && i.isAgentCall()
+                    && i.tool().equals(item.tool())).count();
+            if (open >= call.maxConcurrentOrDefault()) return; // waits until one of them answers
+        }
+        // The called turn's input: the arguments, without the agent's name, and the context asked for.
+        ObjectNode input = args.isObject() ? ((ObjectNode) args).deepCopy() : Json.object();
+        if (call.capability() != null && call.pick() == AgentCall.Pick.MODEL) input.remove("agent");
+        if (call.context() != AgentCall.Context.NONE) {
+            List<ChatMessage> msgs = toMessages(s.history());
+            if (call.context() == AgentCall.Context.LAST && msgs.size() > call.contextItems()) {
+                msgs = msgs.subList(msgs.size() - call.contextItems(), msgs.size());
+            }
+            var arr = input.putArray("context");
+            for (ChatMessage m : msgs) {
+                if (m.content() == null || m.content().isBlank()) continue;
+                arr.addObject().put("role", m.role().name().toLowerCase()).put("text", m.content());
+            }
+        }
+        PayloadRef inRef = PayloadRef.of(input);
+        BigDecimal spendLeft = call.maxSpend();
+        long tokensLeft = call.maxTokens();
+        if (parent != null && parent.spendCap() != null) {
+            BigDecimal left = parent.spendCap().subtract(t.totalCost());
+            spendLeft = spendLeft == null ? left : spendLeft.min(left);
+        }
+        if (parent != null && parent.tokenCap() > 0) {
+            long left = parent.tokenCap() - t.totalTokens();
+            tokensLeft = tokensLeft <= 0 ? left : Math.min(tokensLeft, left);
+        }
+        if ((spendLeft != null && spendLeft.signum() <= 0) || (tokensLeft < 0)) {
+            toolResultNow(t, item, Json.object().put("error", "Refused: no budget left for the call")
+                    .put("failureKind", "BUDGET"), true);
+            return;
+        }
+        CallContext cc = CallContext.below(parent, entityId, entityId + "/" + t.turnId() + "/" + item.toolCallId(),
+                call.maxDepthOrDefault(), spendLeft, Math.max(0, tokensLeft));
+        String childTurnId = agentType + ":" + sessionId + "/" + t.turnId() + "/" + item.toolCallId();
+        String callId = item.toolCallId() + "#a" + (item.attempt() + 1);
+        Overrides ov = call.overrides() == null ? Overrides.NONE : call.overrides();
+        Instant at = now();
+        String to = target.agentType();
+        switch (call.mode()) {
+            case CALL -> {
+                Instant timeoutAt = at.plus(call.timeoutOrDefault());
+                AgentCallStarted ev = new AgentCallStarted(t.turnId(), item.toolCallId(), callId, item.tool(), to,
+                        childSession, childTurnId, "CALL", timeoutAt, inRef.id(), cc, at);
+                storeAndPersist(List.of(inRef.payload(t.subjectId(), input)), List.of(ev), ns -> {
+                    issued.add(callId);
+                    svc.startTurn(to, childSession, childTurnId, input, t.subjectId(),
+                            new ReplyTarget.ToSession(agentType, sessionId, t.turnId(), item.toolCallId(), callId), ov, cc);
+                    armAgentTimeout(item.toolCallId(), callId, timeoutAt);
+                    publish("AgentCallStarted", agentCallActivity(t, item, to, childSession, childTurnId, "CALL"));
+                });
+            }
+            case START -> {
+                ObjectNode body = Json.object().put("callId", callId).put("status", "started").put("agent", to)
+                        .put("sessionId", childSession);
+                PayloadRef ref = PayloadRef.of(body);
+                AgentCallStarted ev = new AgentCallStarted(t.turnId(), item.toolCallId(), callId, item.tool(), to,
+                        childSession, childTurnId, "START", null, inRef.id(), cc, at);
+                storeAndPersist(List.of(inRef.payload(t.subjectId(), input), ref.payload(t.subjectId(), body)),
+                        List.of(ev, new ToolCallFinished(t.turnId(), item.toolCallId(), callId, item.tool(), ref.id(),
+                                ref.hash(), false, at)), ns -> {
+                            svc.startTurn(to, childSession, childTurnId, input, t.subjectId(),
+                                    new ReplyTarget.ToSession(agentType, sessionId, t.turnId(), null, callId), ov, cc);
+                            publish("AgentCallStarted", agentCallActivity(t, item, to, childSession, childTurnId, "START"));
+                        });
+            }
+            case HANDOFF -> {
+                // Send first, then record: a crash in between sends the same turn again, which the other session
+                // ignores or answers from its record.
+                svc.startTurn(to, childSession, childTurnId, input, t.subjectId(), t.replyTo(), ov, cc);
+                ObjectNode body = Json.object().put("handedOffTo", to).put("sessionId", childSession);
+                PayloadRef ref = PayloadRef.of(body);
+                TurnHandedOff ev = new TurnHandedOff(t.turnId(), item.toolCallId(), item.tool(), to, childSession,
+                        childTurnId, ref.id(), ref.hash(), t.inputTokens(), t.outputTokens(), t.cost(), at);
+                storeAndPersist(List.of(inRef.payload(t.subjectId(), input), ref.payload(t.subjectId(), body)),
+                        List.of(ev), ns -> {
+                            publish("TurnHandedOff", agentCallActivity(t, item, to, childSession, childTurnId, "HANDOFF"));
+                            afterTurnEnded(s, ns);
+                        });
+            }
+        }
+    }
+
+    private ObjectNode agentCallActivity(ActiveTurn t, ToolItem item, String to, String childSession,
+                                         String childTurnId, String mode) {
+        return Json.object().put("turnId", t.turnId()).put("tool", item.tool()).put("mode", mode)
+                .put("from", "agent:" + agentType).put("to", "agent:" + to)
+                .put("toSession", to + "|" + childSession).put("childTurnId", childTurnId);
+    }
+
+    private void resendAgentCall(ActiveTurn t, ToolItem item) {
+        AgentCallRef call = item.call();
+        issued.add(item.callId());
+        svc.startTurn(call.agentType(), call.sessionId(), call.childTurnId(), cache.get(call.inputRef()), t.subjectId(),
+                new ReplyTarget.ToSession(agentType, sessionId, t.turnId(), item.toolCallId(), item.callId()),
+                Overrides.NONE, call.callContext());
+        if (call.timeoutAt() != null) armAgentTimeout(item.toolCallId(), item.callId(), call.timeoutAt());
+    }
+
+    private void armAgentTimeout(String toolCallId, String callId, Instant at) {
+        long ms = Math.max(10, Duration.between(now(), at).toMillis());
+        timers.startSingleTimer("agentcall-" + toolCallId, new AgentCallTimedOut(toolCallId, callId), Duration.ofMillis(ms));
+    }
+
+    private static JsonNode agentResultBody(TurnResult r) {
+        if (r.completed()) return r.output() == null ? Json.object() : r.output();
+        return Json.object().put("error", r.message() == null ? "The agent did not answer" : r.message())
+                .put("failureKind", r.failureKind() == null ? r.status().name() : r.failureKind());
+    }
+
+    private Effect<SessionEvent, SessionState> onAgentCallFinished(SessionState s, AgentCallFinished c) {
+        TurnResult r = c.result();
+        Instant at = now();
+        if (c.toolCallId() == null) {
+            OpenCall oc = s.openCall(c.callId());
+            if (oc == null) return Effect().none(); // already arrived
+            AgentDefinition def = latestDefinition(agentType);
+            boolean wake = def != null && def.agentCall(oc.tool()).map(AgentCall::wake).orElse(false);
+            JsonNode body = agentResultBody(r);
+            PayloadRef ref = PayloadRef.of(body);
+            storeAndPersist(List.of(ref.payload(oc.subjectId(), body)), List.of(
+                    new DelegatedCostAdded(oc.turnId(), null, r.inputTokens(), r.outputTokens(), r.totalCost(), at),
+                    new AgentResultArrived(oc.turnId(), oc.callId(), oc.agentType(), ref.id(), ref.hash(), wake, at)),
+                    ns -> publish("AgentResultArrived", Json.object().put("callId", oc.callId())
+                            .put("from", "agent:" + oc.agentType()).put("to", "agent:" + agentType)
+                            .put("status", r.status().name())));
+            return Effect().none();
+        }
+        ActiveTurn t = s.turn();
+        ToolItem item = t == null || !t.turnId().equals(c.turnId()) ? null : t.tool(c.toolCallId());
+        if (item == null || item.status() != ToolStatus.RUNNING || !item.isAgentCall() || !c.callId().equals(item.callId())) {
+            return Effect().none(); // an answer this turn no longer waits for
+        }
+        timers.cancel("agentcall-" + item.toolCallId());
+        JsonNode body = agentResultBody(r);
+        PayloadRef ref = PayloadRef.of(body);
+        List<SessionEvent> events = new ArrayList<>();
+        events.add(new DelegatedCostAdded(t.turnId(), item.toolCallId(), r.inputTokens(), r.outputTokens(),
+                r.totalCost(), at));
+        events.add(new ToolCallFinished(t.turnId(), item.toolCallId(), c.callId(), item.tool(), ref.id(), ref.hash(),
+                !r.completed(), at));
+        AgentDefinition def = svc.agents.get(agentType, t.agentVersion()).orElse(null);
+        boolean failTurn = !r.completed() && def != null
+                && def.agentCall(item.tool()).map(AgentCall::failTurn).orElse(false);
+        if (failTurn) {
+            events.add(failEvent(t, "TOOL_FAILURE", "Agent " + item.call().agentType() + " failed: " + r.message()));
+        }
+        storeAndPersist(List.of(ref.payload(t.subjectId(), body)), events, ns -> {
+            publish("AgentCallFinished", Json.object().put("tool", item.tool()).put("status", r.status().name())
+                    .put("from", "agent:" + item.call().agentType()).put("to", "agent:" + agentType)
+                    .put("cost", r.totalCost().toPlainString()));
+            afterTurnEnded(s, ns);
+        });
+        return Effect().none();
+    }
+
+    private Effect<SessionEvent, SessionState> onAgentCallTimedOut(SessionState s, AgentCallTimedOut c) {
+        ActiveTurn t = s.turn();
+        ToolItem item = t == null ? null : t.tool(c.toolCallId());
+        if (item == null || item.status() != ToolStatus.RUNNING || !item.isAgentCall() || !c.callId().equals(item.callId())) {
+            return Effect().none();
+        }
+        AgentCallRef call = item.call();
+        svc.cancelTurn(call.agentType(), call.sessionId(), call.childTurnId(), "agent:" + agentType, "The caller stopped waiting");
+        ObjectNode body = Json.object().put("error", "No answer from " + call.agentType() + " in time")
+                .put("failureKind", "TIMEOUT");
+        PayloadRef ref = PayloadRef.of(body);
+        List<SessionEvent> events = new ArrayList<>();
+        events.add(new ToolCallFinished(t.turnId(), item.toolCallId(), c.callId(), item.tool(), ref.id(), ref.hash(),
+                true, now()));
+        AgentDefinition def = svc.agents.get(agentType, t.agentVersion()).orElse(null);
+        if (def != null && def.agentCall(item.tool()).map(AgentCall::failTurn).orElse(false)) {
+            events.add(failEvent(t, "TOOL_FAILURE", "Agent " + call.agentType() + " did not answer in time"));
+        }
+        storeAndPersist(List.of(ref.payload(t.subjectId(), body)), events, ns -> {
+            publish("AgentCallFinished", Json.object().put("tool", item.tool()).put("status", "TIMEOUT")
+                    .put("from", "agent:" + call.agentType()).put("to", "agent:" + agentType));
+            afterTurnEnded(s, ns);
+        });
+        return Effect().none();
+    }
+
+    private Effect<SessionEvent, SessionState> onCancelTurn(SessionState s, CancelTurn c) {
+        ActiveTurn t = s.turn();
+        if (t == null || !t.turnId().equals(c.turnId())) return Effect().none();
+        String reason = c.reason() == null ? "Cancelled by " + c.by() : c.reason();
+        storeAndPersist(List.of(), List.of(new TurnCancelled(t.turnId(), c.by(), reason, t.inputTokens(),
+                t.outputTokens(), t.cost(), now())), ns -> afterTurnEnded(s, ns));
+        return Effect().none();
+    }
+
     // ------------------------------------------------------------------------------------------------
     // Ending a turn
     // ------------------------------------------------------------------------------------------------
@@ -1043,22 +1475,33 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         TurnRecord rec = after.recentTurn(before.turn().turnId());
         if (rec == null) return;
         JsonNode output = rec.outputRef() == null ? null : cache.get(rec.outputRef());
-        publish(rec.completed() ? "TurnCompleted" : "TurnFailed", Json.object().put("turnId", rec.turnId())
+        String kind = rec.completed() ? "TurnCompleted" : rec.cancelled() ? "TurnCancelled"
+                : rec.handedOffTo() != null ? "TurnEnded" : "TurnFailed";
+        publish(kind, Json.object().put("turnId", rec.turnId())
                 .put("failureKind", rec.failureKind()).put("inputTokens", rec.inputTokens())
-                .put("outputTokens", rec.outputTokens()).put("cost", rec.cost().toPlainString()));
+                .put("outputTokens", rec.outputTokens()).put("cost", rec.cost().toPlainString())
+                .put("delegatedCost", rec.delegatedCost().toPlainString()));
         for (ToolItem item : before.turn().tools()) {
             if (item.taskId() != null && (item.status() == ToolStatus.AWAITING_APPROVAL
                     || item.status() == ToolStatus.OUTCOME_UNKNOWN)) {
                 svc.closeTask(item.taskId(), "system:turn-ended");
             }
+            if (item.status() == ToolStatus.RUNNING && item.isAgentCall()) {
+                timers.cancel("agentcall-" + item.toolCallId());
+                svc.cancelTurn(item.call().agentType(), item.call().sessionId(), item.call().childTurnId(),
+                        "agent:" + agentType, "The calling turn ended");
+            }
         }
+        if (rec.handedOffTo() != null) return; // the agent that took the conversation answers
         deliver(rec, output, rec.replyTo());
     }
 
     private void deliver(TurnRecord rec, JsonNode output, ReplyTarget target) {
-        TurnResult result = new TurnResult(agentType, sessionId, rec.turnId(),
-                rec.completed() ? TurnResult.Status.COMPLETED : TurnResult.Status.FAILED, output, rec.failureKind(),
-                rec.message(), rec.inputTokens(), rec.outputTokens(), rec.cost(), rec.agentVersion(), rec.model());
+        TurnResult.Status status = rec.completed() ? TurnResult.Status.COMPLETED
+                : rec.cancelled() ? TurnResult.Status.CANCELLED : TurnResult.Status.FAILED;
+        TurnResult result = new TurnResult(agentType, sessionId, rec.turnId(), status, output, rec.failureKind(),
+                rec.message(), rec.inputTokens(), rec.outputTokens(), rec.cost(), rec.agentVersion(), rec.model(),
+                rec.delegatedCost());
         deliverResult(result, target);
         svc.listener.onTurnFinished(result);
     }
@@ -1068,6 +1511,8 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
             a.ref().tell(new AgentReply.Finished(result));
         } else if (target instanceof ReplyTarget.ToWorkflow w) {
             svc.deliverToWorkflow(w.instanceId(), w.stepKey(), w.attempt(), result);
+        } else if (target instanceof ReplyTarget.ToSession to) {
+            svc.deliverToSession(to, result);
         }
     }
 
@@ -1142,6 +1587,7 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         for (ToolGrant g : def.tools()) {
             svc.tools.get(g.tool()).ifPresent(tool -> specs.add(tool.descriptor().toSpec()));
         }
+        for (AgentCall call : def.agentCalls()) specs.add(agentToolSpec(call));
         return new ModelRequest(model, sanitize(msgs), specs, def.outputSchema(), 0);
     }
 
@@ -1162,6 +1608,8 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
                 }
                 case TOOL -> msgs.add(ChatMessage.toolResult(h.toolCallId(), h.toolName(),
                         body.isTextual() ? body.asText() : Json.write(body)));
+                case AGENT_RESULT -> msgs.add(ChatMessage.user("The answer of agent " + h.toolName()
+                        + " (call " + h.toolCallId() + ") has arrived: " + (body.isTextual() ? body.asText() : Json.write(body))));
                 case SUMMARY -> { }
             }
         }
@@ -1178,17 +1626,16 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
             ChatMessage m = msgs.get(i);
             out.add(m);
             if (!m.toolCalls().isEmpty()) {
-                Set<String> answered = new HashSet<>();
+                // Results go in the order of the calls, whatever order they finished in.
+                Map<String, ChatMessage> answered = new HashMap<>();
                 int j = i + 1;
                 while (j < msgs.size() && msgs.get(j).role() == io.durableagents.model.Role.TOOL) {
-                    answered.add(msgs.get(j).toolCallId());
-                    out.add(msgs.get(j));
+                    answered.put(msgs.get(j).toolCallId(), msgs.get(j));
                     j++;
                 }
                 for (ToolCallRequest tc : m.toolCalls()) {
-                    if (!answered.contains(tc.id())) {
-                        out.add(ChatMessage.toolResult(tc.id(), tc.name(), "{\"error\":\"not run\"}"));
-                    }
+                    ChatMessage r = answered.get(tc.id());
+                    out.add(r != null ? r : ChatMessage.toolResult(tc.id(), tc.name(), "{\"error\":\"not run\"}"));
                 }
                 i = j - 1;
             }
@@ -1259,7 +1706,8 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         }
         List<TurnSummary> turns = new ArrayList<>();
         for (TurnRecord r : s.recentTurns()) {
-            turns.add(new TurnSummary(r.turnId(), r.completed() ? "COMPLETED" : "FAILED", r.failureKind(),
+            turns.add(new TurnSummary(r.turnId(), r.completed() ? "COMPLETED" : r.cancelled() ? "CANCELLED"
+                    : r.handedOffTo() != null ? "HANDED_OFF" : "FAILED", r.failureKind(),
                     r.inputTokens(), r.outputTokens(), r.cost(), r.agentVersion(), r.model(), r.at()));
         }
         return new SessionView(agentType, sessionId, turnIdOf(s), s.turn() == null ? "IDLE" : s.turn().phase().name(),

@@ -21,8 +21,19 @@ import java.util.function.Consumer;
 public sealed interface SessionCommand extends JsonSerializable {
 
     /** Starts a turn. A turn id already completed is answered again from the record, never re-run. */
-    record StartTurn(String turnId, JsonNode input, String subjectId, ReplyTarget replyTo, Overrides overrides)
-            implements SessionCommand {}
+    record StartTurn(String turnId, JsonNode input, String subjectId, ReplyTarget replyTo, Overrides overrides,
+                     io.durableagents.agent.CallContext callContext) implements SessionCommand {
+        public StartTurn(String turnId, JsonNode input, String subjectId, ReplyTarget replyTo, Overrides overrides) {
+            this(turnId, input, subjectId, replyTo, overrides, null);
+        }
+    }
+
+    /** Ends the turn if it is still running, with status CANCELLED, and cancels the agent calls it has open. */
+    record CancelTurn(String turnId, String by, String reason) implements SessionCommand {}
+
+    /** The answer of an agent this session called; sent by the called session. */
+    record AgentCallFinished(String turnId, String toolCallId, String callId,
+                             io.durableagents.agent.TurnResult result) implements SessionCommand {}
 
     record Decide(String toolCallId, Decision decision, ActorRef<DecisionAck> replyTo) implements SessionCommand {}
 
@@ -76,4 +87,6 @@ public sealed interface SessionCommand extends JsonSerializable {
     record ApprovalTimeout(String toolCallId, Instant deadline) implements SessionCommand {}
 
     record Idle() implements SessionCommand {}
+
+    record AgentCallTimedOut(String toolCallId, String callId) implements SessionCommand {}
 }

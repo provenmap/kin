@@ -83,6 +83,14 @@ public final class Agents {
         svc.startTurn(agentType, sessionId, turnId, input, subjectId, replyTo, overrides);
     }
 
+    /**
+     * Cancels a running turn. The turn ends with status CANCELLED, its open approvals close, and the agents it
+     * called are cancelled too. Does nothing if the turn has already ended.
+     */
+    public void cancel(String agentType, String sessionId, String turnId, String by, String reason) {
+        svc.cancelTurn(agentType, sessionId, turnId, by, reason);
+    }
+
     /** The session's state: active turn, pending decisions, token and cost totals, recent turns. */
     public CompletionStage<SessionCommand.SessionView> view(String agentType, String sessionId) {
         return session(agentType, sessionId).ask(SessionCommand.GetView::new, svc.askTimeout);

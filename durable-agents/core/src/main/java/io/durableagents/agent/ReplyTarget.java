@@ -10,7 +10,8 @@ import org.apache.pekko.actor.typed.ActorRef;
 @JsonSubTypes({
         @JsonSubTypes.Type(value = ReplyTarget.None.class, name = "none"),
         @JsonSubTypes.Type(value = ReplyTarget.ToActor.class, name = "actor"),
-        @JsonSubTypes.Type(value = ReplyTarget.ToWorkflow.class, name = "workflow")})
+        @JsonSubTypes.Type(value = ReplyTarget.ToWorkflow.class, name = "workflow"),
+        @JsonSubTypes.Type(value = ReplyTarget.ToSession.class, name = "session")})
 public sealed interface ReplyTarget extends JsonSerializable {
 
     record None() implements ReplyTarget {}
@@ -18,4 +19,8 @@ public sealed interface ReplyTarget extends JsonSerializable {
     record ToActor(ActorRef<AgentReply> ref) implements ReplyTarget {}
 
     record ToWorkflow(String instanceId, String stepKey, int attempt) implements ReplyTarget {}
+
+    /** Another agent's session, waiting for this turn as the result of one of its tool calls. */
+    record ToSession(String agentType, String sessionId, String turnId, String toolCallId, String callId)
+            implements ReplyTarget {}
 }

@@ -1,6 +1,13 @@
 # Agents calling agents: plan
 
-Status: proposal, 2026-12-19. Not built.
+Status: phases 0–3 built 2026-12-19 in `durable-agents-core` (`AgentCall`, `CallContext`, `ReplyTarget.ToSession`, the agent-call paths in `AgentSessionEntity`), tested in AgentCallTest (13 tests) and SerializationTest. Phase 4 (viewer) is part of the viewer plan. Differences from this plan:
+
+- Context is `NONE`, `LAST(n)` or `TRANSCRIPT`. A `SUMMARY` context, which needs its own model call, is not built.
+- Delegated cost always counts against the caller's per-session budget; there is no per-grant switch to turn that off.
+- The called turn's span is not yet a child of the caller's span (`traceParent` is not sent).
+- A capability grant reads the agents from the agent registry (every node has the same definitions), not from the directory, so the list is known without a round trip. `LEAST_BUSY` uses the directory's workload counter.
+- Approval for a call uses the same task as a tool approval; the task's title names the agent and its purpose.
+- `failTurn` is the builder's `failTurnOnError(true)`.
 
 An agent can call another agent the way it calls a tool. The model sees the other agent as a tool, calls it with arguments, and gets the other agent's answer back as the tool result. It can also start another agent without waiting, or hand the whole conversation over to it.
 

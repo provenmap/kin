@@ -27,16 +27,27 @@ public record AgentDefinition(String type, String version, String purpose, Promp
                               MemoryPolicy memory, RetryPolicy modelRetries, RetryPolicy toolRetries,
                               int maxModelCallsPerTurn, int outputRetries, Duration modelTimeout,
                               Duration toolTimeout, List<Guardrail> guardrails,
-                              List<io.durableagents.participant.Capability> capabilities) {
+                              List<io.durableagents.participant.Capability> capabilities,
+                              List<AgentCall> agentCalls, JsonNode inputSchema, boolean sequentialTools) {
 
     public AgentDefinition {
         tools = List.copyOf(tools);
         guardrails = List.copyOf(guardrails);
         capabilities = capabilities == null ? List.of() : List.copyOf(capabilities);
+        agentCalls = agentCalls == null ? List.of() : List.copyOf(agentCalls);
     }
 
     public Optional<ToolGrant> grant(String tool) {
         return tools.stream().filter(g -> g.tool().equals(tool)).findFirst();
+    }
+
+    /** The agent call the model sees as the tool {@code toolName}, if this agent has one. */
+    public Optional<AgentCall> agentCall(String toolName) {
+        return agentCalls.stream().filter(c -> c.name().equals(toolName)).findFirst();
+    }
+
+    public boolean hasCapability(String name) {
+        return capabilities.stream().anyMatch(c -> c.name().equals(name));
     }
 
     public static Builder builder(String type, String version) {
@@ -61,6 +72,9 @@ public record AgentDefinition(String type, String version, String purpose, Promp
         private Duration toolTimeout = Duration.ofSeconds(30);
         private final List<Guardrail> guardrails = new ArrayList<>();
         private final List<io.durableagents.participant.Capability> capabilities = new ArrayList<>();
+        private final List<AgentCall> agentCalls = new ArrayList<>();
+        private JsonNode inputSchema;
+        private boolean sequentialTools = false;
 
         private Builder(String type, String version) {
             if (type == null || type.isBlank() || type.contains("|")) {
@@ -90,6 +104,29 @@ public record AgentDefinition(String type, String version, String purpose, Promp
         public Builder tool(ToolGrant grant) { tools.add(grant); return this; }
 
         public Builder outputSchema(JsonNode schema) { this.outputSchema = schema; return this; }
+
+        /** Lets this agent call another agent as a tool. */
+        public Builder agent(String agentType) { return agent(AgentCall.to(agentType)); }
+
+        public Builder agent(AgentCall call) {
+            if (call.agentType() == null && call.capability() == null) {
+                throw new IllegalArgumentException("An agent call needs an agent type or a capability");
+            }
+            if (agentCalls.stream().anyMatch(c -> c.name().equals(call.name()))) {
+                throw new IllegalArgumentException("Agent " + type + " already has a tool named " + call.name());
+            }
+            agentCalls.add(call);
+            return this;
+        }
+
+        /**
+         * The JSON Schema of the input this agent expects when another agent calls it. Without one, callers send
+         * {@code {"request": "..."}}.
+         */
+        public Builder inputSchema(JsonNode schema) { this.inputSchema = schema; return this; }
+
+        /** Runs the tool calls of one model reply one at a time, in order, instead of all at once. */
+        public Builder sequentialTools() { this.sequentialTools = true; return this; }
 
         public Builder outputType(Class<?> recordType) {
             this.outputSchema = io.durableagents.json.JsonSchemas.forType(recordType);
@@ -134,7 +171,7 @@ public record AgentDefinition(String type, String version, String purpose, Promp
             if (model == null) throw new IllegalStateException("Agent " + type + " needs a model");
             return new AgentDefinition(type, version, purpose, prompt, tools, outputSchema, model, budget, memory,
                     modelRetries, toolRetries, maxModelCallsPerTurn, outputRetries, modelTimeout, toolTimeout,
-                    guardrails, capabilities);
+                    guardrails, capabilities, agentCalls, inputSchema, sequentialTools);
         }
     }
 }
