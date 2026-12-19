@@ -1,6 +1,7 @@
 // Policies: autonomy with a preview over the last 7 days, limits, budgets, tool and model switches. Every change
 // starts as a draft in this browser, shows its diff and what it would have done, and is applied with a reason.
-// History lists every version with its diff, and any version can be made current again.
+// History lists every version with its diff, and any version can be made current again. A change that gives agents
+// more room goes to a second policy admin for review; any change can be scheduled for a later time.
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { api, Me, Outcome } from '../api';
 import { link } from '../router';
@@ -19,7 +20,7 @@ type AgentPolicy = {
 };
 type Budget = { maxTokensPerCall: number; maxSpendPerCall: number | null; maxTokensPerSession: number; maxSpendPerSession: number | null;
   maxTokensPerDay: number; maxSpendPerDay: number | null };
-type PolicyData = { version: number; mayChange: boolean; levels: string[]; agents: AgentPolicy[];
+type PolicyData = { version: number; mayChange: boolean; secondReview: boolean; levels: string[]; agents: AgentPolicy[];
   policy: { blockedModels: string[]; skillSettings: Record<string, Record<string, Record<string, unknown>>> }; nodes: { node: string; version?: number; current: boolean }[] };
 type AgentPreview = { agentType: string; calls: number; askedNow: number; askedAfter: number; offAfter: number; askedActually: number;
   byAutonomy: Record<string, number>; examples: { sessionId: string; tool: string; args: unknown; at: string; before: string; after: string }[] };
@@ -36,7 +37,8 @@ const LEVEL_WORDS: Record<string, [string, string]> = {
 export const autonomyWord = (l: string) => LEVEL_WORDS[l]?.[0] || l;
 
 export function Policies(props: PageProps) {
-  return props.route.parts[0] === 'history' ? <History {...props} /> : <Editor {...props} />;
+  const part = props.route.parts[0];
+  return part === 'history' ? <History {...props} /> : part === 'reviews' ? <Reviews {...props} /> : <Editor {...props} />;
 }
 
 function draftKey(me: Me) { return `da-console-draft:${me.id}`; }
@@ -51,6 +53,8 @@ function Editor({ me, route }: PageProps) {
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
+  const [when, setWhen] = useState<'now' | 'later'>('now');
+  const [at, setAt] = useState('');
   const focus = route.query.get('agent');
   const changes = useMemo(() => Object.values(draft?.changes || {}), [draft]);
   useEffect(() => {
@@ -81,13 +85,31 @@ function Editor({ me, route }: PageProps) {
   });
   const drafted = (key: string) => draft?.changes[key];
   const stale = draft && draft.base !== data.version;
+  const needsReview = !!(data.secondReview && preview?.loosens);
+  const later = when === 'later';
+  const atInstant = later && at ? new Date(at) : null;
+  const atBad = later && (!atInstant || isNaN(atInstant.getTime()) || atInstant.getTime() < Date.now());
+  const action = needsReview ? 'Send for review' : later ? 'Schedule' : 'Apply';
   const apply = async () => {
     if (!draft) return;
     setBusy(true);
     try {
-      const o = await api<Outcome>('policy/change', { changes, expectedVersion: draft.base, reason });
-      if (o.done) { notify(`Applied. ${o.message.split('; ').map(diffWords).join('; ')}`); setDraft(null); setReason(''); }
-      else notify(o.message, 'bad');
+      if (!needsReview && !later) {
+        const o = await api<Outcome & { needsReview?: boolean }>('policy/change', { changes, expectedVersion: draft.base, reason });
+        if (o.done) { notify(`Applied. ${o.message.split('; ').map(diffWords).join('; ')}`); setDraft(null); setReason(''); }
+        else notify(o.message, 'bad');
+      } else {
+        const o = await api<Outcome>('policy/propose', { changes, expectedVersion: draft.base, reason,
+          applyAt: atInstant ? atInstant.toISOString() : undefined });
+        if (!o.done) notify(o.message, 'bad');
+        else {
+          const p = o.after as Proposal;
+          notify(p.status === 'WAITING_REVIEW' ? 'Sent for review. It applies once another policy admin approves it.'
+            : p.status === 'SCHEDULED' ? `Scheduled for ${clock(p.applyAt)}.` : 'Applied.');
+          setDraft(null); setReason(''); setWhen('now'); setAt('');
+          if (p.status !== 'APPLIED') location.hash = `#/policies/reviews/${p.id}`;
+        }
+      }
     } catch (e: any) { notify(e.message, 'bad'); }
     setBusy(false);
   };
@@ -100,7 +122,7 @@ function Editor({ me, route }: PageProps) {
   const byType = new Map((preview?.agents || []).map((p) => [p.agentType, p]));
 
   return <section class="page policies">
-    <PageHead title="Policies"><a class="btn" href="#/policies/history">History</a></PageHead>
+    <PageHead title="Policies"><a class="btn" href="#/policies/reviews">Reviews and schedule</a><a class="btn" href="#/policies/history">History</a></PageHead>
     <p class="hint nodes" role="status">
       Version {data.version} {lagging.length === 0
         ? `is in force on ${data.nodes.length === 1 ? 'the one node' : `all ${data.nodes.length} nodes`}.`
@@ -193,13 +215,24 @@ function Editor({ me, route }: PageProps) {
                 <b>{x.tool}</b><span class="meta">{summary(x.args)}</span><span class="meta">{x.before} then {x.after}</span><span class="meta">{ago(x.at)}</span></li>))}</ul>
             </details>}
             {!preview.complete && <p class="hint">Counted from the {preview.sessionsRead} most recent sessions only.</p>}
-            {preview.loosens && <p class="banner warn">This gives agents more room than they have now.</p>}
+            {preview.loosens && <p class="banner warn">This gives agents more room than they have now.
+              {data.secondReview && ' Another policy admin must approve it before it applies.'}</p>}
           </>}
           <label class="fld">Reason (goes in the audit log)
             <textarea rows={2} value={reason} onInput={(e) => setReason((e.target as HTMLTextAreaElement).value)} /></label>
+          <fieldset class="when">
+            <legend>When it applies</legend>
+            <label><input type="radio" name="when" checked={!later} onChange={() => setWhen('now')} />
+              {needsReview ? 'As soon as it is approved' : 'Now'}</label>
+            <label><input type="radio" name="when" checked={later} onChange={() => setWhen('later')} />
+              {needsReview ? 'At a set time, once approved' : 'At a set time'}</label>
+            {later && <label class="fld">Time (your clock)
+              <input type="datetime-local" value={at} onInput={(e) => setAt((e.target as HTMLInputElement).value)} /></label>}
+            {later && at && atBad && <p class="hint bad-text">Pick a time in the future.</p>}
+          </fieldset>
           <div class="dlg-actions">
             <button class="btn" onClick={() => setDraft(null)}>Discard</button>
-            <button class="btn primary" disabled={!reason.trim() || busy || !!stale} onClick={apply}>Apply {changes.length === 1 ? 'the change' : `${changes.length} changes`}</button>
+            <button class="btn primary" disabled={!reason.trim() || busy || !!stale || atBad} onClick={apply}>{action}</button>
           </div>
         </>}
       </aside>
@@ -355,5 +388,80 @@ function History(_: PageProps) {
       {pol.data?.mayChange && current > 0 && <li class="block"><div class="block-head"><h2>Version 0</h2><span class="hint">the empty policy</span></div>
         <button class="btn" onClick={() => revert(0)}>Revert to the empty policy</button></li>}
     </ol>}
+  </section>;
+}
+
+export type Proposal = { id: string; by: string; reason?: string; proposedAt: string; applyAt?: string; needsReview: boolean;
+  status: 'WAITING_REVIEW' | 'SCHEDULED' | 'APPLIED' | 'REJECTED' | 'WITHDRAWN' | 'FAILED'; reviewedBy?: string; reviewNote?: string;
+  reviewedAt?: string; appliedVersion?: number; message?: string; diff: string[]; baseVersion: number;
+  mayReview?: boolean; mayWithdraw?: boolean; own?: boolean };
+
+const STATUS: Record<Proposal['status'], [string, string]> = {
+  WAITING_REVIEW: ['\u25cb', 'Waiting for review'],
+  SCHEDULED: ['\u25f7', 'Scheduled'],
+  APPLIED: ['\u25cf', 'Applied'],
+  REJECTED: ['\u2715', 'Rejected'],
+  WITHDRAWN: ['\u2013', 'Withdrawn'],
+  FAILED: ['!', 'Could not apply'],
+};
+
+/** Proposed and scheduled policy changes: approve or reject someone else's, withdraw one that has not applied. */
+function Reviews({ route }: PageProps) {
+  const { data, error } = useData<{ secondReview: boolean; proposals: Proposal[] }>('policy/proposals', ['policy']);
+  const focus = route.parts[1];
+  useEffect(() => {
+    if (focus && data) document.getElementById(`proposal-${focus}`)?.scrollIntoView({ block: 'start' });
+  }, [focus, !!data]);
+  const review = async (p: Proposal, approve: boolean) => {
+    const r = await ask({ title: approve ? 'Approve this change' : 'Reject this change', confirm: approve ? 'Approve' : 'Reject',
+      reason: approve ? 'optional' : 'required',
+      body: <><ul class="diff-lines">{p.diff.map((d) => <li key={d}>{diffWords(d)}</li>)}</ul>
+        <p>{approve ? (p.applyAt && new Date(p.applyAt).getTime() > Date.now() ? `It applies at ${clock(p.applyAt)}.` : 'It applies at once.')
+          : `${p.by} sees your reason.`}</p></> });
+    if (!r) return;
+    try {
+      const o = await api<Outcome>(`policy/proposals/${encodeURIComponent(p.id)}/review`, { approve, note: r.reason });
+      notify(o.done ? (approve ? 'Approved.' : 'Rejected.') : o.message, o.done ? 'ok' : 'bad');
+    } catch (e: any) { notify(e.message, 'bad'); }
+  };
+  const withdraw = async (p: Proposal) => {
+    const r = await ask({ title: 'Withdraw this change', confirm: 'Withdraw', reason: p.own ? 'optional' : 'required',
+      body: <p>It will not apply. The draft is not kept; start again on the policies page if you need it.</p> });
+    if (!r) return;
+    try {
+      const o = await api<Outcome>(`policy/proposals/${encodeURIComponent(p.id)}/withdraw`, { reason: r.reason });
+      notify(o.done ? 'Withdrawn.' : o.message, o.done ? 'ok' : 'bad');
+    } catch (e: any) { notify(e.message, 'bad'); }
+  };
+  const open = (data?.proposals || []).filter((p) => p.status === 'WAITING_REVIEW' || p.status === 'SCHEDULED');
+  const closed = (data?.proposals || []).filter((p) => !open.includes(p));
+  const card = (p: Proposal) => <li key={p.id} id={`proposal-${p.id}`} class={`block proposal${p.id === focus ? ' focused' : ''}`}>
+    <div class="block-head"><h2><span class={`mark st-${p.status.toLowerCase()}`} aria-hidden="true">{STATUS[p.status][0]}</span> {STATUS[p.status][1]}</h2>
+      <span class="hint" title={clock(p.proposedAt)}>{p.by}{p.own ? ' (you)' : ''}, {ago(p.proposedAt)}</span></div>
+    {p.reason && <blockquote>{p.reason}</blockquote>}
+    <ul class="diff-lines">{p.diff.length ? p.diff.map((d) => <li key={d}>{diffWords(d)}</li>) : <li>No values would change.</li>}</ul>
+    <p class="hint">
+      {p.status === 'WAITING_REVIEW' && (p.own ? 'Another policy admin must approve it. ' : '')}
+      {p.applyAt && (p.status === 'APPLIED' ? '' : `Set for ${clock(p.applyAt)}. `)}
+      {p.reviewedBy && `${p.status === 'REJECTED' ? 'Rejected' : p.status === 'WITHDRAWN' ? 'Withdrawn' : 'Approved'} by ${p.reviewedBy}${p.reviewedAt ? `, ${ago(p.reviewedAt)}` : ''}. `}
+      {p.appliedVersion != null && `Became version ${p.appliedVersion}. `}
+      {p.status === 'FAILED' && p.message}
+    </p>
+    {p.reviewNote && <blockquote>{p.reviewNote}</blockquote>}
+    {(p.mayReview || p.mayWithdraw) && <div class="dlg-actions start">
+      {p.mayReview && <button class="btn primary" onClick={() => review(p, true)}>Approve</button>}
+      {p.mayReview && <button class="btn" onClick={() => review(p, false)}>Reject</button>}
+      {p.mayWithdraw && <button class="btn" onClick={() => withdraw(p)}>Withdraw</button>}
+    </div>}
+  </li>;
+  return <section class="page">
+    <PageHead title="Reviews and schedule"><a class="btn" href="#/policies">Policies</a><a class="btn" href="#/policies/history">History</a></PageHead>
+    <Problem error={error} />
+    {data && <p class="hint">{data.secondReview
+      ? 'A change that gives agents more room applies only after a second policy admin approves it. Changes can also be set for a later time.'
+      : 'Changes apply when made, or at the time set for them. Second review is off for this console.'}</p>}
+    {data && !open.length && <Empty>Nothing is waiting. Changes sent for review or scheduled on the policies page show here.</Empty>}
+    {open.length > 0 && <ol class="history">{open.map(card)}</ol>}
+    {closed.length > 0 && <><h3 class="sec">Earlier</h3><ol class="history">{closed.map(card)}</ol></>}
   </section>;
 }

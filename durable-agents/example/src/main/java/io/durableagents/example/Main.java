@@ -223,6 +223,23 @@ public final class Main {
                         DevUser.of("finn", "dev", RoleGrant.of(ConsoleRole.APPROVER, Scope.role("finance").upTo("500")))
                                 .named("Finn (finance, up to 500)"),
                         DevUser.of("vic", "dev", RoleGrant.of(ConsoleRole.VIEWER)).named("Vic (viewer)")))
+                // Where a real application would post to chat or page someone; here the notices go to the log.
+                .notifier(new io.durableagents.console.Notifier() {
+                    @Override
+                    public void approvalWaiting(Notice n) {
+                        log.info("Console notice: {} ({})", n.title(), n.link());
+                    }
+
+                    @Override
+                    public void alert(Notice n) {
+                        log.warn("Console alert: {} ({})", n.title(), n.link());
+                    }
+
+                    @Override
+                    public void reviewRequested(Notice n) {
+                        log.info("Console review: {} ({})", n.title(), n.link());
+                    }
+                })
                 .options(Console.Options.local(o.consolePort()).withTitle("Returns desk console")
                         .withViewerUrl("http://127.0.0.1:" + o.viewerPort() + "/"))
                 .start().toCompletableFuture().get(10, TimeUnit.SECONDS);

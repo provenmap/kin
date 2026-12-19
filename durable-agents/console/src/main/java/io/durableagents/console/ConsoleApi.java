@@ -89,9 +89,38 @@ final class ConsoleApi extends AllDirectives {
                         "Workflow instance " + c.id() + (i != null && i.workflowId() != null ? " (" + i.workflowId() + ")" : "") + " failed",
                         null, "#/workflows/" + c.id(), Instant.now()));
             }
+            if ("agents".equals(c.topic()) && ("TurnCompleted".equals(c.kind()) || "TurnFailed".equals(c.kind()))) {
+                budgetAlert(c.id());
+            }
             if ("agents".equals(c.topic()) && "AgentPaused".equals(c.kind())) {
                 console.notifier.alert(new Notifier.Notice("agent-paused", c.id() + "@" + Instant.now().getEpochSecond(),
                         "Agent " + c.id() + " was paused", null, "#/agents/" + c.id(), Instant.now()));
+            }
+        });
+    }
+
+    private final java.util.Set<String> budgetAlerted = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Tells the notifier, once a day per agent, when an agent has used 80% or more of a daily budget. */
+    private void budgetAlert(String agentType) {
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        String key = agentType + "@" + today;
+        if (budgetAlerted.contains(key)) return;
+        AgentDefinition def = runtime.registry().latest(agentType).orElse(null);
+        if (def == null) return;
+        var budget = runtime.services().budgetFor(def);
+        if (budget == null || !budget.hasDailyLimit()) return;
+        runtime.agents().dailyUsage(agentType, today).thenAccept(u -> {
+            double pct = 0;
+            if (budget.maxTokensPerDay() > 0) pct = Math.max(pct, 100.0 * u.tokens() / budget.maxTokensPerDay());
+            if (budget.maxSpendPerDay() != null && budget.maxSpendPerDay().signum() > 0) {
+                pct = Math.max(pct, u.spend().multiply(BigDecimal.valueOf(100))
+                        .divide(budget.maxSpendPerDay(), 2, java.math.RoundingMode.HALF_UP).doubleValue());
+            }
+            if (pct >= 80 && budgetAlerted.add(key)) {
+                if (budgetAlerted.size() > 10_000) budgetAlerted.clear();
+                console.notifier.alert(new Notifier.Notice("budget", key, "Agent " + agentType + " has used "
+                        + Math.round(pct) + "% of its daily budget", null, "#/agents/" + agentType, Instant.now()));
             }
         });
     }

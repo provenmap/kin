@@ -346,3 +346,16 @@ blockquote { margin: 0; padding: 8px 14px; border-left: 3px solid var(--line); c
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* Policy reviews and scheduled changes */
+fieldset.when { border: 0; padding: 0; margin: 10px 0; display: grid; gap: 6px; }
+fieldset.when legend { font-weight: 600; margin-bottom: 4px; padding: 0; }
+fieldset.when label { display: flex; gap: 8px; align-items: center; }
+fieldset.when .fld { display: grid; gap: 4px; }
+.bad-text { color: var(--bad); }
+.dlg-actions.start { justify-content: flex-start; margin-top: 8px; }
+.proposal.focused { outline: 2px solid var(--sign); outline-offset: 2px; }
+.proposal .mark { display: inline-block; width: 1.2em; text-align: center; }
+.st-applied { color: var(--ok); }
+.st-rejected, .st-failed { color: var(--bad); }
+.st-waiting_review, .st-scheduled { color: var(--sign); }

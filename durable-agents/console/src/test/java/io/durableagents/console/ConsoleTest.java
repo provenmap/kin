@@ -56,6 +56,7 @@ class ConsoleTest {
     static ServerBinding binding;
     static String base;
     static final AtomicInteger refunds = new AtomicInteger();
+    static final List<Notifier.Notice> notices = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     public static class Shop {
         @AgentTool(description = "Refunds an order")
@@ -107,7 +108,14 @@ class ConsoleTest {
                         DevUser.of("sam", "pw-s", RoleGrant.of(ConsoleRole.APPROVER, Scope.role("ops"))),
                         DevUser.of("vic", "pw-v", RoleGrant.of(ConsoleRole.VIEWER)),
                         DevUser.of("pia", "pw-p", RoleGrant.of(ConsoleRole.POLICY_ADMIN)),
-                        DevUser.of("olu", "pw-o", RoleGrant.of(ConsoleRole.OPERATOR))))
+                        DevUser.of("olu", "pw-o", RoleGrant.of(ConsoleRole.OPERATOR)),
+                        DevUser.of("pat", "pw-t", RoleGrant.of(ConsoleRole.POLICY_ADMIN))))
+                .notifier(new Notifier() {
+                    @Override
+                    public void reviewRequested(Notice n) {
+                        notices.add(n);
+                    }
+                })
                 .options(Console.Options.local(0).withTitle("Test console"))
                 .start().toCompletableFuture().get(10, TimeUnit.SECONDS);
         base = "http://127.0.0.1:" + binding.localAddress().getPort() + "/";
@@ -522,5 +530,68 @@ class ConsoleTest {
         assertThat(Json.parse(erased.body()).path("done").asBoolean()).as(erased.body()).isTrue();
         assertThat(ana.json("api/v1/subjects/cust-e/preview").path("payloads").asInt()).isZero();
         assertThat(ana.json("api/v1/subjects/cust-w-1/preview").path("instances").toString()).contains("w-1");
+    }
+
+    static String autonomy() {
+        return runtime.services().policy.current().autonomyOf("refunder").name();
+    }
+
+    @Test
+    void aChangeThatGivesMoreRoomWaitsForASecondPersonAndAChangeCanBeScheduled() throws Exception {
+        User pia = new User().signIn("pia", "pw-p");
+        User pat = new User().signIn("pat", "pw-t");
+        User vic = new User().signIn("vic", "pw-v");
+        String toFull = "{\"changes\":[{\"change\":\"autonomy\",\"agentType\":\"refunder\",\"level\":\"FULL\"}]";
+        try {
+            // Applying it straight away is refused: it gives the agent more room.
+            JsonNode direct = Json.parse(pia.post("api/v1/policy/change", toFull + ",\"reason\":\"x\"}").body());
+            assertThat(direct.path("done").asBoolean()).isFalse();
+            assertThat(direct.path("needsReview").asBoolean()).isTrue();
+            assertThat(vic.post("api/v1/policy/propose", toFull + ",\"reason\":\"x\"}").statusCode()).isEqualTo(403);
+
+            HttpResponse<String> proposed = pia.post("api/v1/policy/propose", toFull + ",\"reason\":\"Refunds look right for a month\"}");
+            JsonNode prop = Json.parse(proposed.body()).path("after");
+            assertThat(prop.path("status").asText()).as(proposed.body()).isEqualTo("WAITING_REVIEW");
+            String id = prop.path("id").asText();
+            assertThat(autonomy()).isEqualTo("LIMITED");
+            assertThat(notices).anyMatch(n -> n.id().equals(id) && n.link().endsWith(id));
+
+            // The proposer cannot review it; the second admin sees it on the home page.
+            assertThat(pia.json("api/v1/home").path("reviews").toString()).doesNotContain(id);
+            assertThat(pat.json("api/v1/home").path("reviews").toString()).contains(id).contains("FULL");
+            JsonNode self = Json.parse(pia.post("api/v1/policy/proposals/" + id + "/review", "{\"approve\":true}").body());
+            assertThat(self.path("done").asBoolean()).isFalse();
+            assertThat(self.path("message").asText()).contains("second person");
+            assertThat(pat.post("api/v1/policy/proposals/" + id + "/review", "{\"approve\":false}").statusCode()).isEqualTo(400);
+            HttpResponse<String> approved = pat.post("api/v1/policy/proposals/" + id + "/review", "{\"approve\":true,\"note\":\"Agreed\"}");
+            assertThat(Json.parse(approved.body()).path("done").asBoolean()).as(approved.body()).isTrue();
+            waitUntil(() -> autonomy().equals("FULL"));
+            JsonNode newest = vic.json("api/v1/policy/history").path("versions").get(0);
+            assertThat(newest.path("by").asText()).isEqualTo("pia");
+            assertThat(newest.path("reason").asText()).contains("reviewed by pat");
+
+            // A withdrawn proposal never applies.
+            String back = "{\"changes\":[{\"change\":\"autonomy\",\"agentType\":\"refunder\",\"level\":\"LIMITED\"}]";
+            String another = Json.parse(pia.post("api/v1/policy/propose", toFull.replace("FULL", "LIMITED")
+                    + ",\"reason\":\"Back to limited\",\"applyAt\":\"" + java.time.Instant.now().plusSeconds(3600) + "\"}").body())
+                    .path("after").path("id").asText();
+            assertThat(pia.json("api/v1/policy/proposals").path("proposals").get(0).path("status").asText()).isEqualTo("SCHEDULED");
+            assertThat(Json.parse(pia.post("api/v1/policy/proposals/" + another + "/withdraw", "{}").body()).path("done").asBoolean()).isTrue();
+
+            // A tightening change scheduled two seconds ahead applies by itself, without review.
+            HttpResponse<String> scheduled = pia.post("api/v1/policy/propose", back + ",\"reason\":\"End of the trial\",\"applyAt\":\""
+                    + java.time.Instant.now().plusSeconds(2) + "\"}");
+            assertThat(Json.parse(scheduled.body()).path("after").path("status").asText()).as(scheduled.body()).isEqualTo("SCHEDULED");
+            assertThat(autonomy()).isEqualTo("FULL");
+            waitUntil(() -> autonomy().equals("LIMITED"));
+            JsonNode list = pia.json("api/v1/policy/proposals").path("proposals");
+            assertThat(list.toString()).contains("WITHDRAWN").contains("APPLIED");
+        } finally {
+            if (!autonomy().equals("LIMITED")) {
+                runtime.governance().changePolicy(Principal.of("ana", RoleGrant.of(ConsoleRole.ADMIN)),
+                        List.of(new io.durableagents.governance.PolicyChange.SetAutonomy("refunder", null)), -1, "Test over")
+                        .toCompletableFuture().get(5, TimeUnit.SECONDS);
+            }
+        }
     }
 }

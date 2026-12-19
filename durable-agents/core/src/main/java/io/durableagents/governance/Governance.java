@@ -335,6 +335,88 @@ public final class Governance {
                 Instant.now().minus(window), knownSessions, maxSessions);
     }
 
+    /**
+     * Proposes policy changes that wait for a second person's review ({@code needsReview}), for {@code applyAt}, or
+     * both; with neither they apply at once. Each change is checked against the principal's scope, as for
+     * {@link #changePolicy}. The outcome's {@code after} is the proposal.
+     */
+    public CompletionStage<Outcome> proposePolicy(Principal who, List<PolicyChange> changes, long expectedVersion,
+                                                  String reason, Instant applyAt, boolean needsReview) {
+        if (changes.isEmpty()) return CompletableFuture.completedFuture(Outcome.of(false, "No changes"));
+        for (PolicyChange c : changes) {
+            Target t = targetOf(c);
+            if (!who.may(ControlAction.CHANGE_POLICY, t)) return refuse(who, ControlAction.CHANGE_POLICY, t, reason);
+        }
+        String invalid = invalid(changes);
+        if (invalid != null) return CompletableFuture.completedFuture(Outcome.of(false, invalid));
+        Target recorded = changes.stream().map(Governance::targetOf).distinct().count() == 1
+                ? targetOf(changes.get(0)) : Target.policy();
+        String id = "p-" + UUID.randomUUID().toString().substring(0, 8);
+        return act(who, ControlAction.CHANGE_POLICY, recorded, reason,
+                () -> CompletableFuture.completedFuture(policyJson()),
+                () -> policyEntity().<PolicyEntity.ProposalReply>ask(r -> new PolicyEntity.Propose(id, changes, expectedVersion,
+                        who.id(), reason, applyAt, needsReview, r), svc.askTimeout).thenApply(r -> new Outcome(r.accepted(), r.message(), r.proposal() == null ? null : Json.toJson(r.proposal()))));
+    }
+
+    /**
+     * A second person approves or rejects a proposal. The reviewer must be allowed to make every change in it, and
+     * cannot be the person who proposed it.
+     */
+    public CompletionStage<Outcome> reviewProposal(Principal who, String proposalId, boolean approve, String note) {
+        return proposal(proposalId).thenCompose(p -> {
+            if (p == null) return CompletableFuture.completedFuture(Outcome.of(false, "No proposal " + proposalId));
+            for (PolicyChange c : p.changes()) {
+                Target t = targetOf(c);
+                if (!who.may(ControlAction.REVIEW_POLICY, t) || !who.may(ControlAction.CHANGE_POLICY, t)) {
+                    return refuse(who, ControlAction.REVIEW_POLICY, t, note);
+                }
+            }
+            if (!approve && (note == null || note.isBlank())) {
+                throw new NotAllowedException("Say why you reject it", false);
+            }
+            return act(who, ControlAction.REVIEW_POLICY, Target.policy(), note,
+                    () -> CompletableFuture.completedFuture(Json.toJson(p)),
+                    () -> policyEntity().<PolicyEntity.ProposalReply>ask(r -> new PolicyEntity.Review(proposalId, who.id(),
+                            approve, note, r), svc.askTimeout).thenApply(r -> new Outcome(r.accepted(), r.message(),
+                            r.proposal() == null ? null : Json.toJson(r.proposal()))));
+        });
+    }
+
+    /** Takes back a proposal that has not been applied: its proposer, or another policy admin with a reason. */
+    public CompletionStage<Outcome> withdrawProposal(Principal who, String proposalId, String reason) {
+        return proposal(proposalId).thenCompose(p -> {
+            if (p == null) return CompletableFuture.completedFuture(Outcome.of(false, "No proposal " + proposalId));
+            boolean own = p.by().equals(who.id());
+            if (!own && (reason == null || reason.isBlank())) {
+                throw new NotAllowedException("Say why you withdraw someone else's proposal", false);
+            }
+            for (PolicyChange c : p.changes()) {
+                Target t = targetOf(c);
+                if (!who.may(ControlAction.CHANGE_POLICY, t)) return refuse(who, ControlAction.CHANGE_POLICY, t, reason);
+            }
+            return act(who, ControlAction.REVIEW_POLICY, Target.policy(), reason == null ? "withdrawn" : reason,
+                    () -> CompletableFuture.completedFuture(Json.toJson(p)),
+                    () -> policyEntity().<PolicyEntity.ProposalReply>ask(r -> new PolicyEntity.Withdraw(proposalId, who.id(),
+                            reason, r), svc.askTimeout).thenApply(r -> new Outcome(r.accepted(), r.message(),
+                            r.proposal() == null ? null : Json.toJson(r.proposal()))));
+        });
+    }
+
+    /** Open proposals and the most recent closed ones, newest first. */
+    public CompletionStage<List<PolicyProposal>> proposals(Principal who) {
+        require(who, ControlAction.VIEW, Target.policy());
+        return policyEntity().<PolicyEntity.Proposals>ask(PolicyEntity.GetProposals::new, svc.askTimeout).thenApply(r -> {
+            List<PolicyProposal> out = new ArrayList<>(r.proposals());
+            java.util.Collections.reverse(out);
+            return out;
+        });
+    }
+
+    private CompletionStage<PolicyProposal> proposal(String id) {
+        return policyEntity().<PolicyEntity.Proposals>ask(PolicyEntity.GetProposals::new, svc.askTimeout)
+                .thenApply(r -> r.proposals().stream().filter(p -> p.id().equals(id)).findFirst().orElse(null));
+    }
+
     /** True when any of these changes gives agents more room; the console asks for a second person's review. */
     public boolean loosens(List<PolicyChange> changes) {
         Policy p = svc.policy.current();

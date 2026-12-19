@@ -2,6 +2,7 @@
 import { link } from '../router';
 import { PageHead, PageProps } from '../Shell';
 import { ago, Empty, Problem, State, timeLeft, useData, useTick } from '../ui';
+import { diffWords } from './Policies';
 
 type Item = { id: string; title: string; role: string; createdAt: string; deadline?: string; amount?: string; summary?: string; tool?: string; agentType?: string };
 type Inst = { id: string; workflowId: string; status: string; step?: string; failure?: string; lastAt?: string; finishedAt?: string };
@@ -39,7 +40,7 @@ export function Home(_: PageProps) {
         })}</ul>
       </Block>}
       {data.reviews.length > 0 && <Block title={`${plural(data.reviews.length, 'policy change')} waiting for a second review`} more={['Review', '#/policies/reviews']}>
-        <ul class="rows">{data.reviews.map((r) => <li key={r.id}><a href={`#/policies/reviews/${r.id}`}>{r.summary}</a>
+        <ul class="rows">{data.reviews.map((r) => <li key={r.id}><a href={`#/policies/reviews/${r.id}`}>{r.summary.split('; ').map(diffWords).join('; ')}</a>
           <span class="meta">proposed by {r.by}, {ago(r.at)}</span></li>)}</ul>
       </Block>}
       {data.failed.length > 0 && <Block title={`${plural(data.failed.length, 'workflow instance')} failed in the last 24 hours`}>

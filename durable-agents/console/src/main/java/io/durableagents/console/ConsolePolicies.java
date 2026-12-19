@@ -63,9 +63,16 @@ final class ConsolePolicies extends AllDirectives {
                         path("history", () -> get(() -> parameterOptional("limit", l -> console.jsonAsync(
                                 history(c, l.map(Integer::parseInt).orElse(50)))))),
                         path("preview", () -> post(() -> api.body(b -> console.jsonAsync(preview(c, b))))),
-                        path("change", () -> post(() -> api.body(b -> console.jsonAsync(ConsoleApi.outcome(
-                                api.gov.changePolicy(c.principal(), changes(b), b.path("expectedVersion").asLong(-1),
-                                        ConsoleApi.text(b, "reason"))))))),
+                        path("change", () -> post(() -> api.body(b -> console.jsonAsync(safe(() -> change(c, b)))))),
+                        path("propose", () -> post(() -> api.body(b -> console.jsonAsync(safe(() -> propose(c, b)))))),
+                        pathPrefix("proposals", () -> concat(
+                                pathEnd(() -> get(() -> console.jsonAsync(safe(() -> proposals(c))))),
+                                path(PathMatchers.segment().slash("review"), id -> post(() -> api.body(b -> console.jsonAsync(safe(() ->
+                                        ConsoleApi.outcome(api.gov.reviewProposal(c.principal(), id, b.path("approve").asBoolean(false),
+                                                ConsoleApi.text(b, "note")))))))),
+                                path(PathMatchers.segment().slash("withdraw"), id -> post(() -> api.body(b -> console.jsonAsync(safe(() ->
+                                        ConsoleApi.outcome(api.gov.withdrawProposal(c.principal(), id, ConsoleApi.text(b, "reason"))))))))
+                        )),
                         path("revert", () -> post(() -> api.body(b -> console.jsonAsync(ConsoleApi.outcome(
                                 api.gov.revertPolicy(c.principal(), b.path("toVersion").asLong(),
                                         b.path("expectedVersion").asLong(-1), ConsoleApi.text(b, "reason")))))))
@@ -81,9 +88,80 @@ final class ConsolePolicies extends AllDirectives {
         }
     }
 
-    /** Policy changes waiting for a second person's review. */
+    /** Policy changes waiting for a second person's review that this caller may review. */
     CompletionStage<JsonNode> pendingReviews(ConsoleApi.Caller c) {
-        return CompletableFuture.completedFuture(Json.mapper().createArrayNode());
+        Principal p = c.principal();
+        if (!p.has(io.durableagents.governance.ConsoleRole.POLICY_ADMIN)) {
+            return CompletableFuture.completedFuture(Json.mapper().createArrayNode());
+        }
+        return api.gov.proposals(p).thenApply(list -> {
+            ArrayNode a = Json.mapper().createArrayNode();
+            for (var pr : list) {
+                if (pr.status() != io.durableagents.governance.PolicyProposal.Status.WAITING_REVIEW || pr.by().equals(p.id())) continue;
+                a.addObject().put("id", pr.id()).put("summary", String.join("; ", pr.diff())).put("by", pr.by())
+                        .put("at", pr.proposedAt().toString());
+            }
+            return (JsonNode) a;
+        }).exceptionally(e -> Json.mapper().createArrayNode());
+    }
+
+    /**
+     * Applies changes now. With second review on, a change that gives agents more room is refused here; the page
+     * sends it for review instead.
+     */
+    private CompletionStage<JsonNode> change(ConsoleApi.Caller c, JsonNode b) {
+        List<PolicyChange> changes = changes(b);
+        if (console.options.secondReview() && api.gov.loosens(changes)) {
+            return CompletableFuture.completedFuture(Json.object().put("done", false).put("needsReview", true)
+                    .put("message", "This gives agents more room, so a second person must review it first. Send it for review."));
+        }
+        return ConsoleApi.outcome(api.gov.changePolicy(c.principal(), changes, b.path("expectedVersion").asLong(-1),
+                ConsoleApi.text(b, "reason")));
+    }
+
+    /** Sends changes for review, or schedules them, or both. {@code applyAt} is an ISO instant. */
+    private CompletionStage<JsonNode> propose(ConsoleApi.Caller c, JsonNode b) {
+        List<PolicyChange> changes = changes(b);
+        String at = ConsoleApi.text(b, "applyAt");
+        java.time.Instant applyAt;
+        try {
+            applyAt = at == null ? null : java.time.Instant.parse(at);
+        } catch (java.time.format.DateTimeParseException e) {
+            throw new IllegalArgumentException("applyAt is not a time: " + at);
+        }
+        if (applyAt != null && applyAt.isAfter(java.time.Instant.now().plus(Duration.ofDays(366)))) {
+            throw new IllegalArgumentException("A change can be scheduled up to a year ahead");
+        }
+        boolean review = console.options.secondReview() && api.gov.loosens(changes);
+        return ConsoleApi.outcome(api.gov.proposePolicy(c.principal(), changes, b.path("expectedVersion").asLong(-1),
+                ConsoleApi.text(b, "reason"), applyAt, review)).thenApply(out -> {
+            JsonNode prop = out.path("after");
+            if (out.path("done").asBoolean() && "WAITING_REVIEW".equals(prop.path("status").asText())) {
+                console.notifier.reviewRequested(new Notifier.Notice("review", prop.path("id").asText(),
+                        "Policy change by " + c.principal().id() + " waiting for review", null,
+                        "#/policies/reviews/" + prop.path("id").asText(), java.time.Instant.now()));
+            }
+            return out;
+        });
+    }
+
+    /** Proposals, newest first, with what this caller may do with each. */
+    private CompletionStage<JsonNode> proposals(ConsoleApi.Caller c) {
+        Principal p = c.principal();
+        return api.gov.proposals(p).thenApply(list -> {
+            ObjectNode out = Json.object().put("secondReview", console.options.secondReview());
+            ArrayNode a = out.putArray("proposals");
+            boolean admin = p.has(io.durableagents.governance.ConsoleRole.POLICY_ADMIN);
+            for (var pr : list) {
+                ObjectNode o = (ObjectNode) Json.toJson(pr);
+                boolean waiting = pr.status() == io.durableagents.governance.PolicyProposal.Status.WAITING_REVIEW;
+                o.put("mayReview", admin && waiting && !pr.by().equals(p.id()));
+                o.put("mayWithdraw", admin && pr.open());
+                o.put("own", pr.by().equals(p.id()));
+                a.add(o);
+            }
+            return (JsonNode) out;
+        });
     }
 
     // ------------------------------------------------------------------------------------------- agents
@@ -278,6 +356,7 @@ final class ConsolePolicies extends AllDirectives {
         ObjectNode out = Json.object().put("version", policy.version());
         out.set("policy", Json.toJson(policy));
         out.put("mayChange", p.has(io.durableagents.governance.ConsoleRole.POLICY_ADMIN));
+        out.put("secondReview", console.options.secondReview());
         ArrayNode levels = out.putArray("levels");
         for (Autonomy a : Autonomy.values()) levels.add(a.name());
         ArrayNode agents = out.putArray("agents");

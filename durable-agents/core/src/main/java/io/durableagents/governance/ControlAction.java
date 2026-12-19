@@ -29,6 +29,8 @@ public enum ControlAction {
 
     CHANGE_POLICY(ConsoleRole.POLICY_ADMIN, true),
     REVERT_POLICY(ConsoleRole.POLICY_ADMIN, true),
+    /** Approve or reject a policy change someone else proposed. */
+    REVIEW_POLICY(ConsoleRole.POLICY_ADMIN, false),
     PUBLISH_WORKFLOW(ConsoleRole.POLICY_ADMIN, true),
 
     ERASE_SUBJECT(ConsoleRole.ADMIN, true);

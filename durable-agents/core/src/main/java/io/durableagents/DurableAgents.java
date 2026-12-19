@@ -376,7 +376,9 @@ public final class DurableAgents {
             Entity<EventWaitEntity.Command, ?> waits = Entity.of(EventWaitEntity.TYPE_KEY, ec -> EventWaitEntity.create(ec.getEntityId()));
             Entity<io.durableagents.governance.internal.PolicyEntity.Command, ?> policies = Entity.of(
                     io.durableagents.governance.internal.PolicyEntity.TYPE_KEY,
-                    ec -> io.durableagents.governance.internal.PolicyEntity.create(policy::publish, activity));
+                    ec -> io.durableagents.governance.internal.PolicyEntity.create(policy::publish, activity))
+                    // Remembered, so it is never passivated and a scheduled change's timer keeps running.
+                    .withSettings(remember);
             Entity<io.durableagents.governance.internal.AuditDayEntity.Command, ?> audits = Entity.of(
                     io.durableagents.governance.internal.AuditDayEntity.TYPE_KEY,
                     ec -> io.durableagents.governance.internal.AuditDayEntity.create(ec.getEntityId()));

@@ -1,6 +1,6 @@
 # Governance console: plan
 
-Status: phase 0 (core) built 2026-12-19; phases 1 to 3 built 2026-12-20. Where the build differs from this plan:
+Status: phase 0 (core) built 2026-12-19; phases 1 to 4 built 2026-12-20, except the usability session and the Playwright suite (see phase 4). Where the build differs from this plan:
 - The controls are a Java API, `runtime.governance()`. Each method takes a `Principal`, checks its role and scope, requires a reason where the action needs one, and writes an audit entry. The HTTP API and `ConsoleAuth` come with the console module in phase 1.
 - The policy cache gets each new version over a cluster topic, the same way the agent control cache does, and loads the current policy at start. It does not use Distributed Data.
 - The audit log is an `AuditLog` interface. The default keeps one journal entity per day, so it is as durable as the journal and needs no extra table. A search covers at most 92 days.
@@ -39,6 +39,15 @@ Phase 3 (everything else) built 2026-12-20:
 - **Audit:** search and CSV export. Cells a spreadsheet would read as a formula get a leading quote mark.
 - **Erasure:** the preview counts the subject's payloads (a new `PayloadStore.countSubject`, in memory and in Postgres) and lists the instances and sessions this console has seen with that subject. Erasing needs the admin role, a reason and the subject id typed out.
 - Tested in `ConsoleTest`: publishing refused with errors that name the node, then published; instance filters; the instance page; reassign, retry and skip, each refused without a reason; cancel refused without the role; participants listed; audit search and CSV; erasure preview refused to an operator, then erase refused with the wrong id and done with the right one. Checked in a browser against the example.
+
+Phase 4 (finish) built 2026-12-20:
+- **Second review:** a policy change that gives agents more room (`Governance.loosens`) is a proposal. It waits until a second policy admin approves it; the proposer cannot review their own, a rejection needs a note, and the proposer or another admin (with a reason) can withdraw it. The proposals live in the policy entity, so they survive restarts. `Console.Options.withSecondReview(false)` turns the rule off. Deviation: the rule is the console's. Code that calls `Governance.changePolicy` directly is not held to it; `Governance.proposePolicy` takes `needsReview` from the caller.
+- **Scheduled changes:** any proposal can carry a time, up to a year ahead. The policy entity applies it with a timer, which is re-armed after a restart; the entity is remembered, so it is not passivated while a timer runs. A change approved after its time applies at once. When it applies, its changes are applied to the policy in force then, not to the version it was proposed against; a change that no longer applies marks the proposal "could not apply".
+- **API:** `policy/propose`, `policy/proposals`, `policy/proposals/{id}/review` and `withdraw`. `policy/change` refuses a loosening change while second review is on. Home lists the proposals waiting for the signed-in admin.
+- **Notifier:** now also called for reviews requested and, once a day per agent, when an agent passes 80% of a daily token or spend budget. The example logs every notice.
+- **Phone layout:** checked at 390 pixels for the approvals inbox (phase 1) and the reviews page: no sideways scroll, and Approve, Reject and Withdraw are full-size buttons.
+- **Not done:** the usability session with three new people needs people, so it has not happened. The Playwright end-to-end suite is not written: the flows are covered by `ConsoleTest` against the HTTP API and were checked by hand in a browser against the example.
+- Tested in `ConsoleTest`: a loosening change refused by `policy/change` and sent for review instead, refused to a viewer, the notifier called, the review listed on the second admin's home and not the proposer's, self-review refused, a rejection without a note refused, approval applying it with the proposer and reviewer in the version's reason, a withdrawn proposal never applying, and a change scheduled two seconds ahead applying by itself.
 
 A web console, shipped as a new module `durable-agents-console`. In it, people who run an application built on Durable Agents can:
 - see what needs them

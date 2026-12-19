@@ -81,43 +81,53 @@ public final class Console extends AllDirectives {
      * @param showPayloads   show tool arguments, results and task details; on by default, since deciding needs them
      */
     public record Options(String host, int port, String title, boolean secureCookies, byte[] signingKey,
-                          Duration sessionLength, String publicUrl, boolean showPayloads, String viewerUrl) {
+                          Duration sessionLength, String publicUrl, boolean showPayloads, String viewerUrl,
+                          boolean secondReview) {
         public static Options local(int port) {
-            return new Options("127.0.0.1", port, "Durable Agents console", false, null, Duration.ofHours(8), null, true, null);
+            return new Options("127.0.0.1", port, "Durable Agents console", false, null, Duration.ofHours(8), null, true, null, true);
         }
 
         public Options withTitle(String t) {
-            return new Options(host, port, t, secureCookies, signingKey, sessionLength, publicUrl, showPayloads, viewerUrl);
+            return new Options(host, port, t, secureCookies, signingKey, sessionLength, publicUrl, showPayloads, viewerUrl, secondReview);
         }
 
         public Options withHost(String h) {
-            return new Options(h, port, title, secureCookies, signingKey, sessionLength, publicUrl, showPayloads, viewerUrl);
+            return new Options(h, port, title, secureCookies, signingKey, sessionLength, publicUrl, showPayloads, viewerUrl, secondReview);
         }
 
         public Options withSecureCookies(boolean on) {
-            return new Options(host, port, title, on, signingKey, sessionLength, publicUrl, showPayloads, viewerUrl);
+            return new Options(host, port, title, on, signingKey, sessionLength, publicUrl, showPayloads, viewerUrl, secondReview);
         }
 
         public Options withSigningKey(byte[] key) {
-            return new Options(host, port, title, secureCookies, key, sessionLength, publicUrl, showPayloads, viewerUrl);
+            return new Options(host, port, title, secureCookies, key, sessionLength, publicUrl, showPayloads, viewerUrl, secondReview);
         }
 
         public Options withSessionLength(Duration d) {
-            return new Options(host, port, title, secureCookies, signingKey, d, publicUrl, showPayloads, viewerUrl);
+            return new Options(host, port, title, secureCookies, signingKey, d, publicUrl, showPayloads, viewerUrl, secondReview);
         }
 
         public Options withPublicUrl(String url) {
-            return new Options(host, port, title, secureCookies, signingKey, sessionLength, url, showPayloads, viewerUrl);
+            return new Options(host, port, title, secureCookies, signingKey, sessionLength, url, showPayloads, viewerUrl, secondReview);
         }
 
         /** Where the dev viewer runs, such as {@code http://127.0.0.1:8090/}; recent turns then link to it. */
         public Options withViewerUrl(String url) {
             return new Options(host, port, title, secureCookies, signingKey, sessionLength, publicUrl, showPayloads,
-                    url == null ? null : url.endsWith("/") ? url : url + "/");
+                    url == null ? null : url.endsWith("/") ? url : url + "/", secondReview);
+        }
+
+        /**
+         * Whether a policy change that gives agents more room (higher autonomy, a higher limit or budget, a tool
+         * switched back on) needs a second person's review before it applies. On by default. Application code that
+         * calls {@code Governance} directly is not held to this.
+         */
+        public Options withSecondReview(boolean on) {
+            return new Options(host, port, title, secureCookies, signingKey, sessionLength, publicUrl, showPayloads, viewerUrl, on);
         }
 
         public Options withPayloads(boolean on) {
-            return new Options(host, port, title, secureCookies, signingKey, sessionLength, publicUrl, on, viewerUrl);
+            return new Options(host, port, title, secureCookies, signingKey, sessionLength, publicUrl, on, viewerUrl, secondReview);
         }
     }
 
