@@ -223,7 +223,8 @@ public final class Main {
                         DevUser.of("finn", "dev", RoleGrant.of(ConsoleRole.APPROVER, Scope.role("finance").upTo("500")))
                                 .named("Finn (finance, up to 500)"),
                         DevUser.of("vic", "dev", RoleGrant.of(ConsoleRole.VIEWER)).named("Vic (viewer)")))
-                .options(Console.Options.local(o.consolePort()).withTitle("Returns desk console"))
+                .options(Console.Options.local(o.consolePort()).withTitle("Returns desk console")
+                        .withViewerUrl("http://127.0.0.1:" + o.viewerPort() + "/"))
                 .start().toCompletableFuture().get(10, TimeUnit.SECONDS);
 
         if (o.autoReview()) traffic.startReviewer(Duration.ofSeconds(6), PEOPLE.all());

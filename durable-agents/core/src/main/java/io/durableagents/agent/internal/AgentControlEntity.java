@@ -92,7 +92,7 @@ public final class AgentControlEntity
         return newCommandHandlerBuilder().forAnyState()
                 .onCommand(Pause.class, (s, c) -> Effect().persist(new Paused(c.by(), c.reason())).thenRun(ns -> {
                     publish.accept(status(ns));
-                    activity.publish("agent", agentType, "AgentPaused", Json.object().put("by", c.by()));
+                    activity.publish("agent", agentType, "AgentPaused", Json.object().put("by", c.by()).put("reason", c.reason()));
                     c.replyTo().tell(status(ns));
                 }))
                 .onCommand(Resume.class, (s, c) -> Effect().persist(new Resumed(c.by())).thenRun(ns -> {

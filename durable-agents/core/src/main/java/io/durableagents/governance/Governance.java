@@ -316,6 +316,25 @@ public final class Governance {
                 }));
     }
 
+    /**
+     * What these changes would have done to the tool calls of the last {@code window}: for each agent type the
+     * caller may see, how many calls the policy in force asks about and how many the changed policy would. Reads the
+     * journals of up to {@code maxSessions} sessions; {@code knownSessions} adds session entity ids
+     * ({@code agentType|sessionId}) a caller has seen, for journals that cannot list their ids.
+     */
+    public CompletionStage<PolicyPreview> preview(Principal who, List<PolicyChange> changes, java.time.Duration window,
+                                                  java.util.Collection<String> knownSessions, int maxSessions) {
+        require(who, ControlAction.VIEW, Target.policy());
+        Policy now = svc.policy.current();
+        Policy after = now;
+        for (PolicyChange c : changes) after = c.apply(after);
+        // Every agent type the caller may see, so each level's count is there for all of them, not only those changed.
+        java.util.Set<String> types = new java.util.TreeSet<>();
+        for (String t : svc.agents.types()) if (who.may(ControlAction.VIEW, Target.agent(t))) types.add(t);
+        return PolicyPreview.of(svc, new io.durableagents.replay.JournalReader(runtime.system()), now, after, types,
+                Instant.now().minus(window), knownSessions, maxSessions);
+    }
+
     /** True when any of these changes gives agents more room; the console asks for a second person's review. */
     public boolean loosens(List<PolicyChange> changes) {
         Policy p = svc.policy.current();

@@ -37,8 +37,16 @@ public final class PolicyApprovals implements ApprovalPolicy {
         return decide(agentType, toolName, declared, false);
     }
 
+    /** The rule this call would get under policy {@code p}, which need not be the one in force; for previews. */
+    public ApprovalRule ruleFor(Policy p, String agentType, String toolName, ApprovalRule declared) {
+        return decide(p, agentType, toolName, declared, true);
+    }
+
     private ApprovalRule decide(String agentType, String toolName, ApprovalRule declared, boolean autonomy) {
-        Policy p = cache.current();
+        return decide(cache.current(), agentType, toolName, declared, autonomy);
+    }
+
+    private ApprovalRule decide(Policy p, String agentType, String toolName, ApprovalRule declared, boolean autonomy) {
         ApprovalRule base = declared == null ? ApprovalRule.never() : declared;
         String role = base.role() != null ? base.role() : p.approver();
         ApprovalRule rule = p.ruleOf(agentType, toolName);
@@ -72,10 +80,15 @@ public final class PolicyApprovals implements ApprovalPolicy {
 
     @Override
     public JsonNode limits(String agentType) {
+        return limits(cache.current(), agentType);
+    }
+
+    /** The limits under policy {@code p}; for previews. */
+    public ObjectNode limits(Policy p, String agentType) {
         ObjectNode out = Json.object();
         JsonNode own = app.limits(agentType);
         if (own != null && own.isObject()) out.setAll((ObjectNode) own);
-        out.setAll(cache.current().limitsOf(agentType));
+        out.setAll(p.limitsOf(agentType));
         return out;
     }
 }

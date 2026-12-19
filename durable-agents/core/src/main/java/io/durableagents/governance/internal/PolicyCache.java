@@ -51,8 +51,23 @@ public final class PolicyCache {
         topic.tell(Topic.publish(new Update(p)));
     }
 
-    public synchronized void put(Policy p) {
-        if (p != null && p.version() >= current.version()) current = p;
+    public void put(Policy p) {
+        boolean newer;
+        synchronized (this) {
+            newer = p != null && p.version() > current.version();
+            if (p != null && p.version() >= current.version()) current = p;
+        }
+        io.durableagents.activity.ActivityFeed feed = reportTo;
+        if (newer && feed != null) {
+            feed.publish("policy", feed.node(), "PolicyApplied", io.durableagents.json.Json.object().put("version", p.version()));
+        }
+    }
+
+    private volatile io.durableagents.activity.ActivityFeed reportTo;
+
+    /** Each time this node takes a newer version, it says so on the activity feed, so a console shows which nodes have it. */
+    public void reportTo(io.durableagents.activity.ActivityFeed feed) {
+        this.reportTo = feed;
     }
 
     public Policy current() {

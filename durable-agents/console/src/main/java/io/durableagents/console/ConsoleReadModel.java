@@ -54,10 +54,15 @@ final class ConsoleReadModel {
                 String failureKind, long tokens, String cost) {}
 
     /** Today's numbers for one agent type (UTC day). */
+    private final java.util.LinkedHashSet<String> sessions = new java.util.LinkedHashSet<>();
+    private final Map<String, Long> nodePolicy = new java.util.HashMap<>();
+
     static final class AgentDay {
         LocalDate day = LocalDate.now(ZoneOffset.UTC);
         int turns;
         int failed;
+        long tokens;
+        java.math.BigDecimal spend = java.math.BigDecimal.ZERO;
         final Deque<Long> millis = new ArrayDeque<>();
         final Deque<Turn> recent = new ArrayDeque<>();
         String pausedBy;
@@ -69,6 +74,8 @@ final class ConsoleReadModel {
                 day = today;
                 turns = 0;
                 failed = 0;
+                tokens = 0;
+                spend = java.math.BigDecimal.ZERO;
                 millis.clear();
             }
         }
@@ -196,7 +203,10 @@ final class ConsoleReadModel {
                 }
                 emit("agents", type, a.kind());
             }
-            case "policy" -> emit("policy", a.entityId(), a.kind());
+            case "policy" -> {
+                if ("PolicyApplied".equals(a.kind())) synchronized (this) { nodePolicy.put(a.entityId(), d.path("version").asLong()); }
+                emit("policy", a.entityId(), a.kind());
+            }
             case "audit" -> emit("audit", a.entityId(), a.kind());
             case "participant", "robot", "trigger" -> emit("participants", a.entityId(), a.kind());
             default -> { }
@@ -237,6 +247,9 @@ final class ConsoleReadModel {
     private void onSession(Activity a, JsonNode d) {
         int bar = a.entityId().indexOf('|');
         if (bar < 0) return;
+        synchronized (this) {
+            if (sessions.size() < 20_000) sessions.add(a.entityId());
+        }
         String type = a.entityId().substring(0, bar);
         String sid = a.entityId().substring(bar + 1);
         String turnId = d.path("turnId").asText(null);
@@ -263,6 +276,10 @@ final class ConsoleReadModel {
                             d.path("failureKind").isNull() ? null : d.path("failureKind").asText(null), tokens,
                             d.path("cost").asText(null));
                     day.turns++;
+                    day.tokens += tokens;
+                    try {
+                        if (t.cost() != null && !t.cost().isBlank()) day.spend = day.spend.add(new java.math.BigDecimal(t.cost()));
+                    } catch (NumberFormatException ignored) { }
                     if ("failed".equals(status)) day.failed++;
                     if (started != null) {
                         day.millis.addLast(Duration.between(started, a.at()).toMillis());
@@ -279,6 +296,16 @@ final class ConsoleReadModel {
     }
 
     // ------------------------------------------------------------------------------------------- reading
+
+    /** Session entity ids ({@code agentType|sessionId}) seen since this node started; for policy previews. */
+    synchronized List<String> sessionsSeen() {
+        return new ArrayList<>(sessions);
+    }
+
+    /** The policy version each node said it applied, by node address. */
+    synchronized Map<String, Long> nodePolicy() {
+        return new java.util.TreeMap<>(nodePolicy);
+    }
 
     /** Who claimed a task in the console, if the claim is less than 15 minutes old. */
     synchronized String claimOf(String taskId) {

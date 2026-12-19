@@ -6,6 +6,8 @@ import { go, Route } from './router';
 import { inField, useData } from './ui';
 import { Home } from './pages/Home';
 import { Approvals } from './pages/Approvals';
+import { Agents } from './pages/Agents';
+import { Policies } from './pages/Policies';
 
 export type PageProps = { me: Me; route: Route };
 
@@ -14,6 +16,8 @@ type Page = { id: string; label: string; key: string; component: FunctionCompone
 export const PAGES: Page[] = [
   { id: 'home', label: 'What needs you', key: 'h', component: Home },
   { id: 'approvals', label: 'Approvals', key: 'i', component: Approvals },
+  { id: 'agents', label: 'Agents', key: 'a', component: Agents },
+  { id: 'policies', label: 'Policies', key: 'p', component: Policies },
 ];
 
 export function Shell({ me, route, onSignOut }: { me: Me; route: Route; onSignOut: () => void }) {

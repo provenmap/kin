@@ -185,7 +185,11 @@ public record Policy(long version, Map<String, Autonomy> autonomy, Map<String, M
     }
 
     private static void diff(String path, JsonNode a, JsonNode b, List<String> out) {
-        if (a != null && b != null && a.isObject() && b.isObject()) {
+        // A side that is missing next to an object counts as an empty object, so each value gets its own line.
+        boolean aNone = a == null || a.isNull(), bNone = b == null || b.isNull();
+        if ((a != null && a.isObject() || aNone) && (b != null && b.isObject() || bNone) && !(aNone && bNone)) {
+            if (aNone) a = Json.object();
+            if (bNone) b = Json.object();
             TreeSet<String> names = new TreeSet<>();
             for (Iterator<String> it = a.fieldNames(); it.hasNext(); ) names.add(it.next());
             for (Iterator<String> it = b.fieldNames(); it.hasNext(); ) names.add(it.next());

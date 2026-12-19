@@ -81,37 +81,43 @@ public final class Console extends AllDirectives {
      * @param showPayloads   show tool arguments, results and task details; on by default, since deciding needs them
      */
     public record Options(String host, int port, String title, boolean secureCookies, byte[] signingKey,
-                          Duration sessionLength, String publicUrl, boolean showPayloads) {
+                          Duration sessionLength, String publicUrl, boolean showPayloads, String viewerUrl) {
         public static Options local(int port) {
-            return new Options("127.0.0.1", port, "Durable Agents console", false, null, Duration.ofHours(8), null, true);
+            return new Options("127.0.0.1", port, "Durable Agents console", false, null, Duration.ofHours(8), null, true, null);
         }
 
         public Options withTitle(String t) {
-            return new Options(host, port, t, secureCookies, signingKey, sessionLength, publicUrl, showPayloads);
+            return new Options(host, port, t, secureCookies, signingKey, sessionLength, publicUrl, showPayloads, viewerUrl);
         }
 
         public Options withHost(String h) {
-            return new Options(h, port, title, secureCookies, signingKey, sessionLength, publicUrl, showPayloads);
+            return new Options(h, port, title, secureCookies, signingKey, sessionLength, publicUrl, showPayloads, viewerUrl);
         }
 
         public Options withSecureCookies(boolean on) {
-            return new Options(host, port, title, on, signingKey, sessionLength, publicUrl, showPayloads);
+            return new Options(host, port, title, on, signingKey, sessionLength, publicUrl, showPayloads, viewerUrl);
         }
 
         public Options withSigningKey(byte[] key) {
-            return new Options(host, port, title, secureCookies, key, sessionLength, publicUrl, showPayloads);
+            return new Options(host, port, title, secureCookies, key, sessionLength, publicUrl, showPayloads, viewerUrl);
         }
 
         public Options withSessionLength(Duration d) {
-            return new Options(host, port, title, secureCookies, signingKey, d, publicUrl, showPayloads);
+            return new Options(host, port, title, secureCookies, signingKey, d, publicUrl, showPayloads, viewerUrl);
         }
 
         public Options withPublicUrl(String url) {
-            return new Options(host, port, title, secureCookies, signingKey, sessionLength, url, showPayloads);
+            return new Options(host, port, title, secureCookies, signingKey, sessionLength, url, showPayloads, viewerUrl);
+        }
+
+        /** Where the dev viewer runs, such as {@code http://127.0.0.1:8090/}; recent turns then link to it. */
+        public Options withViewerUrl(String url) {
+            return new Options(host, port, title, secureCookies, signingKey, sessionLength, publicUrl, showPayloads,
+                    url == null ? null : url.endsWith("/") ? url : url + "/");
         }
 
         public Options withPayloads(boolean on) {
-            return new Options(host, port, title, secureCookies, signingKey, sessionLength, publicUrl, on);
+            return new Options(host, port, title, secureCookies, signingKey, sessionLength, publicUrl, on, viewerUrl);
         }
     }
 

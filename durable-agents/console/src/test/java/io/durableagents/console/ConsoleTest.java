@@ -105,7 +105,9 @@ class ConsoleTest {
                         DevUser.of("ana", "pw-a", RoleGrant.of(ConsoleRole.ADMIN)),
                         DevUser.of("finn", "pw-f", RoleGrant.of(ConsoleRole.APPROVER, Scope.role("finance").upTo("500"))),
                         DevUser.of("sam", "pw-s", RoleGrant.of(ConsoleRole.APPROVER, Scope.role("ops"))),
-                        DevUser.of("vic", "pw-v", RoleGrant.of(ConsoleRole.VIEWER))))
+                        DevUser.of("vic", "pw-v", RoleGrant.of(ConsoleRole.VIEWER)),
+                        DevUser.of("pia", "pw-p", RoleGrant.of(ConsoleRole.POLICY_ADMIN)),
+                        DevUser.of("olu", "pw-o", RoleGrant.of(ConsoleRole.OPERATOR))))
                 .options(Console.Options.local(0).withTitle("Test console"))
                 .start().toCompletableFuture().get(10, TimeUnit.SECONDS);
         base = "http://127.0.0.1:" + binding.localAddress().getPort() + "/";
@@ -184,6 +186,7 @@ class ConsoleTest {
         assertThat(finn.json("api/v1/me").path("can").path("approve").asBoolean()).isTrue();
         assertThat(vic.json("api/v1/me").path("can").path("approve").asBoolean()).isFalse();
 
+        int refundsBefore = refunds.get();
         for (String[] r : new String[][]{{"c-1", "R1 120"}, {"c-2", "R2 80"}, {"c-3", "R3 700"}}) {
             runtime.agents().ask("refunder", r[0], Json.text("refund " + r[1]), AskOptions.defaults().timeout(Duration.ofMinutes(1)));
         }
@@ -198,7 +201,7 @@ class ConsoleTest {
         // Finn decides finance approvals up to 500: two of three. Finn cannot see the one above that limit.
         JsonNode mine = finn.json("api/v1/approvals?view=mine");
         assertThat(mine.path("items").size()).isEqualTo(2);
-        assertThat(mine.toString()).contains("amount 120").contains("amount 80\"").doesNotContain("amount 700");
+        assertThat(mine.toString()).contains("amount 120").containsPattern("amount 80[,\"]").doesNotContain("amount 700");
         assertThat(finn.json("api/v1/approvals?view=all").path("items").size()).isEqualTo(2);
         assertThat(vic.json("api/v1/approvals?view=all").path("items").size()).isEqualTo(3);
         assertThat(vic.json("api/v1/approvals?view=mine").path("items").size()).isZero();
@@ -239,11 +242,11 @@ class ConsoleTest {
         assertThat(Json.parse(ok.body()).path("done").asBoolean()).as(ok.body()).isTrue();
         HttpResponse<String> bulk = finn.post("api/v1/approvals/bulk", "{\"ids\":[\"" + r80 + "\"],\"decision\":\"APPROVE\"}");
         assertThat(Json.parse(bulk.body()).path("done").asInt()).as(bulk.body()).isEqualTo(1);
-        waitUntil(() -> refunds.get() == 2);
+        waitUntil(() -> refunds.get() == refundsBefore + 2);
         HttpResponse<String> rejected = ana.post("api/v1/approvals/" + enc(big) + "/decide",
                 "{\"decision\":\"REJECT\",\"note\":\"Above what we refund without a return\"}");
         assertThat(Json.parse(rejected.body()).path("done").asBoolean()).as(rejected.body()).isTrue();
-        assertThat(refunds.get()).isEqualTo(2);
+        assertThat(refunds.get()).isEqualTo(refundsBefore + 2);
 
         // Every decision is in the audit log with who made it; refusals too.
         Principal auditor = Principal.of("auditor", RoleGrant.of(ConsoleRole.ADMIN));
@@ -258,5 +261,143 @@ class ConsoleTest {
         assertThat(home.has("approvals")).isTrue();
         assertThat(ana.json("api/v1/search?q=refund").toString()).contains("\"kind\":\"agent\"").contains("refunder");
         assertThat(ana.post("api/v1/auth/logout", "{}").statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void movingAnAgentFromLimitedToApproveIsPreviewedAppliedAndReverted() throws Exception {
+        User vic = new User().signIn("vic", "pw-v");
+        User pia = new User().signIn("pia", "pw-p");
+        User olu = new User().signIn("olu", "pw-o");
+        User ana = new User().signIn("ana", "pw-a");
+
+        // Two refunds under the limit of 50 run at once; two above it ask finance.
+        for (String[] r : new String[][]{{"p-1", "P1 10"}, {"p-2", "P2 30"}, {"p-3", "P3 60"}, {"p-4", "P4 90"}}) {
+            runtime.agents().ask("refunder", r[0], Json.text("refund " + r[1]), AskOptions.defaults().timeout(Duration.ofMinutes(1)));
+        }
+        waitUntil(() -> pending("/p-").size() == 2);
+        try {
+            waitUntil(() -> {
+                try {
+                    return vic.json("api/v1/agents").path("agents").get(0).path("turns").asInt() >= 2;
+                } catch (Exception e) {
+                    return false;
+                }
+            });
+
+            // The agents list and page.
+            JsonNode agents = vic.json("api/v1/agents");
+            JsonNode row = agents.path("agents").get(0);
+            assertThat(row.path("type").asText()).isEqualTo("refunder");
+            assertThat(row.path("state").asText()).isEqualTo("running");
+            assertThat(row.path("autonomy").asText()).isEqualTo("LIMITED");
+            assertThat(row.path("openApprovals").asInt()).isGreaterThanOrEqualTo(2);
+            assertThat(agents.path("mayOperate").asBoolean()).isFalse();
+            JsonNode page = vic.json("api/v1/agents/refunder");
+            JsonNode tool = page.path("versions").get(0).path("tools").get(0);
+            assertThat(tool.path("tool").asText()).isEqualTo("issue_refund");
+            assertThat(tool.path("declared").path("mode").asText()).isEqualTo("ASK_ABOVE_LIMIT");
+            assertThat(tool.path("effective").path("mode").asText()).isEqualTo("ASK_ABOVE_LIMIT");
+            assertThat(page.path("recentTurns").size()).isGreaterThanOrEqualTo(2);
+            assertThat(vic.get("api/v1/agents/nobody").statusCode()).isEqualTo(404);
+
+            // The preview: what Approve would have asked, recounted from the journal.
+            String toApprove = "{\"changes\":[{\"change\":\"autonomy\",\"agentType\":\"refunder\",\"level\":\"APPROVE\"}]";
+            JsonNode pv = pia.json("api/v1/policy");
+            long before = pv.path("version").asLong();
+            HttpResponse<String> pr = pia.post("api/v1/policy/preview", toApprove + "}");
+            assertThat(pr.statusCode()).as(pr.body()).isEqualTo(200);
+            JsonNode preview = Json.parse(pr.body());
+            JsonNode r = preview.path("agents").get(0);
+            int calls = r.path("calls").asInt();
+            assertThat(calls).isGreaterThanOrEqualTo(4);
+            assertThat(r.path("askedNow").asInt()).isEqualTo(r.path("askedActually").asInt()).isLessThan(calls);
+            assertThat(r.path("askedAfter").asInt()).isEqualTo(calls);
+            assertThat(r.path("byAutonomy").path("FULL").asInt()).isZero();
+            assertThat(r.path("byAutonomy").path("LIMITED").asInt()).isEqualTo(r.path("askedNow").asInt());
+            assertThat(r.path("byAutonomy").path("SUGGEST").asInt()).isEqualTo(calls);
+            assertThat(r.path("examples").toString()).contains("\"before\":\"runs\"").contains("\"after\":\"asks\"");
+            assertThat(preview.path("diff").toString()).contains("autonomy.refunder").contains("APPROVE");
+            assertThat(preview.path("loosens").asBoolean()).isFalse();
+
+            // Changing needs the role and a reason; then it applies and every node has it.
+            assertThat(vic.post("api/v1/policy/change", toApprove + ",\"reason\":\"x\"}").statusCode()).isEqualTo(403);
+            assertThat(pia.post("api/v1/policy/change", toApprove + "}").statusCode()).isEqualTo(400);
+            HttpResponse<String> changed = pia.post("api/v1/policy/change", toApprove
+                    + ",\"expectedVersion\":" + before + ",\"reason\":\"New refund flow, watch it for a week\"}");
+            assertThat(changed.statusCode()).as(changed.body()).isEqualTo(200);
+            assertThat(Json.parse(changed.body()).path("done").asBoolean()).as(changed.body()).isTrue();
+            // A second change based on the old version is refused: someone else changed it meanwhile.
+            assertThat(Json.parse(pia.post("api/v1/policy/change", toApprove + ",\"expectedVersion\":" + before
+                    + ",\"reason\":\"again\"}").body()).path("done").asBoolean()).isFalse();
+            JsonNode now = vic.json("api/v1/policy");
+            assertThat(now.path("version").asLong()).isEqualTo(before + 1);
+            assertThat(now.path("agents").get(0).path("autonomy").asText()).isEqualTo("APPROVE");
+            assertThat(now.path("nodes").size()).isEqualTo(1);
+            assertThat(now.path("nodes").get(0).path("current").asBoolean()).isTrue();
+
+            // A small refund now asks too.
+            runtime.agents().ask("refunder", "p-5", Json.text("refund P5 5"), AskOptions.defaults().timeout(Duration.ofMinutes(1)));
+            waitUntil(() -> pending("/p-5").size() == 1);
+
+            // History, then revert to the version before.
+            JsonNode history = vic.json("api/v1/policy/history");
+            JsonNode newest = history.path("versions").get(0);
+            assertThat(newest.path("by").asText()).isEqualTo("pia");
+            assertThat(newest.path("reason").asText()).contains("New refund flow");
+            assertThat(newest.path("diff").toString()).contains("autonomy.refunder").contains("APPROVE");
+            HttpResponse<String> reverted = pia.post("api/v1/policy/revert", "{\"toVersion\":" + before
+                    + ",\"expectedVersion\":" + (before + 1) + ",\"reason\":\"Too many asks\"}");
+            assertThat(Json.parse(reverted.body()).path("done").asBoolean()).as(reverted.body()).isTrue();
+            assertThat(vic.json("api/v1/policy").path("agents").get(0).path("autonomy").asText()).isEqualTo("LIMITED");
+            assertThat(vic.json("api/v1/policy/history").path("versions").get(0).path("revertedTo").asLong()).isEqualTo(before);
+
+            // Pause with a reason shows on the agents list; resume.
+            assertThat(vic.post("api/v1/agents/refunder/pause", "{\"reason\":\"x\"}").statusCode()).isEqualTo(403);
+            assertThat(olu.post("api/v1/agents/refunder/pause", "{\"reason\":\"Carrier outage\"}").statusCode()).isEqualTo(200);
+            waitUntil(() -> {
+                try {
+                    JsonNode a = vic.json("api/v1/agents").path("agents").get(0);
+                    return a.path("state").asText().equals("paused") && "Carrier outage".equals(a.path("pausedReason").asText());
+                } catch (Exception e) {
+                    return false;
+                }
+            });
+            assertThat(olu.post("api/v1/agents/refunder/resume", "{}").statusCode()).isEqualTo(200);
+            waitUntil(() -> {
+                try {
+                    return vic.json("api/v1/agents").path("agents").get(0).path("state").asText().equals("running");
+                } catch (Exception e) {
+                    return false;
+                }
+            });
+
+            // Both policy changes are audited with their reasons.
+            Principal auditor = Principal.of("auditor", RoleGrant.of(ConsoleRole.ADMIN));
+            var entries = runtime.governance().audit(auditor, AuditQuery.lastDays(1)).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertThat(entries).anyMatch(e -> e.action().equals("CHANGE_POLICY") && e.reason().contains("New refund flow"));
+            assertThat(entries).anyMatch(e -> e.action().equals("REVERT_POLICY") && e.reason().equals("Too many asks"));
+        } finally {
+            // Leave the agent running, the policy as it was and no approvals behind for the other test.
+            runtime.agents().resume("refunder", "test").toCompletableFuture().get(5, TimeUnit.SECONDS);
+            if (runtime.services().policy.current().autonomyOf("refunder") != io.durableagents.governance.Autonomy.LIMITED) {
+                runtime.governance().changePolicy(Principal.of("ana", RoleGrant.of(ConsoleRole.ADMIN)),
+                        List.of(new io.durableagents.governance.PolicyChange.SetAutonomy("refunder", null)), -1, "Test over")
+                        .toCompletableFuture().get(5, TimeUnit.SECONDS);
+            }
+            for (String id : pending("/p-")) {
+                ana.post("api/v1/approvals/" + enc(id) + "/decide", "{\"decision\":\"REJECT\",\"note\":\"Test over\"}");
+            }
+            waitUntil(() -> pending("/p-").isEmpty());
+        }
+    }
+
+    static List<String> pending(String sourcePart) {
+        try {
+            return runtime.tasks().pending(null).toCompletableFuture().get(5, TimeUnit.SECONDS).stream()
+                    .filter(t -> t.task().source() != null && t.task().source().contains(sourcePart))
+                    .map(t -> t.task().taskId()).toList();
+        } catch (Exception e) {
+            return List.of();
+        }
     }
 }

@@ -133,12 +133,18 @@ public final class Services {
      * applied, flat (later skills win on a name clash), and also under {@code skills.<id>}.
      */
     public com.fasterxml.jackson.databind.node.ObjectNode skillSettings(io.durableagents.agent.AgentDefinition def) {
+        return skillSettings(def, policy.current());
+    }
+
+    /** The same under policy {@code p}, which need not be the one in force; for previews. */
+    public com.fasterxml.jackson.databind.node.ObjectNode skillSettings(io.durableagents.agent.AgentDefinition def,
+                                                                       io.durableagents.governance.Policy p) {
         com.fasterxml.jackson.databind.node.ObjectNode flat = Json.object();
         com.fasterxml.jackson.databind.node.ObjectNode bySkill = Json.object();
         for (io.durableagents.skill.ResolvedSkill rs : def.resolvedSkills()) {
             com.fasterxml.jackson.databind.node.ObjectNode one = rs.settings() == null ? Json.object()
                     : ((com.fasterxml.jackson.databind.node.ObjectNode) rs.settings()).deepCopy();
-            com.fasterxml.jackson.databind.JsonNode fromPolicy = policy.current().skillSettingsOf(def.type(), rs.id());
+            com.fasterxml.jackson.databind.JsonNode fromPolicy = p.skillSettingsOf(def.type(), rs.id());
             if (fromPolicy != null) one.setAll((com.fasterxml.jackson.databind.node.ObjectNode) fromPolicy);
             com.fasterxml.jackson.databind.JsonNode over = skillSettings.settingsFor(def.type(), rs.id());
             if (over != null && over.isObject()) one.setAll((com.fasterxml.jackson.databind.node.ObjectNode) over);

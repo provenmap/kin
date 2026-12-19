@@ -1,6 +1,6 @@
 # Governance console: plan
 
-Status: phase 0 (core) built 2026-12-19; phase 1 built 2026-12-20. Where the build differs from this plan:
+Status: phase 0 (core) built 2026-12-19; phases 1 and 2 built 2026-12-20. Where the build differs from this plan:
 - The controls are a Java API, `runtime.governance()`. Each method takes a `Principal`, checks its role and scope, requires a reason where the action needs one, and writes an audit entry. The HTTP API and `ConsoleAuth` come with the console module in phase 1.
 - The policy cache gets each new version over a cluster topic, the same way the agent control cache does, and loads the current policy at start. It does not use Distributed Data.
 - The audit log is an `AuditLog` interface. The default keeps one journal entity per day, so it is as durable as the journal and needs no extra table. A search covers at most 92 days.
@@ -22,6 +22,15 @@ Phase 1 (daily use) built 2026-12-20, in the new module `durable-agents-console`
 - **Read model:** deviation: the projections are not built. The console keeps an in-memory read model on each console node: workflow instances read from the journal at start (up to 5,000) and kept current from the activity feed, and per-agent numbers for today. Open tasks are read from the inboxes when asked. This suits thousands of instances, not millions.
 - **Notifier:** the interface is in place (`approvalWaiting`, `alert`, `reviewRequested`); the console calls it for new tasks, failed instances and paused agents. Notices carry ids, titles and links, never payloads.
 - Tested in `ConsoleTest`: sign-in, CSRF and origin checks, role and amount scopes in both lists, the explanation, claim, approve, bulk approve, reject with a reason, and the audit entries for decisions and refusals. Checked in a browser: an approver cleared the example's approvals from the keyboard, and on a 390-pixel-wide phone layout.
+
+Phase 2 (control) built 2026-12-20:
+- **API:** `agents`, `agents/{type}` (and `pause`, `resume`, `rollback`, `rollout`), `policy`, `policy/history`, `policy/preview`, `policy/change` and `policy/revert`.
+- **Agents:** the list and the agent page as planned. Deviation: today's numbers (turns, failures, slowest 5%) come from the turns the console's node saw finish since it started; spend comes from the budget when a daily limit is set, otherwise from the same turns.
+- **Preview:** `Governance.preview` puts each tool call of the last 7 days that changes something through the approval rules twice, under the policy in force and under the draft, and counts what each autonomy level would have asked. It reads the session journals (or, when the journal cannot list ids, the sessions the console has seen) and the stored arguments. Hooks that ask are not replayed, and a call whose arguments were erased counts as asking. The test checks that the recount of the policy in force equals the approvals really asked.
+- **Policies:** autonomy, limits, skill settings (the plan said limits; the example's refund limit is a skill setting, so both are editable), daily budgets, tool switches and blocked models. Deviation: drafts live in the browser (local storage) until applied; the second review and scheduled changes are phase 4. A draft records the version it started from, and applying it after someone else changed the policy is refused.
+- **Spread:** each node reports on the activity feed when it takes a newer policy version, and the page says when all nodes that are up have it.
+- **History and revert:** every version with its diff; reverting makes a new version with an old one's settings. Diff lines now name each value even when a whole section is new.
+- Tested in `ConsoleTest`: the agents list and page, the preview's numbers against a recount, Limited to Approve applied with the expected version and refused with a stale one, a small refund then asking, history, revert, pause with a reason shown on the list, and the audit entries. Checked in a browser against the example: a change to autonomy and the refund limit applied and reverted from the history page.
 
 A web console, shipped as a new module `durable-agents-console`. In it, people who run an application built on Durable Agents can:
 - see what needs them

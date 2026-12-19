@@ -346,6 +346,7 @@ public final class DurableAgents {
             ActivityFeed activity = new ActivityFeed(system);
             AgentControlCache control = new AgentControlCache(system);
             io.durableagents.governance.internal.PolicyCache policy = new io.durableagents.governance.internal.PolicyCache(system);
+            policy.reportTo(activity);
             Services svc = new Services(system, agents, tools, models, prices,
                     payloads != null ? payloads : new InMemoryPayloadStore(), approvals, expressions, listener, activity,
                     telemetry != null ? telemetry : new Telemetry(), control, clock, external, idle, ask, crash, people,

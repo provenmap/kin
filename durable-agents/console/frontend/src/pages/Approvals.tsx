@@ -28,6 +28,8 @@ export function Approvals({ me, route }: PageProps) {
   useTick();
   const view = route.query.get('view') === 'all' ? 'all' : 'mine';
   const selectedId = route.parts[0] || null;
+  const agent = route.query.get('agent');
+  const q = [view === 'all' ? 'view=all' : '', agent ? `agent=${encodeURIComponent(agent)}` : ''].filter(Boolean).join('&');
   const { data, error, reload } = useData<{ items: Item[] }>(`approvals?view=${view}`, ['approvals'], [view]);
   // Stable order: items keep their place; new ones go at the end and are marked until you look at them.
   const order = useRef<string[]>([]);
@@ -40,19 +42,20 @@ export function Approvals({ me, route }: PageProps) {
   const items = useMemo(() => {
     if (!data) return [] as Item[];
     const byId: Record<string, Item> = {};
-    for (const it of data.items) byId[it.id] = it;
+    const list = agent ? data.items.filter((it) => it.agentType === agent) : data.items;
+    for (const it of list) byId[it.id] = it;
     const added: string[] = [];
-    for (const it of data.items) if (!order.current.includes(it.id)) { order.current.push(it.id); added.push(it.id); }
+    for (const it of list) if (!order.current.includes(it.id)) { order.current.push(it.id); added.push(it.id); }
     if (!firstLoad.current && added.length) setFresh((f) => new Set([...f, ...added]));
     firstLoad.current = false;
-    for (const it of data.items) known.current[it.id] = it;
+    for (const it of list) known.current[it.id] = it;
     // Gone from the server: keep it in place when it was decided here or is selected, else drop it.
     order.current = order.current.filter((id) => byId[id] || stamps[id] || id === selectedId);
     return order.current.map((id) => byId[id] || known.current[id]).filter(Boolean);
-  }, [data, stamps, selectedId]);
+  }, [data, stamps, selectedId, agent]);
   const index = items.findIndex((x) => x.id === selectedId);
   const select = (id: string | null) => {
-    go(id ? `approvals/${encodeURIComponent(id)}${view === 'all' ? '?view=all' : ''}` : `approvals${view === 'all' ? '?view=all' : ''}`);
+    go(id ? `approvals/${encodeURIComponent(id)}${q ? '?' + q : ''}` : `approvals${q ? '?' + q : ''}`);
     if (id) setFresh((f) => { const n = new Set(f); n.delete(id); return n; });
   };
   const next = () => {
@@ -103,6 +106,7 @@ export function Approvals({ me, route }: PageProps) {
           <a href="#/approvals?view=all" aria-pressed={view === 'all'} class="seg-btn">Everything you can see</a>
         </div>
       </PageHead>
+      {agent && <p class="hint">Showing approvals asked by {agent}. <a href={view === 'all' ? '#/approvals?view=all' : '#/approvals'}>Show every agent's</a></p>}
       <Problem error={error} />
       {pickedItems.length > 0 && <div class="bulkbar" role="region" aria-label="Selected">
         <span>{pickedItems.length} selected</span>
