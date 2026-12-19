@@ -2,6 +2,7 @@
 
 import { $, el, sv, api, state, bus, time, money, trim, debounce, splitSession, sortedEntities, mergeList } from './ui.js';
 import { register, go } from './router.js';
+import { loadCalls } from './calls.js';
 
 let selected = null;
 let allTurns = false; // draw every turn of the path, not only the last three
@@ -99,6 +100,7 @@ async function loadTimeline(id) {
   $('#s-totals').textContent = `${events.length} events · ${calls} model calls · ${tin} in / ${tout} out tokens · cost ${money(cost)}`;
   drawBars(events.filter((e) => e.type === 'ModelCallFinished' || e.type === 'HistorySummarised'));
   if (!showEvents) loadTranscript(id, type, sid);
+  showCalls(id, type, sid, events);
   const shown = drawPath($('#s-path'), events, { maxTurns: allTurns ? 0 : 3 });
   const more = $('#s-path-all');
   more.hidden = shown.total <= 3;
@@ -397,6 +399,24 @@ export function drawPath(svg, events, opts = {}) {
 
 // ------------------------------------------------------------------------------------------- transcript
 
+let callsTurn = null; // {session, turnId} whose calls are drawn
+
+/** Draws a turn's calls: the turn picked in the transcript, else the latest turn that called another agent. */
+function showCalls(id, type, sid, events, turnId, n) {
+  if (!turnId) {
+    if (callsTurn && callsTurn.session === id) return;
+    const withCalls = [...events].reverse().find((e) => e.type === 'AgentCallStarted' || e.type === 'TurnHandedOff');
+    const last = [...events].reverse().find((e) => e.type === 'TurnStarted');
+    const pick = withCalls || last;
+    if (!pick) { $('#s-calls').replaceChildren(); $('#s-calls-note').textContent = ''; return; }
+    turnId = pick.turnId;
+  }
+  callsTurn = { session: id, turnId };
+  const turns = [...new Set(events.filter((e) => e.turnId).map((e) => e.turnId))];
+  $('#s-calls-note').textContent = `turn ${n || turns.indexOf(turnId) + 1} of ${turns.length}; pick another with "calls" in the transcript`;
+  loadCalls($('#s-calls'), type, sid, turnId);
+}
+
 async function loadTranscript(id, type, sid) {
   let d;
   try { d = await api(`api/sessions/${encodeURIComponent(type)}/${encodeURIComponent(sid)}/transcript`); }
@@ -488,7 +508,10 @@ function renderTurn(d, t, n) {
   const head = [`Turn ${n}`, start.agentVersion && `agent v${start.agentVersion}`,
     start.promptId && `prompt ${start.promptId} v${start.promptVersion}`, start.model && `model ${start.model}`,
     start.skills && start.skills.length ? `skills ${start.skills.join(', ')}` : null].filter(Boolean).join(' · ');
+  const [type, sid] = splitSession(selected);
   return el('section', { class: 'tx-turn' },
-    el('div', { class: 'tx-head' }, el('b', { text: head }), el('span', { class: 'mono dim', text: ` ${trim(t.id, 48)} · ${time(start.at)}` })),
+    el('div', { class: 'tx-head' }, el('b', { text: head }), el('span', { class: 'mono dim', text: ` ${trim(t.id, 48)} · ${time(start.at)} ` }),
+      el('button', { class: 'link', type: 'button', text: 'calls', title: 'Draw this turn\'s calls above',
+        onclick: () => showCalls(selected, type, sid, d.events, t.id, n) })),
     ...lines);
 }

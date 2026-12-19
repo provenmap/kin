@@ -45,7 +45,14 @@ final class ActivityHub {
      * finished or idle; {@code stopped} means its node passivated it (or it was never seen alive).
      */
     record Seen(String entityType, String entityId, String node, String lastKind, Instant at, String name,
-                boolean stopped, String state, String subject) {}
+                boolean stopped, String state, String subject, String lastNodeId) {}
+
+    /**
+     * An entity that started on another node: its node stopped, or its shard moved. {@code lastKind} and
+     * {@code lastNodeId} are what it was doing when last heard of on the old node.
+     */
+    record Move(String entityType, String entityId, String from, String to, Instant at, String lastKind,
+                String lastNodeId, String state) {}
 
     /** One piece of work passing from one participant to another, for the work map. */
     record Flow(long at, String from, String to, String kind, String entityType, String entityId) {}
@@ -68,6 +75,7 @@ final class ActivityHub {
     private final Set<String> peopleTasks = new HashSet<>();
     private final Deque<Flow> flows = new ArrayDeque<>();
     private final Map<String, Double> instanceCost = new LinkedHashMap<>();
+    private final Deque<Move> moves = new ArrayDeque<>();
     private final Deque<long[]> tokenTimes = new ArrayDeque<>(); // [epochMillis, tokens]
     private final Map<String, double[]> series = new LinkedHashMap<>();
     private long lastBucket = -1;
@@ -116,8 +124,13 @@ final class ActivityHub {
         if (stopped && old != null && old.node() != null && !old.node().equals(a.node())) return;
         String subject = d.hasNonNull("subjectId") ? d.get("subjectId").asText() : old == null ? null : old.subject();
         String state = stateAfter(type, a.kind(), d, old == null ? null : old.state());
+        if (!stopped && old != null && old.node() != null && a.node() != null && !old.node().equals(a.node())) {
+            moves.addLast(new Move(type, a.entityId(), old.node(), a.node(), a.at(), old.lastKind(), old.lastNodeId(), old.state()));
+            while (moves.size() > 2000) moves.removeFirst();
+        }
+        String lastNodeId = d.hasNonNull("nodeId") ? d.get("nodeId").asText() : old == null ? null : old.lastNodeId();
         entities.remove(key);
-        entities.put(key, new Seen(type, a.entityId(), a.node(), a.kind(), a.at(), name, stopped, state, subject));
+        entities.put(key, new Seen(type, a.entityId(), a.node(), a.kind(), a.at(), name, stopped, state, subject, lastNodeId));
         while (entities.size() > 5000) entities.remove(entities.keySet().iterator().next());
     }
 
@@ -234,7 +247,7 @@ final class ActivityHub {
     /** Ensures an entity found in the journal is listed even if this node never heard from it. */
     synchronized void known(String entityType, String entityId) {
         entities.putIfAbsent(entityType + "/" + entityId,
-                new Seen(entityType, entityId, null, null, null, null, true, null, null));
+                new Seen(entityType, entityId, null, null, null, null, true, null, null, null));
     }
 
     synchronized ArrayNode recentJson() {
@@ -405,6 +418,22 @@ final class ActivityHub {
     synchronized double[] agentToday(String agentType) {
         double[] v = agentToday.get(agentType);
         return v == null ? new double[2] : v.clone();
+    }
+
+    /** The latest session of an agent type whose last turn completed, or null. */
+    synchronized String latestFinishedSession(String agentType) {
+        String found = null;
+        for (Seen s : entities.values()) {
+            if ("session".equals(s.entityType()) && s.entityId().startsWith(agentType + "|") && "TurnCompleted".equals(s.lastKind())) {
+                found = s.entityId().substring(agentType.length() + 1);
+            }
+        }
+        return found;
+    }
+
+    /** Entities that moved node since the viewer started, newest last. */
+    synchronized List<Move> moves() {
+        return List.copyOf(moves);
     }
 
     /** Open tasks an agent's sessions raised (approvals and unknown outcomes), by agent type. */

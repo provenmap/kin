@@ -97,10 +97,14 @@ public final class DevViewer extends AllDirectives {
     private final ActorSystem<?> system;
     private final ActivityHub hub;
     private final JournalReader journal;
+    private final DemoControls controls;
+    private final CallTrees calls;
 
-    private DevViewer(DurableAgents runtime, Options options) {
+    private DevViewer(DurableAgents runtime, Options options, DemoControls controls) {
         this.runtime = runtime;
         this.options = options;
+        this.controls = controls == null ? DemoControls.NONE : controls;
+        this.calls = new CallTrees(this::events);
         this.system = runtime.system();
         this.hub = new ActivityHub(system, runtime.activity());
         this.journal = new JournalReader(system);
@@ -108,7 +112,12 @@ public final class DevViewer extends AllDirectives {
 
     /** Starts the viewer and completes with its HTTP binding. */
     public static CompletionStage<ServerBinding> start(DurableAgents runtime, Options options) {
-        DevViewer v = new DevViewer(runtime, options);
+        return start(runtime, options, DemoControls.NONE);
+    }
+
+    /** Starts the viewer with the application's demo controls, which the scenario panel uses in demo mode. */
+    public static CompletionStage<ServerBinding> start(DurableAgents runtime, Options options, DemoControls controls) {
+        DevViewer v = new DevViewer(runtime, options, controls);
         DemoNode.install(runtime.system(), options.demoMode());
         return Http.get(runtime.system()).newServerAt(options.host(), options.port()).bind(v.route())
                 .thenApply(b -> {
@@ -156,7 +165,9 @@ public final class DevViewer extends AllDirectives {
                                 pathEnd(() -> get(() -> jsonAsync(listEntities("session", AgentSessionEntity.TYPE_KEY.name())))),
                                 pathPrefix(PathMatchers.segment().slash(PathMatchers.segment()), (type, id) -> concat(
                                         path("events", () -> get(() -> jsonAsync(events(Replay.PersistenceIds.session(type, id))))),
-                                        path("transcript", () -> get(() -> jsonAsync(transcript(type, id)))))))),
+                                        path("transcript", () -> get(() -> jsonAsync(transcript(type, id)))),
+                                        path(PathMatchers.segment("turns").slash(PathMatchers.segment()).slash("calls"), turnId ->
+                                                get(() -> jsonAsync(calls.tree(type, id, turnId)))))))),
                         pathPrefix("replays", () -> concat(
                                 pathEnd(() -> concat(
                                         get(() -> json(replays())),
@@ -169,6 +180,21 @@ public final class DevViewer extends AllDirectives {
                                 ? json(hub.journeyJson(inst.get()))
                                 : parameterOptional("window", w -> json(hub.flowsJson(window(w.orElse("5m")))))))),
                         path("agents", () -> get(() -> jsonAsync(agents()))),
+                        path("failover", () -> get(() -> parameterOptional("workflow", wfId -> wfId.isPresent()
+                                ? json(movesOf("workflow", wfId.get())) : jsonAsync(failover())))),
+                        path(PathMatchers.segment("demo").slash("traffic"), () -> concat(
+                                get(() -> json(Json.object().put("perMinute", controls.trafficPerMinute()))),
+                                post(() -> entity(Unmarshaller.entityToString(), body -> traffic(body))))),
+                        path(PathMatchers.segment("demo").slash("scenarios"), () -> get(() -> json(scenarios()))),
+                        path(PathMatchers.segment("demo").slash("scenario"), () -> post(() ->
+                                entity(Unmarshaller.entityToString(), body -> {
+                                    if (!options.demoMode()) return complete(StatusCodes.FORBIDDEN, "Demo mode is off");
+                                    String name = Json.parse(body).path("name").asText("");
+                                    boolean known = false;
+                                    for (JsonNode sc : scenarios()) known |= sc.path("name").asText().equals(name);
+                                    if (!known) return complete(StatusCodes.NOT_FOUND, "No scenario " + name);
+                                    return jsonAsync(scenario(body));
+                                }))),
                         path(PathMatchers.segment("demo").slash("stop-node"), () -> post(() ->
                                 entity(Unmarshaller.entityToString(), body -> stopNode(body)))),
                         path(PathMatchers.segment("demo").slash("robot-fault"), () -> post(() ->
@@ -183,6 +209,7 @@ public final class DevViewer extends AllDirectives {
     private JsonNode info() {
         return Json.object().put("node", Cluster.get(system).selfMember().address().toString())
                 .put("demoMode", options.demoMode()).put("title", options.title()).put("showPayloads", options.showPayloads())
+                .put("trafficPerMinute", controls.trafficPerMinute())
                 .put("agents", String.join(", ", runtime.registry().types()));
     }
 
@@ -445,6 +472,143 @@ public final class DevViewer extends AllDirectives {
             for (var f : schedules) a.add(f.join());
             return (JsonNode) out;
         }));
+    }
+
+    // ------------------------------------------------------------------------------------------- failover
+
+    /**
+     * Entities that moved node since the viewer started, and what the journal says about them: steps finished
+     * twice (should be none), and model calls that were in flight on the stopped node and so were made again.
+     */
+    private CompletionStage<JsonNode> failover() {
+        List<ActivityHub.Move> moves = hub.moves();
+        ObjectNode out = Json.object();
+        ArrayNode list = out.putArray("moves");
+        int inFlight = 0;
+        java.util.Set<String> movedWorkflows = new java.util.LinkedHashSet<>();
+        for (ActivityHub.Move m : moves) {
+            list.addObject().put("entityType", m.entityType()).put("entityId", m.entityId()).put("from", m.from())
+                    .put("to", m.to()).put("at", m.at().toString()).put("lastKind", m.lastKind())
+                    .put("resumedAt", m.lastNodeId()).put("state", m.state());
+            if ("session".equals(m.entityType()) && "ModelCallStarted".equals(m.lastKind())) inFlight++;
+            if ("workflow".equals(m.entityType())) movedWorkflows.add(m.entityId());
+        }
+        out.put("modelCallsMadeAgain", inFlight).put("moved", moves.size());
+        List<CompletableFuture<Integer>> redone = new ArrayList<>();
+        int n = 0;
+        for (String id : movedWorkflows) {
+            if (n++ >= 200) break;
+            redone.add(events(Replay.PersistenceIds.workflow(id)).thenApply(evs -> {
+                Map<String, Integer> finished = new java.util.HashMap<>();
+                for (JsonNode e : evs) {
+                    if ("StepFinished".equals(e.path("type").asText())) finished.merge(e.path("stepKey").asText(), 1, Integer::sum);
+                }
+                int r = 0;
+                for (int c : finished.values()) if (c > 1) r += c - 1;
+                return r;
+            }).toCompletableFuture().exceptionally(e -> 0));
+        }
+        return CompletableFuture.allOf(redone.toArray(CompletableFuture[]::new)).thenApply(v -> {
+            out.put("stepsRedone", redone.stream().mapToInt(CompletableFuture::join).sum())
+                    .put("workflowsChecked", redone.size());
+            return out;
+        });
+    }
+
+    /** One entity's moves, without reading the journal: the workflow view marks the step it resumed. */
+    private JsonNode movesOf(String entityType, String entityId) {
+        ArrayNode a = Json.mapper().createArrayNode();
+        for (ActivityHub.Move m : hub.moves()) {
+            if (!m.entityType().equals(entityType) || !m.entityId().equals(entityId)) continue;
+            a.addObject().put("from", m.from()).put("to", m.to()).put("at", m.at().toString()).put("lastKind", m.lastKind());
+        }
+        return a;
+    }
+
+    // ------------------------------------------------------------------------------------------- scenario panel
+
+    private Route traffic(String body) {
+        if (!options.demoMode()) return complete(StatusCodes.FORBIDDEN, "Demo mode is off");
+        double perMinute = Json.parse(body).path("perMinute").asDouble(-1);
+        if (perMinute <= 0 || perMinute > 600) return complete(StatusCodes.BAD_REQUEST, "perMinute must be between 0 and 600");
+        try {
+            controls.setTrafficPerMinute(perMinute);
+        } catch (UnsupportedOperationException e) {
+            return complete(StatusCodes.NOT_IMPLEMENTED, e.getMessage());
+        }
+        log.warn("Dev viewer: traffic set to {} a minute (demo mode)", perMinute);
+        return json(Json.object().put("perMinute", controls.trafficPerMinute()));
+    }
+
+    /** The viewer's own moves, then the application's. */
+    private JsonNode scenarios() {
+        ArrayNode a = Json.mapper().createArrayNode();
+        a.addObject().put("name", "out-of-budget").put("label", "Run an agent out of budget")
+                .put("caption", "Sets the busiest agent's daily budget, through the policy, to a few model calls' worth "
+                        + "(" + DEMO_DAILY_SPEND + "). Within seconds its turns stop with a budget error, and its bar on the "
+                        + "floor fills and turns red. The runtime counts a daily budget from when one is set. "
+                        + "Restore the budget to carry on.");
+        a.addObject().put("name", "restore-budget").put("label", "Restore the budget")
+                .put("caption", "Removes the policy's daily budget, so the agent's own budget applies again.");
+        a.addObject().put("name", "replay").put("label", "Replay a session with another model")
+                .put("caption", "Replays the busiest agent's latest finished session"
+                        + (controls.replayModel() == null ? " against the same model" : " against " + controls.replayModel())
+                        + ". No tool is called and nothing is written to the journal. The report opens in Replay.");
+        for (DemoControls.Scenario sc : controls.scenarios()) {
+            a.addObject().put("name", sc.name()).put("label", sc.label()).put("caption", sc.caption());
+        }
+        return a;
+    }
+
+    private static final io.durableagents.governance.Principal DEMO = io.durableagents.governance.Principal.of("dev-viewer-demo",
+            io.durableagents.governance.RoleGrant.of(io.durableagents.governance.ConsoleRole.ADMIN));
+
+    private CompletionStage<JsonNode> scenario(String body) {
+        if (!options.demoMode()) return CompletableFuture.failedFuture(new IllegalStateException("Demo mode is off"));
+        String name = Json.parse(body).path("name").asText("");
+        String busiest = busiestAgent();
+        switch (name) {
+            case "out-of-budget", "restore-budget" -> {
+                if (busiest == null) return note("No agent has made a model call yet");
+                io.durableagents.agent.Budget b = "restore-budget".equals(name) ? null
+                        : io.durableagents.agent.Budget.unlimited().perDay(0, DEMO_DAILY_SPEND);
+                return runtime.governance().changePolicy(DEMO,
+                                List.of(new io.durableagents.governance.PolicyChange.SetBudget(busiest, b)), -1,
+                                "Dev viewer scenario: " + name)
+                        .thenApply(o -> (JsonNode) Json.object().put("note", (o.done()
+                                ? ("out-of-budget".equals(name) ? busiest + "'s daily budget is now " + DEMO_DAILY_SPEND
+                                        : busiest + "'s policy budget is removed")
+                                : "Not done: " + o.message())).put("agent", busiest));
+            }
+            case "replay" -> {
+                if (busiest == null) return note("No agent has made a model call yet");
+                String session = hub.latestFinishedSession(busiest);
+                if (session == null) return note("No finished session of " + busiest + " yet");
+                return runtime.replay().stepReplay(busiest, session,
+                                new io.durableagents.replay.ReplayOptions(controls.replayModel(), null, null, null))
+                        .thenApply(r -> (JsonNode) Json.object().put("note", "Replayed " + busiest + " session " + session
+                                + ": " + r.matched() + " of " + r.compared() + " steps match").put("report", r.id()));
+            }
+            default -> {
+                return controls.run(name).thenApply(n -> (JsonNode) Json.object().put("note", n));
+            }
+        }
+    }
+
+    static final String DEMO_DAILY_SPEND = "0.0004";
+
+    private static CompletionStage<JsonNode> note(String text) {
+        return CompletableFuture.completedFuture(Json.object().put("note", text));
+    }
+
+    private String busiestAgent() {
+        String best = null;
+        double most = -1;
+        for (String type : runtime.registry().types()) {
+            double t = hub.agentToday(type)[0];
+            if (t > most) { most = t; best = type; }
+        }
+        return most > 0 ? best : null;
     }
 
     /** "1m", "5m" or "15m"; anything else is five minutes. */

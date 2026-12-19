@@ -8,6 +8,7 @@ import io.durableagents.inbox.PendingTask;
 import io.durableagents.json.Json;
 import io.durableagents.participant.ParticipantId;
 import io.durableagents.participant.Person;
+import io.durableagents.viewer.DemoControls;
 import io.durableagents.workflow.StartOptions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,7 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * trigger), customer chats, and pretend reviewers who answer tasks after a pause. The returns desk's people answer
  * the tasks given to them; now and then one turns a task down, so it moves to the next person.
  */
-final class Traffic {
+final class Traffic implements DemoControls {
 
     private static final Logger log = LoggerFactory.getLogger(Traffic.class);
 
@@ -56,9 +57,74 @@ final class Traffic {
         this.runtime = runtime;
     }
 
+    /** How often a return request starts; a chat starts half as often. The viewer's scenario panel can change it. */
+    private volatile long everyMillis = 6000;
+    private volatile boolean running;
+
     void startReturns(Duration every) {
-        timer.scheduleWithFixedDelay(this::oneReturn, 2, every.toMillis(), TimeUnit.MILLISECONDS);
-        timer.scheduleWithFixedDelay(this::oneChat, 4000, every.toMillis() * 2, TimeUnit.MILLISECONDS);
+        everyMillis = Math.max(200, every.toMillis());
+        running = true;
+        timer.schedule(this::returnsLoop, 2, TimeUnit.MILLISECONDS);
+        timer.schedule(this::chatsLoop, 4000, TimeUnit.MILLISECONDS);
+    }
+
+    private void returnsLoop() {
+        try {
+            oneReturn();
+        } finally {
+            timer.schedule(this::returnsLoop, everyMillis, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private void chatsLoop() {
+        try {
+            oneChat();
+        } finally {
+            timer.schedule(this::chatsLoop, everyMillis * 2, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------- demo controls
+
+    @Override
+    public double trafficPerMinute() {
+        return running ? 60_000.0 / everyMillis : -1;
+    }
+
+    @Override
+    public void setTrafficPerMinute(double perMinute) {
+        if (!running) throw new UnsupportedOperationException("Traffic is off (--no-traffic)");
+        everyMillis = Math.max(200, Math.round(60_000.0 / perMinute));
+        log.info("Traffic: a return request every {} ms", everyMillis);
+    }
+
+    @Override
+    public java.util.List<Scenario> scenarios() {
+        return java.util.List.of(new Scenario("large-refunds", "Send five large refund requests",
+                "Five customers ask the returns assistant to refund orders between 60 and 400. Refunds above 50 wait "
+                        + "for finance, so five approvals appear: on the work map as returns-assistant to the finance "
+                        + "inbox, and as tasks for people on the floor. The built-in reviewers answer them after a few seconds."));
+    }
+
+    @Override
+    public java.util.concurrent.CompletionStage<String> run(String scenario) {
+        if (!"large-refunds".equals(scenario)) return DemoControls.super.run(scenario);
+        java.util.List<String> sessions = new java.util.ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            String order = orderId();
+            int total = ((Number) ReturnsTools.order(order).get("total")).intValue();
+            if (total <= 60 || total > 400) { i--; continue; }
+            String session = "chat-" + seq.incrementAndGet() + "-refund";
+            sessions.add(session);
+            runtime.agents().ask("returns-assistant", session, Json.text("My parcel " + order + " came broken, please refund me."),
+                    AskOptions.defaults().subject("customer-of-" + order).timeout(Duration.ofMinutes(5)));
+        }
+        return java.util.concurrent.CompletableFuture.completedFuture("Started chats " + String.join(", ", sessions));
+    }
+
+    @Override
+    public String replayModel() {
+        return "demo-v2";
     }
 
     void startReviewer(Duration after, List<Person> people) {

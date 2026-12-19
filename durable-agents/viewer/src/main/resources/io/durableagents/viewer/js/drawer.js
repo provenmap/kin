@@ -4,6 +4,7 @@
 import { $, el, api, time, took, trim } from './ui.js';
 import { go } from './router.js';
 import { drawPath } from './session.js';
+import { loadCalls } from './calls.js';
 
 let current = null; // {instanceId, stepKey}
 
@@ -92,9 +93,18 @@ export async function openDrawer(ctx) {
     if (agent) {
       parts.push(el('button', { class: 'link', type: 'button', text: `open the ${agent} session and its transcript`,
         onclick: () => go('sessions', `${agent}|${sessionId}`) }));
+      const callsBox = el('div', { class: 'drawer-calls' });
+      parts.push(callsBox);
       api(`api/sessions/${encodeURIComponent(agent)}/${encodeURIComponent(sessionId)}/events`).then((evs) => {
         if (!current || current.stepKey !== stepKey) return;
-        drawPath(svg, evs.filter((e) => e.turnId && e.turnId.startsWith(`${instanceId}/${stepKey}/`)), { turnWord: 'Attempt' });
+        const mine = evs.filter((e) => e.turnId && e.turnId.startsWith(`${instanceId}/${stepKey}/`));
+        drawPath(svg, mine, { turnWord: 'Attempt' });
+        // The call tree, for a step whose agent called other agents.
+        const called = [...mine].reverse().find((e) => e.type === 'AgentCallStarted' || e.type === 'TurnHandedOff');
+        if (called) {
+          callsBox.before(el('h4', { text: 'Calls to other agents' }));
+          loadCalls(callsBox, agent, sessionId, called.turnId);
+        }
       }).catch((e) => console.warn(e));
     }
   }

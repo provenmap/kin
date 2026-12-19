@@ -66,6 +66,7 @@ final class DemoModelGateway implements ModelGateway {
         if (system.startsWith("You summarise")) return reply(r, "Earlier, the customer asked about an order and got an answer.");
         if (system.startsWith("You approve")) return approve(r);
         if (system.startsWith("You plan")) return plan(r);
+        if (system.startsWith("You track parcels")) return track(r);
         if (r.outputSchema() != null) return classify(r);
         return assist(r);
     }
@@ -229,7 +230,23 @@ final class DemoModelGateway implements ModelGateway {
         return new ModelResponse(reasoning, list, ScriptedModelGateway.estimateUsage(r, reasoning), r.model());
     }
 
-    /** returns-assistant: looks the order up, checks stock through MCP, and refunds when asked. */
+    /** carrier-desk: reads the carrier's tracking record and says where the parcel is. */
+    private ModelResponse track(ModelRequest r) {
+        Matcher m = ORDER.matcher(lastUserText(r));
+        if (!m.find()) return reply(r, "I need an order number to track a parcel.");
+        String orderId = m.group();
+        JsonNode tracking = result(r, "carrier_tracking");
+        if (tracking == null) {
+            return callTool(r, "Reading the carrier's record.", "carrier_tracking", Map.of("orderId", orderId));
+        }
+        var events = tracking.path("events");
+        String last = events.size() == 0 ? "no tracking events yet" : events.get(events.size() - 1).asText();
+        return reply(r, "the carrier's record says " + last + (tracking.path("damageRecorded").asBoolean()
+                ? ", and it recorded damage in transit." : "."));
+    }
+
+    /** returns-assistant: looks the order up, asks the carrier desk where a parcel is, checks stock through MCP, and
+     *  refunds when asked. */
     private ModelResponse assist(ModelRequest r) {
         String text = lastUserText(r);
         Matcher m = ORDER.matcher(text);
@@ -240,6 +257,15 @@ final class DemoModelGateway implements ModelGateway {
             return callTool(r, "I need the order details first.", "lookup_order", Map.of("orderId", orderId));
         }
         JsonNode order = Json.parse(toolResult(r, "lookup_order"));
+        if (lower.contains("where is")) {
+            // The carrier desk is another agent: asking it is an agent call, recorded on both sides.
+            if (!hasToolResult(r, "ask_carrier_desk")) {
+                return callTool(r, "The carrier desk knows where parcels are.", "ask_carrier_desk",
+                        Map.of("request", "Where is the parcel for order " + orderId + "?"));
+            }
+            return reply(r, "Your " + order.path("item").asText() + " (order " + orderId + "): "
+                    + toolResult(r, "ask_carrier_desk").replaceAll("^\"|\"$", "").strip());
+        }
         if (lower.contains("stock") || lower.contains("replacement")) {
             if (!hasToolResult(r, "warehouse_stock_level")) {
                 return callTool(r, "Checking the warehouse.", "warehouse_stock_level", Map.of("sku", order.path("sku").asText()));

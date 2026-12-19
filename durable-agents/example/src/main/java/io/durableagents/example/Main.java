@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.typesafe.config.Config;
 import com.typesafe.config.ConfigFactory;
 import io.durableagents.DurableAgents;
+import io.durableagents.agent.AgentCall;
 import io.durableagents.agent.AgentDefinition;
 import io.durableagents.agent.Budget;
 import io.durableagents.agent.RetryPolicy;
@@ -198,15 +199,15 @@ public final class Main {
             log.info("Published workflow {} v{} ({})", spec, published.version(), published.validation());
         }
 
-        DevViewer.start(runtime, new DevViewer.Options("127.0.0.1", o.viewerPort(), o.demo(), "Returns desk", true))
-                .toCompletableFuture().get(10, TimeUnit.SECONDS);
-
-
         // The demo's people are signed in from the start. A real app sets presence from its own login and idle state.
         for (Person p : PEOPLE.all()) {
             runtime.directory().setPresence(p.participantId(), io.durableagents.participant.Presence.State.AVAILABLE);
         }
         Traffic traffic = new Traffic(runtime);
+        // The example shows payloads in the viewer (its data is made up) and gives the scenario panel its traffic.
+        DevViewer.start(runtime, new DevViewer.Options("127.0.0.1", o.viewerPort(), o.demo(), "Returns desk", true), traffic)
+                .toCompletableFuture().get(10, TimeUnit.SECONDS);
+
         if (o.autoReview()) traffic.startReviewer(Duration.ofSeconds(6), PEOPLE.all());
         if (o.traffic()) traffic.startReturns(o.rate());
 
@@ -217,7 +218,7 @@ public final class Main {
         System.out.println("  MCP endpoint: http://127.0.0.1:" + o.mcpPort() + "/mcp (warehouse tools; bearer token required)");
         System.out.println("  Postgres:     localhost:" + pg.port() + " (embedded, removed on exit)");
         System.out.println("  Model:        " + model + (model.startsWith("demo") ? " (built in; set DURABLE_AGENTS_MODEL to use a real one)" : ""));
-        if (o.demo()) System.out.println("  Demo mode:    the Cluster tab can stop a worker node mid-workflow; the Participants tab can fault a robot.");
+        if (o.demo()) System.out.println("  Demo mode:    the floor's scenario panel sets traffic, stops a worker node, faults a robot and more.");
         System.out.println("  Autonomy:     " + (o.autonomy() ? "the refund-approver agent takes reviews up to 70" : "people only (add --autonomy to let an agent take small reviews)"));
         System.out.println("  Press Ctrl+C to stop.");
         System.out.println();
@@ -337,7 +338,16 @@ public final class Main {
                                 replacements. Refund only when the customer asks for it and the order was delivered.""")
                         .extend("returns-desk")
                         .skill("refunds")
+                        .agent(AgentCall.to("carrier-desk").timeout(Duration.ofMinutes(1)).maxSpend("0.05"))
                         .budget(Budget.unlimited().perSession(20_000, null))
+                        .build())
+                .agent(AgentDefinition.builder("carrier-desk", "1")
+                        .prompt("carrier-desk", "1", """
+                                You track parcels for the returns desk. Read the carrier's tracking record for the order \
+                                and say in one sentence where the parcel is.""")
+                        .purpose("Says where a customer's parcel is, from the carrier's tracking record")
+                        .extend("returns-desk")
+                        .skill("carrier-checks")
                         .build())
                 .agent(AgentDefinition.builder("returns-planner", "1")
                         .prompt("returns-planner", "1", """

@@ -5,7 +5,7 @@
 // Drawn on a Canvas, so a few thousand dots stay smooth. #/floor?simulate=1000 draws simulated entities instead of
 // the real ones, with a working "Stop node", to try the floor at scale without a cluster.
 
-import { $, el, sv, api, state, shortNode, ago, palette } from './ui.js';
+import { $, el, sv, api, state, shortNode, ago, trim, palette } from './ui.js';
 import { register, go } from './router.js';
 import { costStrip } from './costs.js';
 
@@ -38,6 +38,7 @@ let raf = 0;
 let sim = null;
 let visible = false;
 let hover = null;
+const stopping = new Map(); // node address -> when "Stop node" was pressed; its band is outlined until it is gone
 
 register('floor', {
   show(args, query) {
@@ -48,12 +49,14 @@ register('floor', {
     $('#floor-sim').hidden = !sim;
     poll();
     costs();
+    failover();
+    scenarioPanel();
     clearInterval(timer);
     let ticks = 0;
     timer = setInterval(() => {
       if (state.paused) return;
       poll();
-      if (++ticks % 5 === 0) costs();
+      if (++ticks % 5 === 0) { costs(); failover(); scenarioPanel(); }
     }, 1000);
     kick();
   },
@@ -87,6 +90,108 @@ async function costs() {
     box.hidden = false;
     box.replaceChildren(...costStrip(d));
   } catch (e) { console.warn(e); }
+}
+
+// ------------------------------------------------------------------------------------------- failover
+
+/** What moved node since the viewer started, and what the journal says it cost: steps done twice, model calls made
+ *  again. Shown once anything has moved. */
+async function failover() {
+  const box = $('#floor-failover');
+  if (sim) { box.hidden = true; return; }
+  let d;
+  try { d = await api('api/failover'); } catch (e) { console.warn(e); return; }
+  if (!visible || state.paused) return;
+  if (!d.moved) { box.hidden = true; return; }
+  box.hidden = false;
+  const recent = d.moves.slice(-8).reverse();
+  box.replaceChildren(
+    el('h3', { text: 'After a node stopped' }),
+    el('div', { class: 'fo-stats' },
+      stat(d.moved, 'moved to another node', 'Sessions, workflow instances and robots that now run on a different node than before'),
+      stat(d.stepsRedone, 'steps redone', `Workflow steps that finished twice, from the journal of the ${d.workflowsChecked} workflow instances that moved. A step that finished is not run again, so this should be 0.`),
+      stat(d.modelCallsMadeAgain, 'model calls made again', 'Sessions that moved while a model call was in flight. Nothing was recorded for that call, so it was made again on the new node.')),
+    el('ul', { class: 'fo-list' }, ...recent.map((m) => el('li', {},
+      el('a', { href: m.entityType === 'workflow' ? `#/workflows/${encodeURIComponent(m.entityId)}` : m.entityType === 'session' ? `#/sessions/${encodeURIComponent(m.entityId)}` : '#/participants',
+        class: 'mono', text: trim(m.entityId, 44) }),
+      el('span', { class: 'dim', text: ` ${shortNode(m.from)} → ${shortNode(m.to)} · ${ago(m.at)} · last event on the old node: ${m.lastKind || "none"}` })))));
+}
+
+function stat(n, label, help) {
+  return el('div', { class: 'fo-stat', title: help }, el('b', { text: String(n ?? '–') }), el('span', { text: label }));
+}
+
+// ------------------------------------------------------------------------------------------- scenario panel
+
+let scenariosLoaded = false;
+
+/** Demo mode only: a traffic slider and one button per scenario, each with a caption saying what to watch. */
+async function scenarioPanel() {
+  const box = $('#floor-scenarios');
+  if (sim || !state.info?.demoMode) { box.hidden = true; return; }
+  if (scenariosLoaded) return;
+  scenariosLoaded = true;
+  let list = [];
+  let traffic = -1;
+  try {
+    [list, { perMinute: traffic }] = await Promise.all([api('api/demo/scenarios'), api('api/demo/traffic')]);
+  } catch (e) { console.warn(e); scenariosLoaded = false; return; }
+  const caption = el('p', { class: 'hint sc-caption', text: 'Pick a scenario. Each says what to watch.' });
+  const result = el('p', { class: 'sc-result', role: 'status' });
+  const say = (sc, note) => { caption.textContent = sc; result.textContent = note || ''; };
+  const parts = [el('h3', { text: 'Scenarios' })];
+  if (traffic > 0) {
+    const out = el('output', { text: `${Math.round(traffic)} a minute` });
+    const slider = el('input', { type: 'range', min: '1', max: '50', value: String(Math.min(50, Math.max(1, Math.round(traffic)))),
+      'aria-label': 'Return requests a minute' });
+    const set = async (v) => {
+      out.textContent = `${v} a minute`;
+      slider.value = String(v);
+      const r = await fetch('api/demo/traffic', { method: 'POST', body: JSON.stringify({ perMinute: Number(v) }) });
+      if (!r.ok) say('', await r.text());
+    };
+    slider.addEventListener('change', () => set(slider.value));
+    slider.addEventListener('input', () => { out.textContent = `${slider.value} a minute`; });
+    parts.push(el('label', { class: 'sc-traffic' }, el('span', { text: 'Return requests' }), slider, out));
+    parts.push(button('Raise traffic', 'Sets traffic to 30 return requests a minute. Watch the counters climb and more dots appear on every node.',
+      () => set(30)));
+  }
+  parts.push(button('Stop a node', 'Halts a node that is not serving this viewer, like a crash. Its band is outlined, its dots fade, then '
+    + 'each moves to a live node wearing a ring. The panel below counts what moved and what was done twice.', () => {
+    const target = (data?.members || []).find((m) => m.address !== data.self && m.status === 'Up' && !m.unreachable);
+    if (!target) return 'No other node is up';
+    stopNode(target.address, true);
+    return `Stopping ${shortNode(target.address)}`;
+  }));
+  parts.push(button('Robot fault', 'The busiest robot faults on its current or next task. The step waiting on it retries or fails, as its '
+    + 'workflow says; the robot shows as faulted in Participants.', async () => {
+    const robots = [...dots.values()].filter((d) => d.t === 'r' && !d.gone);
+    const robot = robots.find((r) => r.state === 'running' || r.state === 'waiting') || robots[0];
+    if (!robot) return 'No robot yet';
+    const r = await fetch('api/demo/robot-fault', { method: 'POST', body: JSON.stringify({ robotId: robot.id }) });
+    return r.ok ? `${robot.id} will fault` : await r.text();
+  }));
+  for (const sc of list) {
+    parts.push(button(sc.label, sc.caption, async () => {
+      const r = await fetch('api/demo/scenario', { method: 'POST', body: JSON.stringify({ name: sc.name }) });
+      if (!r.ok) return await r.text();
+      const d = await r.json();
+      if (d.report) setTimeout(() => go('replay', d.report), 1500);
+      return d.note;
+    }));
+  }
+  parts.push(caption, result);
+  box.replaceChildren(...parts);
+  box.hidden = false;
+
+  function button(label, help, run) {
+    return el('button', { type: 'button', class: 'sc-btn', text: label, title: help,
+      onclick: async (ev) => {
+        ev.target.disabled = true;
+        say(help, 'Working…');
+        try { say(help, await run()); } catch (e) { say(help, e.message); } finally { ev.target.disabled = false; }
+      } });
+  }
 }
 
 // ------------------------------------------------------------------------------------------- counters
@@ -208,15 +313,21 @@ function draw() {
   const now = performance.now();
   let moving = false;
 
+  const downBands = new Set();
   for (const b of bands) {
     const m = b.member;
     const down = !m || m.unreachable || (m.status !== 'Up' && m.status !== 'WeaklyUp');
+    if (b.node === LOST || down) downBands.add(b.node);
+    // A node being stopped is outlined in red until it is gone, so the room sees which one before its dots move.
+    const going = stopping.has(b.node) && !down;
+    if (stopping.has(b.node) && (down || now - stopping.get(b.node) > 30000)) stopping.delete(b.node);
     ctx.fillStyle = b.node === LOST || down ? c.downBg : c.panel;
-    ctx.strokeStyle = b.node === state.info?.node ? c.accent : c.line;
-    ctx.lineWidth = 1;
-    roundRect(0.5, b.y + 0.5, width - 1, b.h, 10);
+    ctx.strokeStyle = going ? c.failed : b.node === state.info?.node ? c.accent : c.line;
+    ctx.lineWidth = going ? 3 : 1;
+    roundRect(going ? 1.5 : 0.5, b.y + (going ? 1.5 : 0.5), width - (going ? 3 : 1), b.h - (going ? 2 : 0), 10);
     ctx.fill();
     ctx.stroke();
+    if (going) moving = true;
     ctx.fillStyle = c.ink;
     ctx.font = `600 13px ${getComputedStyle(document.body).getPropertyValue('--mono')}`;
     ctx.textBaseline = 'middle';
@@ -225,7 +336,7 @@ function draw() {
     let x = PAD + ctx.measureText(title).width + 12;
     ctx.font = `12px ${getComputedStyle(document.body).getPropertyValue('--sans')}`;
     const status = b.node === LOST ? 'their node stopped; each starts on another node when it is next needed'
-      : m.unreachable ? 'unreachable' : m.status;
+      : going ? 'stopping…' : m.unreachable ? 'unreachable' : m.status;
     ctx.fillStyle = b.node === LOST || down ? c.failed : c.finished;
     ctx.fillText(status, x, b.y + HEAD / 2 + 2);
     x += ctx.measureText(status).width + 14;
@@ -270,7 +381,8 @@ function draw() {
       moving = true;
     } else { dot.x = dot.tx; dot.y = dot.ty; }
     const colour = c[dot.state] || c.idle;
-    const alpha = dot.alpha * (dot.state === 'finished' ? 0.45 : 1);
+    // Dots on a node that is down are faded: they are not running anywhere until they start on another node.
+    const alpha = dot.alpha * (dot.state === 'finished' ? 0.45 : 1) * (downBands.has(dot.node) ? 0.35 : 1);
     const k2 = `${colour}|${alpha.toFixed(2)}`;
     (byColour.get(k2) || byColour.set(k2, { colour, alpha, list: [] }).get(k2)).list.push(dot);
     if (now - dot.movedAt < 4000) { rings.push(dot); moving = true; }
@@ -372,11 +484,15 @@ canvas.addEventListener('click', (ev) => {
 });
 window.addEventListener('resize', () => { if (visible) { layout(); kick(); } });
 
-async function stopNode(address) {
-  if (sim) { sim.stop(address); return; }
-  if (!confirm(`Stop ${shortNode(address)}? Its JVM halts at once, like a crash. Its sessions and workflow instances move to the other nodes.`)) return;
+async function stopNode(address, confirmed) {
+  if (sim) { stopping.set(address, performance.now()); kick(); setTimeout(() => sim.stop(address), 1500); return; }
+  if (!confirmed && !confirm(`Stop ${shortNode(address)}? Its JVM halts at once, like a crash. Its sessions and workflow instances move to the other nodes.`)) return;
+  stopping.set(address, performance.now());
+  kick();
+  // A moment's pause so the outline is seen before the node goes.
+  await new Promise((r) => setTimeout(r, 1500));
   const r = await fetch('api/demo/stop-node', { method: 'POST', body: JSON.stringify({ address }) });
-  if (!r.ok) alert(await r.text());
+  if (!r.ok) { stopping.delete(address); alert(await r.text()); }
 }
 
 // ------------------------------------------------------------------------------------------- simulation

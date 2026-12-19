@@ -54,7 +54,9 @@
         <span id="floor-sim" class="badge warn" hidden>simulation</span>
       </div>
       <p id="floor-note" class="hint"></p>
+      <div id="floor-scenarios" class="scenarios" hidden></div>
       <div id="floor-costs" class="costs" hidden></div>
+      <div id="floor-failover" class="failover" hidden></div>
       <div class="floor-wrap">
         <canvas id="floor-canvas" aria-label="Every live session, workflow instance and robot, by cluster node"></canvas>
         <div id="floor-tip" class="tip" hidden></div>
@@ -168,6 +170,11 @@
         <div class="graph-wrap"><svg id="s-path" role="img" aria-label="The path the agent took"></svg></div>
         <h3>Tokens</h3>
         <svg id="s-bars" class="bars" role="img" aria-label="Tokens per model call"></svg>
+        <div class="detail-head sub">
+          <h3>Calls</h3>
+          <span id="s-calls-note" class="dim"></span>
+        </div>
+        <div id="s-calls"></div>
         <div class="detail-head sub">
           <h3>Conversation</h3>
           <span class="seg" role="group" aria-label="Show">

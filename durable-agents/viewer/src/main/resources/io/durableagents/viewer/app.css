@@ -454,3 +454,45 @@ pre.payload, pre.tx-body { margin: 0; padding: 8px 10px; font: 11.5px/1.45 var(-
 .tx-line .link { margin-left: 0; color: var(--accent); padding: 0; }
 body.projector .tx-line.call .tx-who, body.projector .tx-line.tool .tx-who { color: #b59cf5; }
 @media (min-width: 1100px) { body.drawer-open #tab-workflows .detail { padding-right: min(540px, 45vw); } }
+
+/* scenario panel (demo mode) */
+.scenarios { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; background: var(--panel); border: 1px dashed var(--line); border-radius: 10px; padding: 10px 14px; }
+.scenarios h3 { margin: 0 6px 0 0; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--dim); }
+.sc-traffic { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; }
+.sc-traffic input { width: 140px; }
+.sc-traffic output { font-family: var(--mono); min-width: 7ch; }
+.sc-btn { font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; }
+.sc-btn:hover, .sc-btn:focus-visible { border-color: var(--accent); }
+.sc-btn:disabled { opacity: .6; cursor: progress; }
+.sc-caption { flex-basis: 100%; }
+.sc-result { flex-basis: 100%; margin: 0; font-size: 12px; font-family: var(--mono); }
+.sc-result:empty { display: none; }
+
+/* failover panel */
+.failover { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 10px; padding: 10px 14px; }
+.failover h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--dim); }
+.fo-stats { display: flex; gap: 28px; flex-wrap: wrap; }
+.fo-stat { display: flex; align-items: baseline; gap: 6px; font-size: 12.5px; }
+.fo-stat b { font-size: 22px; font-family: var(--mono); }
+.fo-list { margin: 8px 0 0; padding: 0; list-style: none; font-size: 12px; display: grid; gap: 2px; }
+
+/* resumed step */
+.g-node.resumed rect { stroke: var(--accent); stroke-dasharray: 5 3; stroke-width: 2.5; }
+.g-node.resumed .n { fill: var(--accent); font-weight: 600; }
+
+/* calls: call tree and waterfall */
+svg.calls { width: 100%; display: block; }
+.call-row .call-name { font-size: 12px; fill: var(--ink); font-family: var(--mono); }
+.call-row.k-turn .call-name { font-weight: 600; }
+.call-row .call-note { font-size: 10.5px; fill: var(--dim); }
+.call-row .call-bar { fill: var(--idle-line); }
+.call-row.finished .call-bar { fill: var(--finished); }
+.call-row.running .call-bar { fill: var(--running); }
+.call-row.waiting .call-bar { fill: var(--waiting); }
+.call-row.retrying .call-bar { fill: var(--retrying); }
+.call-row.failed .call-bar { fill: var(--failed); }
+.call-row.comp .call-bar { fill: var(--accent); }
+.call-row.k-agent .call-bar { stroke: var(--ink); stroke-width: 1; }
+.call-row.clickable { cursor: pointer; }
+.call-row.clickable:hover .call-name { text-decoration: underline; }
+.drawer-calls { margin-top: 6px; }

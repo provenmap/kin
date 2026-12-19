@@ -140,10 +140,11 @@ function renderWfList() {
 }
 
 async function loadWorkflow(id, live) {
-  let data, events;
+  let data, events, moves;
   try {
-    [data, events] = await Promise.all([api(`api/workflows/${encodeURIComponent(id)}`),
-      api(`api/workflows/${encodeURIComponent(id)}/events`).catch(() => [])]);
+    [data, events, moves] = await Promise.all([api(`api/workflows/${encodeURIComponent(id)}`),
+      api(`api/workflows/${encodeURIComponent(id)}/events`).catch(() => []),
+      api(`api/failover?workflow=${encodeURIComponent(id)}`).catch(() => [])]);
   } catch (e) { console.warn(e); return; }
   if (wf.selectedWf !== id) return;
   wf.wfData = data;
@@ -166,7 +167,7 @@ async function loadWorkflow(id, live) {
     $('#wf-meta').after(el('button', { id: 'wf-parent', class: 'link', type: 'button', text: `back to ${parent[1]}`,
       onclick: () => selectWorkflow(parent[1]) }));
   }
-  wf.wfExtra = extraFrom(id, s, events);
+  wf.wfExtra = extraFrom(id, s, events, moves);
   const fail = $('#wf-failure');
   fail.hidden = !s.failure;
   fail.textContent = s.failure ? `${s.failureKind}: ${s.failure}` : '';
@@ -176,9 +177,22 @@ async function loadWorkflow(id, live) {
 }
 
 /** Who holds each task node and which plan each plan node runs, read from the workflow's own events. */
-function extraFrom(id, s, events) {
-  const extra = { holders: {}, plans: {} };
+function extraFrom(id, s, events, moves = []) {
+  const extra = { holders: {}, plans: {}, resumed: {} };
   const nodeOf = Object.fromEntries((s.steps || []).map((x) => [x.stepKey, x.nodeId]));
+  // A step that was under way when the instance moved node resumed on the new node, without being started again.
+  for (const m of moves) {
+    const t = new Date(m.at).getTime();
+    const open = new Map();
+    for (const e of events) {
+      if (new Date(e.at).getTime() > t) break;
+      if (e.type === 'StepStarted') open.set(e.stepKey, e);
+      if (e.type === 'StepFinished' || e.type === 'StepFailed' || e.type === 'StepCompensated') open.delete(e.stepKey);
+    }
+    for (const stepKey of open.keys()) {
+      if (nodeOf[stepKey]) extra.resumed[nodeOf[stepKey]] = { at: m.at, from: m.from, to: m.to };
+    }
+  }
   for (const e of events) {
     const nodeId = nodeOf[e.stepKey];
     if (!nodeId) continue;
@@ -451,7 +465,8 @@ function drawGraph(spec, s, svg = $('#wf-graph'), extra = wf.wfExtra, inlineOf =
     const nodeStep = inlineOf ? null : stepOfNode(n.id);
     const picked = !inlineOf && nodeStep && nodeStep === wf.step;
     const clickable = inlineOf || nodeStep;
-    const g = sv('g', { class: `g-node ${states[n.id]}${clickable ? ' clickable' : ''}${picked ? ' selected' : ''}`,
+    const resumed = !inlineOf && extra.resumed ? extra.resumed[n.id] : null;
+    const g = sv('g', { class: `g-node ${states[n.id]}${clickable ? ' clickable' : ''}${picked ? ' selected' : ''}${resumed ? ' resumed' : ''}`,
       transform: `translate(${p.x},${p.y})`, 'data-node': n.id });
     if (inlineOf) g.addEventListener('click', () => go('workflows', inlineOf));
     else if (nodeStep) g.addEventListener('click', () => openStep(nodeStep));
@@ -466,9 +481,10 @@ function drawGraph(spec, s, svg = $('#wf-graph'), extra = wf.wfExtra, inlineOf =
       : `plan v${plan.version} · ${wf.expanded.has(n.id) && !inlineOf ? 'shown below' : 'details ▸'}`;
     const id = sv('text', { x: W - 8, y: 15, class: 'n', 'text-anchor': 'end' });
     const attempts = (s.steps || []).filter((x) => x.nodeId === n.id).reduce((m, x) => Math.max(m, x.attempt || 0), 0);
-    id.textContent = attempts > 1 ? `try ${attempts}` : '';
+    id.textContent = resumed ? '↻ resumed' : attempts > 1 ? `try ${attempts}` : '';
     const title = sv('title');
-    title.textContent = `${n.id} (${n.type}) — ${states[n.id]}`;
+    title.textContent = `${n.id} (${n.type}) — ${states[n.id]}`
+      + (resumed ? `\nUnder way when ${shortNode(resumed.from)} stopped; resumed on ${shortNode(resumed.to)} at ${time(resumed.at)}` : '');
     g.append(t, name, id, title);
     nodeLayer.append(g);
   }

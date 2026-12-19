@@ -124,7 +124,7 @@ class DevViewerTest {
         assertThat(page.statusCode()).isEqualTo(200);
         assertThat(page.body()).contains("dev viewer");
         assertThat(get("app.js").body()).contains("startRouter");
-        for (String module : List.of("ui", "router", "floor", "workmap", "costs", "workflow", "timeline", "drawer", "session", "participants", "replay")) {
+        for (String module : List.of("ui", "router", "floor", "workmap", "costs", "workflow", "timeline", "drawer", "session", "participants", "replay", "calls")) {
             HttpResponse<String> js = get("js/" + module + ".js");
             assertThat(js.statusCode()).as(module).isEqualTo(200);
             assertThat(js.headers().firstValue("Content-Type").orElse("")).contains("javascript");
@@ -197,6 +197,26 @@ class DevViewerTest {
         assertThat(agents.path("agents").get(0).path("tokensToday").asLong()).isGreaterThan(0);
         assertThat(agents.path("agents").get(0).path("paused").asBoolean()).isFalse();
 
+        // Phase 4: a turn's calls, failover, and the scenario panel's endpoints.
+        String turnId = getJson("api/sessions/greeter/v-1/events").get(0).path("turnId").asText();
+        JsonNode calls = getJson("api/sessions/greeter/v-1/turns/" + java.net.URLEncoder.encode(turnId, java.nio.charset.StandardCharsets.UTF_8) + "/calls");
+        assertThat(calls.path("agentType").asText()).isEqualTo("greeter");
+        assertThat(calls.path("status").asText()).isEqualTo("completed");
+        assertThat(calls.path("items").get(0).path("kind").asText()).isEqualTo("model");
+        JsonNode failover = getJson("api/failover");
+        assertThat(failover.path("moved").asInt()).isZero();
+        assertThat(failover.path("stepsRedone").asInt()).isZero();
+        assertThat(getJson("api/failover?workflow=hello-1").size()).isZero();
+        assertThat(getJson("api/demo/traffic").path("perMinute").asDouble()).isEqualTo(-1);
+        assertThat(post("api/demo/traffic", "{\"perMinute\":10}").statusCode()).isEqualTo(501);
+        assertThat(getJson("api/demo/scenarios").toString()).contains("out-of-budget", "replay");
+        assertThat(post("api/demo/scenario", "{\"name\":\"nope\"}").statusCode()).isEqualTo(404);
+        HttpResponse<String> budget = post("api/demo/scenario", "{\"name\":\"out-of-budget\"}");
+        assertThat(budget.body()).contains("greeter's daily budget is now");
+        assertThat(getJson("api/agents").path("agents").get(0).path("dailySpendBudget").asText()).isEqualTo(DevViewer.DEMO_DAILY_SPEND);
+        assertThat(post("api/demo/scenario", "{\"name\":\"restore-budget\"}").body()).contains("policy budget is removed");
+        assertThat(getJson("api/agents").path("agents").get(0).path("dailySpendBudget").isNull()).isTrue();
+
         HttpResponse<String> replay = http.send(HttpRequest.newBuilder(URI.create(base + "api/replays"))
                 .POST(HttpRequest.BodyPublishers.ofString("{\"target\":\"session\",\"agentType\":\"greeter\",\"sessionId\":\"v-1\",\"mode\":\"step\"}"))
                 .build(), HttpResponse.BodyHandlers.ofString());
@@ -215,5 +235,10 @@ class DevViewerTest {
         assertThat(streamed).anyMatch(s -> s.contains("TurnCompleted"));
         assertThat(streamed).anyMatch(s -> s.contains("StepStarted"));
         assertThat(getJson("api/recent").size()).isGreaterThan(3);
+    }
+
+    private HttpResponse<String> post(String path, String body) throws Exception {
+        return http.send(HttpRequest.newBuilder(URI.create(base + path)).POST(HttpRequest.BodyPublishers.ofString(body)).build(),
+                HttpResponse.BodyHandlers.ofString());
     }
 }
