@@ -276,7 +276,7 @@ final class ConsoleOps extends AllDirectives {
     CompletionStage<JsonNode> participants(Principal p) {
         api.gov.policy(p);
         var svc = api.runtime.services();
-        Policy policy = svc.policy.current();
+        Policy policy = api.gov.policyInForce();
         var regs = api.runtime.directory().find(null, null).toCompletableFuture();
         var robots = api.runtime.robots().all().toCompletableFuture().exceptionally(e -> List.of());
         var tasks = api.runtime.tasks().pending(null).toCompletableFuture().exceptionally(e -> List.of());

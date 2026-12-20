@@ -118,6 +118,7 @@ class GovernanceTest {
             return g.call(req, listener);
         };
         DurableAgents.Builder b = DurableAgents.builder(kit.system())
+                .extension(Governance.extension())
                 .modelGateway(router)
                 .payloadStore(new InMemoryPayloadStore())
                 .tools(new ToolRegistry().register(new Fn("refund", false)).register(new Fn("lookup", true))
@@ -140,7 +141,7 @@ class GovernanceTest {
         b.agent(def("stepper").build());
         b.agent(def("payer").tool("refund", ApprovalRule.above("args.amount > 50", "finance")).build());
         runtime = b.start();
-        gov = runtime.governance();
+        gov = Governance.of(runtime);
         assertThat(await(runtime.workflows().publish(Json.parse("""
                 {"schemaVersion":"1","id":"gov-wait","start":"wait","nodes":[
                   {"id":"wait","type":"event","event":"gov-never","correlation":"instance.id","next":"done"},
@@ -470,21 +471,49 @@ class GovernanceTest {
                     java.util.stream.StreamSupport.stream(Cluster.get(n.system()).state().getMembers().spliterator(), false)
                             .filter(m -> m.status() == MemberStatus.up()).count() == 3));
             List<DurableAgents> runtimes = nodes.stream().map(n -> DurableAgents.builder(n.system())
+                    .extension(Governance.extension())
                     .modelGateway(new ScriptedModelGateway(r -> reply(r, "ok")))
                     .agent(def("clustered").tool("refund", ApprovalRule.always("ops")).build())
                     .start()).toList();
-            Governance.Outcome o = await(runtimes.get(0).governance().changePolicy(ADMIN,
+            Governance.Outcome o = await(Governance.of(runtimes.get(0)).changePolicy(ADMIN,
                     List.of(new PolicyChange.SetAutonomy("clustered", Autonomy.FULL)), -1, "trusted now"));
             assertThat(o.done()).as(o.message()).isTrue();
             waitUntil(Duration.ofSeconds(10), () -> runtimes.stream().allMatch(rt ->
-                    rt.services().policy.current().autonomyOf("clustered") == Autonomy.FULL));
+                    Governance.of(rt).policyInForce().autonomyOf("clustered") == Autonomy.FULL));
             for (DurableAgents rt : runtimes) {
                 assertThat(rt.services().approvals.ruleFor("clustered", "refund", ApprovalRule.always("ops")).mode())
                         .isEqualTo(io.durableagents.approval.ApprovalMode.NEVER_ASK);
             }
             // A node that starts later reads the current policy.
-            assertThat(Policy.diff(runtimes.get(1).services().policy.current(), runtimes.get(2).services().policy.current()))
+            assertThat(Policy.diff(Governance.of(runtimes.get(1)).policyInForce(), Governance.of(runtimes.get(2)).policyInForce()))
                     .isEmpty();
+        } finally {
+            for (int i = nodes.size() - 1; i >= 0; i--) nodes.get(i).shutdownTestKit();
+        }
+    }
+
+    @Test
+    void aNodeWithoutGovernanceIsReportedByEveryOtherNode() {
+        var config = ConfigFactory.parseString("""
+                pekko.cluster.min-nr-of-members = 1
+                pekko.actor.testkit.typed.system-shutdown-default = 30s
+                pekko.actor.testkit.typed.throw-on-shutdown-timeout = off
+                """).withFallback(TestSupport.config());
+        List<ActorTestKit> nodes = List.of(ActorTestKit.create("mixed", config), ActorTestKit.create("mixed", config));
+        try {
+            var seed = Cluster.get(nodes.get(0).system()).selfMember().address();
+            for (ActorTestKit n : nodes) Cluster.get(n.system()).manager().tell(Join.create(seed));
+            waitUntil(Duration.ofSeconds(20), () -> nodes.stream().allMatch(n ->
+                    java.util.stream.StreamSupport.stream(Cluster.get(n.system()).state().getMembers().spliterator(), false)
+                            .filter(m -> m.status() == MemberStatus.up()).count() == 2));
+            DurableAgents with = DurableAgents.builder(nodes.get(0).system()).extension(Governance.extension())
+                    .modelGateway(new ScriptedModelGateway(r -> reply(r, "ok"))).start();
+            DurableAgents without = DurableAgents.builder(nodes.get(1).system())
+                    .modelGateway(new ScriptedModelGateway(r -> reply(r, "ok"))).start();
+            waitUntil(Duration.ofSeconds(15), () -> !with.extensionDifferences().isEmpty() && !without.extensionDifferences().isEmpty());
+            assertThat(with.extensionDifferences().values()).containsExactly(List.of());
+            assertThat(without.extensionDifferences().values())
+                    .containsExactly(List.of(io.durableagents.governance.GovernanceExtension.class.getName()));
         } finally {
             for (int i = nodes.size() - 1; i >= 0; i--) nodes.get(i).shutdownTestKit();
         }

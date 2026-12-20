@@ -143,6 +143,8 @@ public final class Console extends AllDirectives {
         private int maxInstances = 5000;
 
         private Builder(DurableAgents runtime, ConsoleAuth auth) {
+            // The console is built on the governance module; fail here, with what to do, if it is missing.
+            io.durableagents.governance.Governance.of(runtime);
             this.runtime = runtime;
             this.auth = auth;
         }

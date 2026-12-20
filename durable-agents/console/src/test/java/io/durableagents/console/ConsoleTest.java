@@ -10,6 +10,7 @@ import io.durableagents.approval.ApprovalRule;
 import io.durableagents.console.ConsoleAuth.DevUser;
 import io.durableagents.governance.AuditQuery;
 import io.durableagents.governance.ConsoleRole;
+import io.durableagents.governance.Governance;
 import io.durableagents.governance.Principal;
 import io.durableagents.governance.RoleGrant;
 import io.durableagents.governance.Scope;
@@ -91,6 +92,7 @@ class ConsoleTest {
                     Map.of("orderId", words[1], "amount", Double.parseDouble(words[2])));
         });
         runtime = DurableAgents.builder(kit.system())
+                .extension(Governance.extension())
                 .modelGateway(model)
                 .tools(new ToolRegistry().registerAnnotated(new Shop()))
                 .approvalPolicy(new ApprovalPolicy() {
@@ -258,9 +260,9 @@ class ConsoleTest {
 
         // Every decision is in the audit log with who made it; refusals too.
         Principal auditor = Principal.of("auditor", RoleGrant.of(ConsoleRole.ADMIN));
-        waitUntil(() -> runtime.governance().audit(auditor, AuditQuery.lastDays(1)).toCompletableFuture().join().stream()
+        waitUntil(() -> Governance.of(runtime).audit(auditor, AuditQuery.lastDays(1)).toCompletableFuture().join().stream()
                 .filter(e -> e.action().equals("DECIDE_TASK")).count() >= 4);
-        var entries = runtime.governance().audit(auditor, AuditQuery.lastDays(1)).toCompletableFuture().join();
+        var entries = Governance.of(runtime).audit(auditor, AuditQuery.lastDays(1)).toCompletableFuture().join();
         assertThat(entries).anyMatch(e -> e.by().equals("finn") && e.action().equals("DECIDE_TASK") && e.outcome().equals("DONE"));
         assertThat(entries).anyMatch(e -> e.by().equals("sam") && e.outcome().equals("REFUSED"));
         assertThat(entries).anyMatch(e -> e.by().equals("ana") && e.reason().contains("Above what we refund"));
@@ -381,14 +383,14 @@ class ConsoleTest {
 
             // Both policy changes are audited with their reasons.
             Principal auditor = Principal.of("auditor", RoleGrant.of(ConsoleRole.ADMIN));
-            var entries = runtime.governance().audit(auditor, AuditQuery.lastDays(1)).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            var entries = Governance.of(runtime).audit(auditor, AuditQuery.lastDays(1)).toCompletableFuture().get(5, TimeUnit.SECONDS);
             assertThat(entries).anyMatch(e -> e.action().equals("CHANGE_POLICY") && e.reason().contains("New refund flow"));
             assertThat(entries).anyMatch(e -> e.action().equals("REVERT_POLICY") && e.reason().equals("Too many asks"));
         } finally {
             // Leave the agent running, the policy as it was and no approvals behind for the other test.
             runtime.agents().resume("refunder", "test").toCompletableFuture().get(5, TimeUnit.SECONDS);
-            if (runtime.services().policy.current().autonomyOf("refunder") != io.durableagents.governance.Autonomy.LIMITED) {
-                runtime.governance().changePolicy(Principal.of("ana", RoleGrant.of(ConsoleRole.ADMIN)),
+            if (Governance.of(runtime).policyInForce().autonomyOf("refunder") != io.durableagents.governance.Autonomy.LIMITED) {
+                Governance.of(runtime).changePolicy(Principal.of("ana", RoleGrant.of(ConsoleRole.ADMIN)),
                         List.of(new io.durableagents.governance.PolicyChange.SetAutonomy("refunder", null)), -1, "Test over")
                         .toCompletableFuture().get(5, TimeUnit.SECONDS);
             }
@@ -533,7 +535,7 @@ class ConsoleTest {
     }
 
     static String autonomy() {
-        return runtime.services().policy.current().autonomyOf("refunder").name();
+        return Governance.of(runtime).policyInForce().autonomyOf("refunder").name();
     }
 
     @Test
@@ -588,7 +590,7 @@ class ConsoleTest {
             assertThat(list.toString()).contains("WITHDRAWN").contains("APPLIED");
         } finally {
             if (!autonomy().equals("LIMITED")) {
-                runtime.governance().changePolicy(Principal.of("ana", RoleGrant.of(ConsoleRole.ADMIN)),
+                Governance.of(runtime).changePolicy(Principal.of("ana", RoleGrant.of(ConsoleRole.ADMIN)),
                         List.of(new io.durableagents.governance.PolicyChange.SetAutonomy("refunder", null)), -1, "Test over")
                         .toCompletableFuture().get(5, TimeUnit.SECONDS);
             }

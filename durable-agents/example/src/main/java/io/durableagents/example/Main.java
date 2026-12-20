@@ -42,6 +42,7 @@ import io.durableagents.console.Console;
 import io.durableagents.console.ConsoleAuth;
 import io.durableagents.console.ConsoleAuth.DevUser;
 import io.durableagents.governance.ConsoleRole;
+import io.durableagents.governance.Governance;
 import io.durableagents.governance.RoleGrant;
 import io.durableagents.governance.Scope;
 import io.durableagents.viewer.DevViewer;
@@ -320,6 +321,8 @@ public final class Main {
 
         String model = modelName();
         DurableAgents runtime = DurableAgents.builder(system)
+                // The live policy, roles and audit log that the console works through.
+                .extension(Governance.extension())
                 .modelGateway(modelGateway())
                 // Demo prices for the built-in model, so the timeline shows costs. Real models: set your provider's prices.
                 .prices(PriceTable.free().price("demo", "0.15", "0.60").price("demo-v2", "0.10", "0.40"))

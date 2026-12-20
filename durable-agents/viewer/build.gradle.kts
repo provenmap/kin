@@ -4,6 +4,9 @@ base { archivesName.set("durable-agents-viewer") }
 
 dependencies {
     api(project(":durable-agents-core"))
+    // Only for the demo scenario that changes a budget; the viewer works without governance installed.
+    compileOnly(project(":durable-agents-governance"))
+    testImplementation(project(":durable-agents-governance"))
     api(libs.pekko.http)
 
     testImplementation(platform(libs.junit.bom))

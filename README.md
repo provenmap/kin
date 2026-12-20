@@ -104,7 +104,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 ./gradlew test
 ```
 
-155 tests. The Postgres tests start their own embedded Postgres. Add `--rerun` to run them again when nothing has changed.
+156 tests. The Postgres tests start their own embedded Postgres. Add `--rerun` to run them again when nothing has changed.
 
 | Module | Tests | Covers |
 | --- | --- | --- |
@@ -115,11 +115,13 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 | core: TriggerTest | 5 | An event published twice starts one workflow, an event starts a session, schedules on time with a test clock, missed runs run once or skipped and never fired twice, cron |
 | core: RobotTest | 5 | A task done only when the robot reports done, a fault moves the task to another robot and the work is recorded once, commands queued while offline then sent or expired, a thousand position reports write nothing to the journal, stale state after a restart |
 | core: PlanNodeTest | 7 | A plan recorded once and resumed after a crash without asking the planner again, a plan that breaks the rules sent back then failed, the engine's approval before a refund, compensation of steps a plan ran, re-planning only the remaining work, plan approval with an edited plan checked again, replay reporting the plan difference |
-| core: SerializationTest | 6 | Commands and state that cross nodes keep their null fields null |
+| core: SerializationTest | 5 | Commands and state that cross nodes keep their null fields null |
 | core: AgentCallTest | 13 | Agents calling agents: answers, several calls at once, timeouts, loops and depth, handoff, starting without waiting, picking by capability, spend caps, approval first, a crash during a call |
-| core: SkillsTest | 22 | Skills, profiles and their merge rules, hooks at every point, settings from the policy, on-demand loading, and a skill read from a folder running in an agent with the test kit comparing recorded calls |
+| core: SkillsTest | 20 | Skills, profiles and their merge rules, hooks at every point, settings set in code, on-demand loading, and a skill read from a folder running in an agent with the test kit comparing recorded calls |
 | core: SkillFolderTest | 5 | `SKILL.md` folders from the class path and from disk, skipped scripts and links, every front-matter problem at once, and the skill test kit's scenarios, hooks and problems |
-| core: GovernanceTest | 18 | Roles and scopes on every control, audit entries, reasons, autonomy and revert, stale versions, tool switches, budgets, blocked models, skill settings, rollouts, step retry and skip, paused triggers and robots, a policy change reaching every node of a 3-node cluster |
+| governance: GovernanceTest | 19 | Roles and scopes on every control, audit entries, reasons, autonomy and revert, stale versions, tool switches, budgets, blocked models, skill settings, rollouts, step retry and skip, paused triggers and robots, a policy change reaching every node of a 3-node cluster, and a node without the add-on reported by the other |
+| governance: PolicySkillsTest | 2 | Skill settings and hooks set in the policy reach the next turn |
+| governance: GovernanceSerializationTest | 1 | Policy versions and audit entries survive the journal |
 | console: ConsoleTest | 4 | Sign-in, CSRF, approvals within scope, policy preview, apply and revert, workflows and erasure, second review and scheduled changes |
 | core: ReplayTest | 6 | Step replay with the same and a different model, run replay divergence, replay writes nothing, expressions |
 | postgres | 2 | Full restart on a new actor system recovers a waiting workflow and its human task; payload write, read and erase |
@@ -159,7 +161,7 @@ dependencies {
 }
 ```
 
-The library modules are `core`, `postgres`, `langchain4j`, `mcp`, `grpc`, `viewer` and `console`; `example` is not published. Pekko is a normal dependency, because the API takes Pekko types such as `ActorSystem`. An application that already uses Pekko should import `pekko-bom` so that every Pekko module resolves to one version.
+The library modules are `core`, `governance`, `postgres`, `langchain4j`, `mcp`, `grpc`, `viewer` and `console`; `example` is not published. The console needs `governance`; the viewer works without it. Pekko is a normal dependency, because the API takes Pekko types such as `ActorSystem`. An application that already uses Pekko should import `pekko-bom` so that every Pekko module resolves to one version.
 
 
 ```java
@@ -227,9 +229,15 @@ kit.run(SkillTestKit.scenarios(Path.of("skills/refund-desk/tests"))).assertPasse
 var calls = kit.settings(Json.object().put("limit", 30)).recorded(runtime, "desk", since, List.of(), 200);
 ``` See [agent-skills-plan.md](docs/agent-skills-plan.md) and [agent-calls-plan.md](docs/agent-calls-plan.md) for what is built.
 
-`runtime.governance()` holds the controls people use to run the application. Each one checks the caller's role and scope and writes an audit entry. A policy changed while the cluster runs sets autonomy, approval rules, limits, budgets, tool and model switches, skill settings and rollouts:
+Governance is an add-on module, `durable-agents-governance`. Without it, agents and workflows run exactly as their definitions say, and core still has plain controls with no roles or audit: `agents().pause`, `agents().cancel`, `workflows().retryStep` and `skipStep`, `tasks().reassign`. With it, a policy changed while the cluster runs sets autonomy, approval rules, limits, budgets, tool and model switches, skill settings, rollouts, policy hooks and paused triggers and robots, and every control checks the caller's role and scope and writes an audit entry. The console is built on it. Every node must add it; a node that runs different extensions from the others is logged as an error and listed by `runtime.extensionDifferences()`.
 
 ```java
+DurableAgents runtime = DurableAgents.builder(system)
+        .extension(Governance.extension())          // or Governance.extension(myAuditLog)
+        ...
+        .start();
+Governance governance = Governance.of(runtime);
+
 Principal ola = Principal.of("ola", RoleGrant.of(ConsoleRole.OPERATOR));
 governance.pauseAgent(ola, "returns-assistant", "refund spike");
 governance.retryStep(ola, "return-R-1", stepKey, "carrier API was down");

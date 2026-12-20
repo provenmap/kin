@@ -169,7 +169,7 @@ final class ConsolePolicies extends AllDirectives {
     /** Every agent type the caller may see, with today's numbers. */
     CompletionStage<JsonNode> agents(ConsoleApi.Caller c) {
         Principal p = c.principal();
-        Policy policy = api.runtime.services().policy.current();
+        Policy policy = api.gov.policyInForce();
         CompletableFuture<Map<String, Integer>> open = openApprovals(c);
         List<CompletableFuture<ObjectNode>> rows = new ArrayList<>();
         for (String type : new java.util.TreeSet<>(api.runtime.registry().types())) {
@@ -241,7 +241,7 @@ final class ConsolePolicies extends AllDirectives {
         if (!api.gov.may(p, ControlAction.VIEW, Target.agent(type))) {
             throw new io.durableagents.governance.NotAllowedException("You may not view agent " + type, true);
         }
-        Policy policy = api.runtime.services().policy.current();
+        Policy policy = api.gov.policyInForce();
         return row(type, policy).thenCombine(openApprovals(c), (r, counts) -> {
             r.put("openApprovals", counts.getOrDefault(type, 0));
             ArrayNode versions = r.putArray("versions");
@@ -387,7 +387,7 @@ final class ConsolePolicies extends AllDirectives {
         for (Member m : Cluster.get(api.runtime.system()).state().getMembers()) {
             if (m.status() != MemberStatus.up() && m.status() != MemberStatus.weaklyUp()) continue;
             String addr = m.address().toString();
-            Long v = addr.equals(self) ? Long.valueOf(api.runtime.services().policy.current().version()) : seen.get(addr);
+            Long v = addr.equals(self) ? Long.valueOf(api.gov.policyInForce().version()) : seen.get(addr);
             ObjectNode n = a.addObject().put("node", addr);
             if (v != null) n.put("version", v);
             n.put("current", v != null ? v >= current : current == 0);

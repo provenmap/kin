@@ -62,6 +62,7 @@ class DevViewerTest {
         long deadline = System.currentTimeMillis() + 10_000;
         while (cluster.selfMember().status() != MemberStatus.up() && System.currentTimeMillis() < deadline) Thread.sleep(25);
         runtime = DurableAgents.builder(kit.system())
+                .extension(io.durableagents.governance.Governance.extension())
                 .modelGateway(new ScriptedModelGateway(r -> reply(r, "Hello " + ScriptedModelGateway.lastUserText(r))))
                 .tools(new ToolRegistry())
                 .agent(AgentDefinition.builder("greeter", "1").prompt("greet", "1", "Greet people.").model("m").build())

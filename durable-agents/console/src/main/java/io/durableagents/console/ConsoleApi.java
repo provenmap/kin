@@ -68,7 +68,7 @@ final class ConsoleApi extends AllDirectives {
     ConsoleApi(Console console) {
         this.console = console;
         this.runtime = console.runtime;
-        this.gov = runtime.governance();
+        this.gov = io.durableagents.governance.Governance.of(runtime);
         this.model = console.model;
         this.journal = new JournalReader(runtime.system());
         this.policies = new ConsolePolicies(this);
@@ -435,7 +435,7 @@ final class ConsoleApi extends AllDirectives {
                 out.put("why", why(d, agentType));
                 ObjectNode effects = out.putObject("effects");
                 effects(t, d, effects);
-                if (agentType != null) out.put("autonomy", runtime.services().policy.current().autonomyOf(agentType).name());
+                if (agentType != null) out.put("autonomy", gov.policyInForce().autonomyOf(agentType).name());
                 boolean show = console.options.showPayloads();
                 out.put("payloadsShown", show);
                 if (show) {

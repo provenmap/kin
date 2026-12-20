@@ -176,13 +176,6 @@ class SkillsTest {
         runtime = b.start();
     }
 
-    static final io.durableagents.governance.Principal ADMIN = io.durableagents.governance.Principal.of("ada",
-            io.durableagents.governance.RoleGrant.of(io.durableagents.governance.ConsoleRole.ADMIN));
-
-    static io.durableagents.governance.Governance.Outcome policy(io.durableagents.governance.PolicyChange c) {
-        return await(runtime.governance().changePolicy(ADMIN, List.of(c), -1, "test"));
-    }
-
     static AgentDefinition.Builder def(String type) {
         return AgentDefinition.builder(type, "1").prompt(type + "-prompt", "1", "You are the " + type + " agent.").model(type);
     }
@@ -371,28 +364,6 @@ class SkillsTest {
     }
 
     @Test
-    void changingASkillSettingInThePolicyChangesTheNextTurnsApprovals() {
-        script("thresholds", r -> hasToolResult(r, "issue_refund") ? reply(r, "refunded")
-                : callTool(r, "", "issue_refund", Map.of("amount", 300)));
-        // 300 is above the default limit of 100: the turn waits for finance.
-        CompletionStage<TurnResult> waiting = runtime.agents().ask("thresholds", "th-1", "refund 300");
-        waitUntil(Duration.ofSeconds(5), () -> await(runtime.tasks().pending("finance")).stream()
-                .anyMatch(t -> t.task().source().contains("thresholds")));
-        assertThat(policy(new io.durableagents.governance.PolicyChange.SetSkillSettings("thresholds", "refunds",
-                Json.object().put("limit", 500))).done()).isTrue();
-        assertThat(await(runtime.agents().ask("thresholds", "th-2", "refund 300")).text()).isEqualTo("refunded");
-        // A value that does not match the skill's settings schema is refused.
-        var bad = policy(new io.durableagents.governance.PolicyChange.SetSkillSettings("thresholds", "refunds",
-                Json.object().put("limit", "lots")));
-        assertThat(bad.done()).isFalse();
-        assertThat(bad.message()).contains("refunds");
-        PendingTask t = await(runtime.tasks().pending("finance")).stream()
-                .filter(x -> x.task().source().contains("thresholds")).findFirst().orElseThrow();
-        await(runtime.tasks().decide(t.task().taskId(), Decision.approve("fin-1")));
-        assertThat(await(waiting).text()).isEqualTo("refunded");
-    }
-
-    @Test
     void aSkillReadFromAFolderRunsInAnAgentAndTheKitComparesANewSettingWithRecordedCalls() {
         script("desk", r -> {
             if (hasToolResult(r, "issue_refund")) return reply(r, "refunded");
@@ -433,26 +404,6 @@ class SkillsTest {
     // ------------------------------------------------------------------------------------------------
     // Hooks
     // ------------------------------------------------------------------------------------------------
-
-    @Test
-    void aDeclarativeHookAddedInThePolicyAppliesWithoutARedeploy() {
-        script("plain", r -> hasToolResult(r, "issue_refund") ? reply(r, toolResult(r, "issue_refund"))
-                : callTool(r, "", "issue_refund", Map.of("amount", 20)));
-        assertThat(await(runtime.agents().ask("plain", "ph-1", "refund")).text()).contains("refunded");
-        DeclarativeHook cap = DeclarativeHook.parse(Json.parse("""
-                {"id":"cap-10","point":"BEFORE_TOOL_CALL","tools":["issue_refund"],"when":"args.amount > 10",
-                 "action":"DENY","message":"Refunds above 10 are paused today"}"""));
-        assertThat(policy(new io.durableagents.governance.PolicyChange.SetHook("plain", cap)).done()).isTrue();
-        assertThat(await(runtime.agents().ask("plain", "ph-2", "refund")).text()).contains("paused today");
-        assertThat(ofType(events("plain", "ph-2"), SessionEvent.HookApplied.class)).extracting(h -> h.hookId())
-                .containsExactly("cap-10");
-        assertThat(policy(new io.durableagents.governance.PolicyChange.RemoveHook("plain", "cap-10")).done()).isTrue();
-        assertThat(await(runtime.agents().ask("plain", "ph-3", "refund")).text()).contains("refunded");
-        // A condition that does not parse is refused.
-        DeclarativeHook broken = DeclarativeHook.parse(Json.parse("""
-                {"id":"broken","point":"BEFORE_TOOL_CALL","when":"args.amount >","action":"DENY"}"""));
-        assertThat(policy(new io.durableagents.governance.PolicyChange.SetHook("plain", broken)).done()).isFalse();
-    }
 
     @Test
     void aBeforeToolCallHookDeniesAndTheModelSeesWhy() {

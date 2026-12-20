@@ -560,9 +560,6 @@ public final class DevViewer extends AllDirectives {
         return a;
     }
 
-    private static final io.durableagents.governance.Principal DEMO = io.durableagents.governance.Principal.of("dev-viewer-demo",
-            io.durableagents.governance.RoleGrant.of(io.durableagents.governance.ConsoleRole.ADMIN));
-
     private CompletionStage<JsonNode> scenario(String body) {
         if (!options.demoMode()) return CompletableFuture.failedFuture(new IllegalStateException("Demo mode is off"));
         String name = Json.parse(body).path("name").asText("");
@@ -572,9 +569,11 @@ public final class DevViewer extends AllDirectives {
                 if (busiest == null) return note("No agent has made a model call yet");
                 io.durableagents.agent.Budget b = "restore-budget".equals(name) ? null
                         : io.durableagents.agent.Budget.unlimited().perDay(0, DEMO_DAILY_SPEND);
-                return runtime.governance().changePolicy(DEMO,
-                                List.of(new io.durableagents.governance.PolicyChange.SetBudget(busiest, b)), -1,
-                                "Dev viewer scenario: " + name)
+                if (!GovernanceDemo.installed(runtime)) {
+                    return note("This scenario changes the policy, so it needs the governance module: add "
+                            + ".extension(Governance.extension()) to the runtime's builder");
+                }
+                return GovernanceDemo.setBudget(runtime, busiest, b, "Dev viewer scenario: " + name)
                         .thenApply(o -> (JsonNode) Json.object().put("note", (o.done()
                                 ? ("out-of-budget".equals(name) ? busiest + "'s daily budget is now " + DEMO_DAILY_SPEND
                                         : busiest + "'s policy budget is removed")

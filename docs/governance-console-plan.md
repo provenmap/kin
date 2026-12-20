@@ -1,7 +1,8 @@
 # Governance console: plan
 
 Status: phase 0 (core) built 2026-12-19; phases 1 to 4 built 2026-12-20, except the usability session and the Playwright suite (see phase 4). Where the build differs from this plan:
-- The controls are a Java API, `runtime.governance()`. Each method takes a `Principal`, checks its role and scope, requires a reason where the action needs one, and writes an audit entry. The HTTP API and `ConsoleAuth` come with the console module in phase 1.
+- Changed 2026-12-20: governance is an add-on module, `durable-agents-governance`, added with `DurableAgents.builder(system).extension(Governance.extension())` and reached with `Governance.of(runtime)`. Core has a small extension point (`RuntimeExtension`, and `RuntimeOverrides` for the settings the runtime reads while running) and keeps plain controls without roles or audit. The package names did not change, so stored policy versions and audit entries still load. Each node says which extensions it runs, and a node that hears a different list logs an error and puts `ExtensionsDiffer` on the activity feed; it does not refuse to start.
+- The controls are a Java API, `Governance.of(runtime)`. Each method takes a `Principal`, checks its role and scope, requires a reason where the action needs one, and writes an audit entry. The HTTP API and `ConsoleAuth` come with the console module in phase 1.
 - The policy cache gets each new version over a cluster topic, the same way the agent control cache does, and loads the current policy at start. It does not use Distributed Data.
 - The audit log is an `AuditLog` interface. The default keeps one journal entity per day, so it is as durable as the journal and needs no extra table. A search covers at most 92 days.
 - Autonomy applies to tool calls only, not to calls to other agents. A rule the policy sets for a tool takes precedence over the autonomy level. The application's own `ApprovalPolicy` sees the result and can only make it stricter.

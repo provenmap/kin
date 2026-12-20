@@ -87,7 +87,7 @@ public final class Triggers {
 
     private CompletionStage<?> fire(Trigger t, JsonNode ctx, String defaultId, JsonNode defaultInput, String turnId,
                                     boolean evenIfPaused) {
-        if (!evenIfPaused && svc.policy.current().triggerPaused(t.name())) {
+        if (!evenIfPaused && svc.overrides.triggerPaused(t.name())) {
             svc.activity.publish("trigger", t.name(), "TriggerSkipped", Json.object().put("reason", "paused"));
             return CompletableFuture.completedFuture(null);
         }

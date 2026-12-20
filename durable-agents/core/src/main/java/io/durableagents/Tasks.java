@@ -69,6 +69,23 @@ public final class Tasks {
                 .ask(TaskEntity.Get::new, svc.askTimeout);
     }
 
+    /**
+     * Moves an open task to a person ({@code to}), or back to a role's inbox ({@code role}, or the task's own role
+     * when both are null). A task given to an agent or robot is moved by retrying its workflow step instead.
+     */
+    public CompletionStage<DecisionResult> reassign(String taskId, String role, ParticipantId to) {
+        return get(taskId).thenApply(st -> {
+            if (st.task() == null || !st.open()) return new DecisionResult(false, "Task " + taskId + " is not open");
+            if (to != null && to.kind() != ParticipantId.Kind.PERSON) {
+                return new DecisionResult(false, "Tasks can be reassigned to people only");
+            }
+            svc.sharding().entityRefFor(TaskEntity.TYPE_KEY, taskId)
+                    .tell(new TaskEntity.Reassign(role, to, st.task().deadline()));
+            return new DecisionResult(true, "Task " + taskId + " moved to "
+                    + (to != null ? to : "the " + (role != null ? role : st.task().role()) + " inbox"));
+        });
+    }
+
     private CompletionStage<List<HumanTask>> inbox(String inboxId) {
         return svc.sharding().entityRefFor(TaskInboxEntity.TYPE_KEY, inboxId)
                 .<TaskInboxEntity.OpenTasks>ask(TaskInboxEntity.List_::new, svc.askTimeout)

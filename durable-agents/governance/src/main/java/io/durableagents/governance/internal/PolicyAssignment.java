@@ -15,16 +15,16 @@ import java.util.Set;
 public final class PolicyAssignment implements AssignmentPolicy {
 
     private final AssignmentPolicy app;
-    private final PolicyCache cache;
+    private final java.util.function.Supplier<io.durableagents.governance.Policy> cache;
 
-    public PolicyAssignment(AssignmentPolicy app, PolicyCache cache) {
+    public PolicyAssignment(AssignmentPolicy app, java.util.function.Supplier<io.durableagents.governance.Policy> cache) {
         this.app = app == null ? AssignmentPolicy.AS_DECLARED : app;
         this.cache = cache;
     }
 
     @Override
     public Set<ParticipantId.Kind> allowedKinds(String workflowId, String nodeId, JsonNode input) {
-        List<String> kinds = cache.current().assignmentOf(workflowId, nodeId);
+        List<String> kinds = cache.get().assignmentOf(workflowId, nodeId);
         if (kinds == null) return app.allowedKinds(workflowId, nodeId, input);
         Set<ParticipantId.Kind> out = EnumSet.noneOf(ParticipantId.Kind.class);
         for (String k : kinds) out.add(ParticipantId.Kind.of(k));

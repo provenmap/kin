@@ -59,7 +59,7 @@ public record PolicyPreview(Instant since, int sessionsRead, boolean complete, L
 
     static final String SESSION_PREFIX = AgentSessionEntity.TYPE_KEY.name() + "|";
 
-    static CompletionStage<PolicyPreview> of(Services svc, JournalReader journal, Policy now, Policy after,
+    static CompletionStage<PolicyPreview> of(Services svc, PolicyApprovals pa, JournalReader journal, Policy now, Policy after,
                                              Set<String> agentTypes, Instant since, Collection<String> knownSessions,
                                              int maxSessions) {
         return journal.persistenceIds(maxSessions * 8).thenCompose(ids -> {
@@ -81,7 +81,7 @@ public record PolicyPreview(Instant since, int sessionsRead, boolean complete, L
                 fs.forEach(f -> calls.addAll(f.join()));
                 List<String> refs = calls.stream().map(Call::argsRef).filter(r -> r != null).distinct().toList();
                 return svc.payloads.getAll(refs).thenApply(args -> new PolicyPreview(since, read.size(), complete,
-                        agentTypes.stream().sorted().map(t -> agent(svc, now, after, t, calls, args)).toList()));
+                        agentTypes.stream().sorted().map(t -> agent(svc, pa, now, after, t, calls, args)).toList()));
             });
         });
     }
@@ -112,7 +112,7 @@ public record PolicyPreview(Instant since, int sessionsRead, boolean complete, L
         return out;
     }
 
-    private static AgentPreview agent(Services svc, Policy now, Policy after, String type, List<Call> all,
+    private static AgentPreview agent(Services svc, PolicyApprovals pa, Policy now, Policy after, String type, List<Call> all,
                                       Map<String, JsonNode> args) {
         int calls = 0, askedNow = 0, askedAfter = 0, offAfter = 0, actually = 0;
         EnumMap<Autonomy, Integer> byLevel = new EnumMap<>(Autonomy.class);
@@ -129,14 +129,14 @@ public record PolicyPreview(Instant since, int sessionsRead, boolean complete, L
             JsonNode a = args.get(c.argsRef());
             calls++;
             if (c.asked()) actually++;
-            String before = outcome(svc, now, def, grant, a);
-            String later = outcome(svc, after, def, grant, a);
+            String before = outcome(svc, pa, now, def, grant, a);
+            String later = outcome(svc, pa, after, def, grant, a);
             if (!before.equals("runs")) askedNow++;
             if (later.equals("off")) offAfter++;
             else if (!later.equals("runs")) askedAfter++;
             for (Autonomy level : Autonomy.values()) {
                 Policy p = new PolicyChange.SetAutonomy(type, level).apply(after);
-                String o = outcome(svc, p, def, grant, a);
+                String o = outcome(svc, pa, p, def, grant, a);
                 if (!o.equals("runs") && !o.equals("off")) byLevel.merge(level, 1, Integer::sum);
             }
             if (!before.equals(later) && examples.size() < 5) {
@@ -157,10 +157,10 @@ public record PolicyPreview(Instant since, int sessionsRead, boolean complete, L
         return null;
     }
 
-    private static String outcome(Services svc, Policy p, AgentDefinition def, ToolGrant grant, JsonNode args) {
+    private static String outcome(Services svc, PolicyApprovals pa, Policy p, AgentDefinition def, ToolGrant grant, JsonNode args) {
         if (p.switchOf(def.type(), grant.tool()) == ToolSwitch.OFF) return "off";
         ApprovalRule declared = grant.approval() == null ? ApprovalRule.never() : grant.approval();
-        ApprovalRule rule = ((PolicyApprovals) svc.approvals).ruleFor(p, def.type(), grant.tool(), declared);
+        ApprovalRule rule = pa.ruleFor(p, def.type(), grant.tool(), declared);
         return switch (rule.mode()) {
             case NEVER_ASK -> "runs";
             case ALWAYS_ASK -> "asks";
@@ -169,8 +169,8 @@ public record PolicyPreview(Instant since, int sessionsRead, boolean complete, L
                 if (rule.condition() == null || args == null) yield "asks";
                 ObjectNode doc = io.durableagents.json.Json.object();
                 doc.set("args", args);
-                doc.set("limits", ((PolicyApprovals) svc.approvals).limits(p, def.type()));
-                doc.set("settings", svc.skillSettings(def, p));
+                doc.set("limits", pa.limits(p, def.type()));
+                doc.set("settings", svc.skillSettings(def, io.durableagents.governance.internal.PolicyOverrides.view(p)));
                 try {
                     yield svc.expressions.evaluateBoolean(rule.condition(), doc) ? "asks" : "runs";
                 } catch (RuntimeException e) {

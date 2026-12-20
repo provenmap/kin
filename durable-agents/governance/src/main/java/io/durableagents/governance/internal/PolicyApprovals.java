@@ -20,9 +20,9 @@ import io.durableagents.json.Json;
 public final class PolicyApprovals implements ApprovalPolicy {
 
     private final ApprovalPolicy app;
-    private final PolicyCache cache;
+    private final java.util.function.Supplier<Policy> cache;
 
-    public PolicyApprovals(ApprovalPolicy app, PolicyCache cache) {
+    public PolicyApprovals(ApprovalPolicy app, java.util.function.Supplier<Policy> cache) {
         this.app = app == null ? ApprovalPolicy.DECLARED : app;
         this.cache = cache;
     }
@@ -43,7 +43,7 @@ public final class PolicyApprovals implements ApprovalPolicy {
     }
 
     private ApprovalRule decide(String agentType, String toolName, ApprovalRule declared, boolean autonomy) {
-        return decide(cache.current(), agentType, toolName, declared, autonomy);
+        return decide(cache.get(), agentType, toolName, declared, autonomy);
     }
 
     private ApprovalRule decide(Policy p, String agentType, String toolName, ApprovalRule declared, boolean autonomy) {
@@ -80,7 +80,7 @@ public final class PolicyApprovals implements ApprovalPolicy {
 
     @Override
     public JsonNode limits(String agentType) {
-        return limits(cache.current(), agentType);
+        return limits(cache.get(), agentType);
     }
 
     /** The limits under policy {@code p}; for previews. */

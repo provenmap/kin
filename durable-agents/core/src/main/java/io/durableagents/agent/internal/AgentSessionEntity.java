@@ -270,10 +270,10 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
                     c.replyTo());
             return Effect().none();
         }
-        io.durableagents.governance.Rollout rollout = svc.policy.current().rolloutOf(agentType);
+        String rolledOut = svc.overrides.versionFor(agentType, sessionId);
         String version = c.overrides() != null && c.overrides().agentVersion() != null ? c.overrides().agentVersion()
-                : rollout != null && rollout.covers(sessionId) && svc.agents.get(agentType, rollout.version()).isPresent()
-                ? rollout.version() : svc.control.activeVersion(agentType);
+                : rolledOut != null && svc.agents.get(agentType, rolledOut).isPresent()
+                ? rolledOut : svc.control.activeVersion(agentType);
         AgentDefinition def = version == null ? svc.agents.latest(agentType).orElse(null)
                 : svc.agents.get(agentType, version).orElse(null);
         if (def == null) {
@@ -1777,8 +1777,8 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
 
     private List<AgentHook> hooksFor(AgentDefinition def, HookPoint point) {
         List<AgentHook> out = new ArrayList<>();
-        // Hooks added in the policy while running are the most general, so they come first.
-        for (AgentHook h : svc.policy.current().hooksOf(agentType)) if (h.points().contains(point)) out.add(h);
+        // Hooks added while running (such as in the governance policy) are the most general, so they come first.
+        for (AgentHook h : svc.overrides.hooks(agentType)) if (h.points().contains(point)) out.add(h);
         for (AgentHook h : def.hooks()) if (h.points().contains(point)) out.add(h);
         if (point.runsInnerFirst()) java.util.Collections.reverse(out);
         return out;

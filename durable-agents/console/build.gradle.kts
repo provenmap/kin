@@ -4,6 +4,7 @@ base { archivesName.set("durable-agents-console") }
 
 dependencies {
     api(project(":durable-agents-core"))
+    api(project(":durable-agents-governance"))
     api(libs.pekko.http)
 
     testImplementation(platform(libs.junit.bom))

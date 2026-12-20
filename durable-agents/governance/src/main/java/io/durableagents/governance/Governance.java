@@ -39,12 +39,38 @@ public final class Governance {
 
     private final DurableAgents runtime;
     private final Services svc;
+    private final GovernanceExtension ext;
     private final AuditLog audit;
 
-    public Governance(DurableAgents runtime, AuditLog audit) {
+    Governance(DurableAgents runtime, GovernanceExtension ext, AuditLog audit) {
         this.runtime = runtime;
         this.svc = runtime.services();
+        this.ext = ext;
         this.audit = audit;
+    }
+
+    /**
+     * The extension to add to the runtime's builder, with the audit log kept in the journal (one entity per day):
+     * {@code DurableAgents.builder(system).extension(Governance.extension())}. Every node must add it.
+     */
+    public static GovernanceExtension extension() {
+        return new GovernanceExtension(null);
+    }
+
+    /** The same, with the audit log written somewhere else. */
+    public static GovernanceExtension extension(AuditLog auditLog) {
+        return new GovernanceExtension(auditLog);
+    }
+
+    /** The controls of a runtime started with {@link #extension()}. */
+    public static Governance of(DurableAgents runtime) {
+        return find(runtime).orElseThrow(() -> new IllegalStateException(
+                "Governance is not installed: add .extension(Governance.extension()) to the DurableAgents builder"));
+    }
+
+    /** The controls, or empty when the runtime was started without governance. */
+    public static java.util.Optional<Governance> find(DurableAgents runtime) {
+        return runtime.extension(GovernanceExtension.class).map(GovernanceExtension::governance);
     }
 
     public AuditLog auditLog() {
@@ -55,10 +81,15 @@ public final class Governance {
     // Reading
     // ------------------------------------------------------------------------------------------------
 
+    /** The policy in force on this node, for code; people read it through {@link #policy(Principal)}. */
+    public Policy policyInForce() {
+        return ext.cache().current();
+    }
+
     /** The policy in force on this node. */
     public Policy policy(Principal who) {
         require(who, ControlAction.VIEW, Target.policy());
-        return svc.policy.current();
+        return ext.cache().current();
     }
 
     /** The newest policy versions first, with who changed what and why. */
@@ -187,19 +218,9 @@ public final class Governance {
     public CompletionStage<Outcome> reassignTask(Principal who, String taskId, String role, ParticipantId to,
                                                  String reason) {
         return taskTarget(taskId).thenCompose(target -> act(who, ControlAction.REASSIGN_TASK, target, reason,
-                () -> taskState(taskId), () -> runtime.tasks().get(taskId).thenCompose(st -> {
-                    if (st.task() == null || !st.open()) {
-                        return CompletableFuture.completedFuture(Outcome.of(false, "Task " + taskId + " is not open"));
-                    }
-                    if (to != null && to.kind() != ParticipantId.Kind.PERSON) {
-                        return CompletableFuture.completedFuture(Outcome.of(false, "Tasks can be reassigned to people only"));
-                    }
-                    svc.sharding().entityRefFor(TaskEntity.TYPE_KEY, taskId)
-                            .tell(new TaskEntity.Reassign(role, to, st.task().deadline()));
-                    return runtime.tasks().get(taskId).thenApply(after -> new Outcome(true,
-                            "Task " + taskId + " moved to " + (to != null ? to : "the " + (role != null ? role : st.task().role())
-                                    + " inbox"), Json.toJson(after)));
-                })));
+                () -> taskState(taskId), () -> runtime.tasks().reassign(taskId, role, to).thenCompose(r -> !r.accepted()
+                        ? CompletableFuture.completedFuture(Outcome.of(false, r.message()))
+                        : runtime.tasks().get(taskId).thenApply(after -> new Outcome(true, r.message(), Json.toJson(after))))));
     }
 
     // ------------------------------------------------------------------------------------------------
@@ -310,7 +331,7 @@ public final class Governance {
                 () -> CompletableFuture.completedFuture(policyJson()),
                 () -> policyEntity().<PolicyEntity.Result>ask(r -> new PolicyEntity.Revert(toVersion, expectedVersion,
                         who.id(), reason, r), svc.askTimeout).thenApply(r -> {
-                    if (r.accepted()) svc.policy.put(r.policy());
+                    if (r.accepted()) ext.cache().put(r.policy());
                     return new Outcome(r.accepted(), r.accepted() ? "Policy version " + toVersion + " is in force again as version "
                             + r.policy().version() : r.message(), Json.toJson(r.policy()));
                 }));
@@ -325,13 +346,13 @@ public final class Governance {
     public CompletionStage<PolicyPreview> preview(Principal who, List<PolicyChange> changes, java.time.Duration window,
                                                   java.util.Collection<String> knownSessions, int maxSessions) {
         require(who, ControlAction.VIEW, Target.policy());
-        Policy now = svc.policy.current();
+        Policy now = ext.cache().current();
         Policy after = now;
         for (PolicyChange c : changes) after = c.apply(after);
         // Every agent type the caller may see, so each level's count is there for all of them, not only those changed.
         java.util.Set<String> types = new java.util.TreeSet<>();
         for (String t : svc.agents.types()) if (who.may(ControlAction.VIEW, Target.agent(t))) types.add(t);
-        return PolicyPreview.of(svc, new io.durableagents.replay.JournalReader(runtime.system()), now, after, types,
+        return PolicyPreview.of(svc, ext.approvals(), new io.durableagents.replay.JournalReader(runtime.system()), now, after, types,
                 Instant.now().minus(window), knownSessions, maxSessions);
     }
 
@@ -419,7 +440,7 @@ public final class Governance {
 
     /** True when any of these changes gives agents more room; the console asks for a second person's review. */
     public boolean loosens(List<PolicyChange> changes) {
-        Policy p = svc.policy.current();
+        Policy p = ext.cache().current();
         return changes.stream().anyMatch(c -> c.loosens(p));
     }
 
@@ -427,7 +448,7 @@ public final class Governance {
                                                                  Principal who, String reason) {
         return policyEntity().<PolicyEntity.Result>ask(r -> new PolicyEntity.Change(changes, expected, who.id(), reason, r),
                 svc.askTimeout).thenApply(r -> {
-            if (r.accepted()) svc.policy.put(r.policy());
+            if (r.accepted()) ext.cache().put(r.policy());
             return r;
         });
     }
@@ -569,7 +590,7 @@ public final class Governance {
     }
 
     private JsonNode policyJson() {
-        return Json.toJson(svc.policy.current());
+        return Json.toJson(ext.cache().current());
     }
 
     private CompletionStage<JsonNode> agentStatus(String agentType) {

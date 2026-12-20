@@ -8,6 +8,7 @@ base { archivesName.set("durable-agents-example") }
 
 dependencies {
     implementation(project(":durable-agents-core"))
+    implementation(project(":durable-agents-governance"))
     implementation(project(":durable-agents-postgres"))
     implementation(project(":durable-agents-langchain4j"))
     implementation(project(":durable-agents-mcp"))
