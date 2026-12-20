@@ -1,0 +1,11 @@
+Durable Agents for Apache Pekko
+Copyright 2026 The Durable Agents authors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The durable-agents-console jar bundles a built web front end that includes:
+- Preact, under the MIT License (META-INF/third-party/preact-LICENSE.txt)
+- The Atkinson Hyperlegible typeface by the Braille Institute of America, under the
+  SIL Open Font License 1.1 (META-INF/third-party/atkinson-hyperlegible-OFL.txt)
+
+Other libraries are not bundled. They are declared as dependencies and keep their own licences.

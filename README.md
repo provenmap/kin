@@ -143,6 +143,25 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 
 ### Using the library
 
+The library modules are not on Maven Central yet. To use them from another project on the same machine, install them in the local Maven repository (`~/.m2/repository`):
+
+```bash
+./gradlew publishToMavenLocal
+```
+
+Then add `mavenLocal()` to that project's repositories and depend on the modules you need. Each one brings its own dependencies (Pekko, Jackson and the others) through its POM:
+
+```kotlin
+repositories { mavenLocal(); mavenCentral() }
+dependencies {
+    implementation("io.durableagents:durable-agents-core:0.1.0-SNAPSHOT")
+    implementation("io.durableagents:durable-agents-postgres:0.1.0-SNAPSHOT")   // optional modules as needed
+}
+```
+
+The library modules are `core`, `postgres`, `langchain4j`, `mcp`, `grpc`, `viewer` and `console`; `example` is not published. Pekko is a normal dependency, because the API takes Pekko types such as `ActorSystem`. An application that already uses Pekko should import `pekko-bom` so that every Pekko module resolves to one version.
+
+
 ```java
 DurableAgents runtime = DurableAgents.builder(system)
         .modelGateway(LangChain4jModelGateway.builder().resolver(Models.byPrefix(ollamaUrl, openAiKey)).build())
