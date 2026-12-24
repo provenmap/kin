@@ -2,17 +2,17 @@ package quickstart;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.typesafe.config.ConfigFactory;
-import io.durableagents.DurableAgents;
-import io.durableagents.agent.AgentDefinition;
-import io.durableagents.approval.Decision;
-import io.durableagents.inbox.PendingTask;
-import io.durableagents.json.Json;
-import io.durableagents.postgres.DevPostgres;
-import io.durableagents.postgres.DurableAgentsSchema;
-import io.durableagents.postgres.PostgresPayloadStore;
-import io.durableagents.tool.ToolRegistry;
-import io.durableagents.workflow.PublishResult;
-import io.durableagents.workflow.StartOptions;
+import com.provenmap.durableagents.DurableAgents;
+import com.provenmap.durableagents.agent.AgentDefinition;
+import com.provenmap.durableagents.approval.Decision;
+import com.provenmap.durableagents.inbox.PendingTask;
+import com.provenmap.durableagents.json.Json;
+import com.provenmap.durableagents.postgres.DevPostgres;
+import com.provenmap.durableagents.postgres.DurableAgentsSchema;
+import com.provenmap.durableagents.postgres.PostgresPayloadStore;
+import com.provenmap.durableagents.tool.ToolRegistry;
+import com.provenmap.durableagents.workflow.PublishResult;
+import com.provenmap.durableagents.workflow.StartOptions;
 import org.apache.pekko.actor.typed.ActorSystem;
 import org.apache.pekko.actor.typed.javadsl.Behaviors;
 

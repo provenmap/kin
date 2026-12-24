@@ -1,22 +1,22 @@
 package guides;
 
-import io.durableagents.DurableAgents;
-import io.durableagents.approval.Decision;
-import io.durableagents.inbox.PendingTask;
-import io.durableagents.json.Json;
-import io.durableagents.model.ScriptedModelGateway;
-import io.durableagents.participant.AssignmentPolicy;
-import io.durableagents.participant.Capability;
-import io.durableagents.participant.ParticipantId;
-import io.durableagents.participant.Person;
-import io.durableagents.participant.Presence;
-import io.durableagents.participant.StaticPersonDirectory;
-import io.durableagents.robot.RobotInfo;
-import io.durableagents.robot.SimulatedFleet;
-import io.durableagents.trigger.Trigger;
-import io.durableagents.workflow.ExternalTask;
-import io.durableagents.workflow.WorkflowResult;
-import io.durableagents.workflow.WorkflowStatus;
+import com.provenmap.durableagents.DurableAgents;
+import com.provenmap.durableagents.approval.Decision;
+import com.provenmap.durableagents.inbox.PendingTask;
+import com.provenmap.durableagents.json.Json;
+import com.provenmap.durableagents.model.ScriptedModelGateway;
+import com.provenmap.durableagents.participant.AssignmentPolicy;
+import com.provenmap.durableagents.participant.Capability;
+import com.provenmap.durableagents.participant.ParticipantId;
+import com.provenmap.durableagents.participant.Person;
+import com.provenmap.durableagents.participant.Presence;
+import com.provenmap.durableagents.participant.StaticPersonDirectory;
+import com.provenmap.durableagents.robot.RobotInfo;
+import com.provenmap.durableagents.robot.SimulatedFleet;
+import com.provenmap.durableagents.trigger.Trigger;
+import com.provenmap.durableagents.workflow.ExternalTask;
+import com.provenmap.durableagents.workflow.WorkflowResult;
+import com.provenmap.durableagents.workflow.WorkflowStatus;
 import org.apache.pekko.actor.testkit.typed.javadsl.ActorTestKit;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -137,7 +137,7 @@ class WorkGuideTest {
 
     @Test
     void aRobotTakesATask() throws Exception {
-        await(runtime.workflows().start("shelve", "shelve-1", Json.object(), io.durableagents.workflow.StartOptions.defaults()));
+        await(runtime.workflows().start("shelve", "shelve-1", Json.object(), com.provenmap.durableagents.workflow.StartOptions.defaults()));
         assertThat(await(runtime.workflows().awaitResult("shelve-1", Duration.ofSeconds(10))).status())
                 .isEqualTo(WorkflowStatus.Status.COMPLETED);
     }
@@ -145,7 +145,7 @@ class WorkGuideTest {
     @Test
     void anOutsideSystemReportsBack() throws Exception {
         await(runtime.workflows().start("pickup", "pickup-1", Json.object().put("orderId", "R-7"),
-                io.durableagents.workflow.StartOptions.defaults()));
+                com.provenmap.durableagents.workflow.StartOptions.defaults()));
         for (int i = 0; i < 100 && sent.isEmpty(); i++) Thread.sleep(50);
         String taskId = sent.get(0).taskId();
         // docs:start:external-done

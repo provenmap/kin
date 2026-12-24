@@ -14,7 +14,7 @@ What is left to finish the documentation site and publish it. Checked against th
 | Question | Blocks | Recommendation |
 | --- | --- | --- |
 | Are the commerce kit and site edge node specs in `docs/` private? | Publishing the repository | If they are, publish from a new repository without the old history. They are in commits `ee9e6d2` and `e54f443`, so deleting the files is not enough. Other files in `docs/` also mention the commerce kit; read those too |
-| Which name replaces `io.durableagents`? We do not own `durableagents.io` (answered 2026-12-24) | Maven Central, and going public | Use a name we can prove is ours: a domain we own, or `io.github.<account>`. Recommended: `io.github.<account>` for a personal project, `com.provenmap.durableagents` for a ProvenMap one. Buying `durableagents.io` would avoid the rename, if it is for sale. Decide before the repository is public, because a later change breaks every user's build |
+| Who holds the copyright? `NOTICE` says "The Durable Agents authors" | Publishing the repository | Name ProvenMap's legal entity, now that the package name is ProvenMap's |
 | Where should security reports go? | `SECURITY.md` | GitHub's private vulnerability reporting, so no address has to be published |
 
 ## 1. Commit the site and bring it up to date
@@ -47,34 +47,32 @@ The only mention today is one table row in `operate/console.mdx`.
 
 ## 4. Rename the package
 
-Skip this part if we buy `durableagents.io`. Maven Central checks only the group name, but the Java packages use the same name, so change both together. Do it after part 1, so the site and `main` are renamed once.
+Done on 2026-12-24. The Maven group and the Java packages are `com.provenmap.durableagents`, under a domain ProvenMap owns. The artifact names are still `durable-agents-*`.
 
-- [ ] Change the group and module names in `build.gradle.kts`, and the package in all 278 Java files, with their folders.
-- [ ] Change the places the compiler does not check: `reference.conf`, the `.proto` file, the logging XML files, the output folder in the console's `vite.config.ts`, and the Markdown pages.
-- [ ] Rebuild the console, then run all tests, `apiDocs` and the site build.
-- [ ] Delete data saved by earlier builds. Saved events carry the Java class name, so the renamed library cannot read them.
-
-**Done when** searching the repository for `io.durableagents` and `io/durableagents` finds nothing, and all tests pass.
+- [x] Change the group, the module names, the packages and their folders, and the paths in configuration files and pages.
+- [x] Run all tests, `apiDocs` and the site build: 171 tests passed.
+- [ ] Delete any data saved by earlier builds. Saved events carry the Java class name, so the renamed library cannot read them. The example's database is temporary and needs nothing.
 
 ## 5. Go public
 
-Each step here is visible to others or hard to undo, so each needs a yes first. The first two decisions above, and the rename in part 4, come before any of them.
+Each step here is visible to others or hard to undo, so each needs a yes first. The first two decisions above come before any of them.
 
 - [ ] Add `CONTRIBUTING.md` (a short pointer to the site's page) and `SECURITY.md`. The repository has neither.
 - [ ] Add a workflow that runs the whole test suite and the console's `npm test`. The docs workflow only runs the site's own code.
 - [ ] Create the GitHub repository and push. Check that the docs workflow builds; the deploy step is skipped until the next item.
 - [ ] Set Pages to deploy from GitHub Actions, set the repository variable `PUBLISH_DOCS` to `true`, and run the workflow.
+- [ ] Map the library with ProvenMap, publish its architecture board, and link to the board from the README and the site. Say there that ProvenMap makes the library.
 - [ ] On the live site, check the links, search, images, the Java API pages and "Edit this page". The site may be served under a path such as `/pekko-agents/`, which local builds do not test.
 
 **Done when** the site loads at its public address and a change merged to `main` appears there.
 
 ## 6. With the first release
 
-- [ ] Prove to Maven Central that the group name is ours, then publish `0.1.0`.
+- [ ] Prove to Maven Central that we own `provenmap.com`, then publish `0.1.0`.
 - [ ] Rewrite `get-started/add-to-your-project.md`, which now says to build from source, and the version note in the README.
 - [ ] Keep a copy of the pages for the release with `npx docusaurus docs:version 0.1.0`, and change the label "0.1 (unreleased)" in `docusaurus.config.js`.
 - [ ] Start `CHANGELOG.md`.
 
 ## Order
 
-Finish 1 first by merging `docs-site` into `main`. Parts 2 and 3 need no decisions and can go in either order. Part 4 waits for the new name. Part 5 waits for part 4 and for the answer about the specs.
+Finish 1 first by merging `docs-site` into `main`. Parts 2 and 3 need no decisions and can go in either order. Part 5 waits for the first two answers.

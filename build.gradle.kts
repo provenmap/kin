@@ -3,7 +3,7 @@ plugins {
 }
 
 allprojects {
-    group = "io.durableagents"
+    group = "com.provenmap.durableagents"
     version = "0.1.0-SNAPSHOT"
 }
 
@@ -29,7 +29,7 @@ subprojects {
             attributes(
                 "Implementation-Title" to project.name,
                 "Implementation-Version" to project.version,
-                "Automatic-Module-Name" to "io.durableagents." + project.name.removePrefix("durable-agents-").replace('-', '.'),
+                "Automatic-Module-Name" to "com.provenmap.durableagents." + project.name.removePrefix("durable-agents-").replace('-', '.'),
             )
         }
     }
@@ -104,7 +104,7 @@ tasks.register<Javadoc>("apiDocs") {
     val mains = libraryModules.map { it.extensions.getByType<SourceSetContainer>()["main"] }
     mains.forEach { main ->
         source(main.allJava.matching {
-            exclude("**/internal/**", "io/durableagents/grpc/v1/**")
+            exclude("**/internal/**", "com/provenmap/durableagents/grpc/v1/**")
         })
         classpath += main.output + main.compileClasspath
     }

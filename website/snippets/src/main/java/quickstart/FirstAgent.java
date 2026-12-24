@@ -1,13 +1,13 @@
 package quickstart;
 
 import com.typesafe.config.ConfigFactory;
-import io.durableagents.DurableAgents;
-import io.durableagents.agent.AgentDefinition;
-import io.durableagents.agent.TurnResult;
-import io.durableagents.postgres.DevPostgres;
-import io.durableagents.postgres.DurableAgentsSchema;
-import io.durableagents.postgres.PostgresPayloadStore;
-import io.durableagents.tool.ToolRegistry;
+import com.provenmap.durableagents.DurableAgents;
+import com.provenmap.durableagents.agent.AgentDefinition;
+import com.provenmap.durableagents.agent.TurnResult;
+import com.provenmap.durableagents.postgres.DevPostgres;
+import com.provenmap.durableagents.postgres.DurableAgentsSchema;
+import com.provenmap.durableagents.postgres.PostgresPayloadStore;
+import com.provenmap.durableagents.tool.ToolRegistry;
 import org.apache.pekko.actor.typed.ActorSystem;
 import org.apache.pekko.actor.typed.javadsl.Behaviors;
 

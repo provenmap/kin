@@ -298,7 +298,7 @@ The library does not wait for the whole kit. Version 1 ships when the kit's firs
 
 **Open questions**
 
-- [x] Project name: Durable Agents, described as "Durable Agents for Apache Pekko". The Pekko name stays out of the product name itself, as Apache's trademark policy asks. Package `io.durableagents`, artifacts `durable-agents-*`.
+- [x] Project name: Durable Agents, described as "Durable Agents for Apache Pekko". The Pekko name stays out of the product name itself, as Apache's trademark policy asks. Package `com.provenmap.durableagents`, artifacts `durable-agents-*`.
 - [ ] Expression language for decision conditions and data mappings: CEL, JSONata or another?
 - [ ] Payload store: plain rows deleted on erasure, or rows encrypted with a per-customer key that is deleted on erasure?
 - [ ] Long-term memory: Postgres with pgvector only, or a pluggable store from the start?

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { allowKind, before, idFor, insert, isSpec, kindsOf, linesTo, moveBranch, node, parseArgs, parseDuration, parseTests, patch, readValue, remove, writeArgs,
   writeDuration, writeTests, writeValue, type Spec } from '../src/specEdit.ts';
 
-const example = () => JSON.parse(readFileSync(new URL('../../../example/src/main/resources/io/durableagents/example/return-request.json',
+const example = () => JSON.parse(readFileSync(new URL('../../../example/src/main/resources/com/provenmap/durableagents/example/return-request.json',
   import.meta.url), 'utf8')) as Spec;
 const flow = (): Spec => ({ schemaVersion: '1', id: 'f', start: 'a', nodes: [
   { id: 'a', type: 'tool', tool: 't', next: 'd', compensate: 'undo', ui: { x: 1 } },

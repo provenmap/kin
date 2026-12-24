@@ -52,7 +52,7 @@ These come from the durability rules and the generics note in the proposal.
 
 **Build**
 
-1. Package `io.durableagents.participant` with:
+1. Package `com.provenmap.durableagents.participant` with:
    - `ParticipantId(Kind kind, String id)`, written as `person:p-381`, `robot:R-12`, `agent:returns-classifier`
    - `Kind` (`AGENT`, `ROBOT`, `PERSON`)
    - `Capability(String name, JsonNode limits)`, for example `approve-refund` with `{"maxAmount": 500}`

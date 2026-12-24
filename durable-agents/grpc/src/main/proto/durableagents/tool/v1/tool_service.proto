@@ -5,7 +5,7 @@ syntax = "proto3";
 
 package durableagents.tool.v1;
 
-option java_package = "io.durableagents.grpc.v1";
+option java_package = "com.provenmap.durableagents.grpc.v1";
 option java_multiple_files = true;
 
 service ToolService {

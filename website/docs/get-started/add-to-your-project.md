@@ -23,9 +23,9 @@ repositories {
 }
 
 dependencies {
-    implementation("io.durableagents:durable-agents-core:0.1.0-SNAPSHOT")
-    implementation("io.durableagents:durable-agents-postgres:0.1.0-SNAPSHOT")
-    implementation("io.durableagents:durable-agents-langchain4j:0.1.0-SNAPSHOT")
+    implementation("com.provenmap.durableagents:durable-agents-core:0.1.0-SNAPSHOT")
+    implementation("com.provenmap.durableagents:durable-agents-postgres:0.1.0-SNAPSHOT")
+    implementation("com.provenmap.durableagents:durable-agents-langchain4j:0.1.0-SNAPSHOT")
 }
 ```
 

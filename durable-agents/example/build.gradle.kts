@@ -30,7 +30,7 @@ dependencies {
 }
 
 application {
-    mainClass.set("io.durableagents.example.Main")
+    mainClass.set("com.provenmap.durableagents.example.Main")
     applicationDefaultJvmArgs = listOf("-Xmx512m")
 }
 

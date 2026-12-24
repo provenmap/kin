@@ -5,7 +5,7 @@
   <logger name="org.apache.pekko" level="WARN"/>
   <logger name="org.apache.pekko.cluster.sbr" level="INFO"/>
   <logger name="org.apache.pekko.cluster.Cluster" level="INFO"/>
-  <logger name="io.durableagents" level="INFO"/>
+  <logger name="com.provenmap.durableagents" level="INFO"/>
   <logger name="io.zonky" level="WARN"/>
   <logger name="io.netty.resolver.dns" level="OFF"/>
   <logger name="io.r2dbc" level="WARN"/>

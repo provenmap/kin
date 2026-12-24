@@ -2,7 +2,7 @@
 title: Modules
 ---
 
-All modules have the group `io.durableagents` and the same version.
+All modules have the group `com.provenmap.durableagents` and the same version.
 
 | Module | Add it for | Needs |
 | --- | --- | --- |

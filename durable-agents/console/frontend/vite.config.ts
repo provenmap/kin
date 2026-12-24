@@ -7,7 +7,7 @@ export default defineConfig({
   plugins: [preact()],
   base: './',
   build: {
-    outDir: '../src/main/resources/io/durableagents/console/ui',
+    outDir: '../src/main/resources/com/provenmap/durableagents/console/ui',
     emptyOutDir: true,
     sourcemap: false,
   },

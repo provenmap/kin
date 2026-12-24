@@ -32,14 +32,14 @@ Any agent that handles returns adds the skill instead of copying the prompt text
 
 ## What exists today
 
-An `AgentDefinition` ([AgentDefinition.java](../durable-agents/core/src/main/java/io/durableagents/agent/AgentDefinition.java)) holds everything directly:
+An `AgentDefinition` ([AgentDefinition.java](../durable-agents/core/src/main/java/com/provenmap/durableagents/agent/AgentDefinition.java)) holds everything directly:
 - one `PromptTemplate` (an id, a version and the text)
 - tool grants
 - output schema, model, budget and memory
 - retries, timeouts and guardrails
 - capabilities
 
-There is no way to share parts between agents, other than Java code that builds definitions. Guardrails are the only hook. They check the final output ([AgentSessionEntity.java:768](../durable-agents/core/src/main/java/io/durableagents/agent/internal/AgentSessionEntity.java#L768)). `ApprovalPolicy` can change an approval rule at call time.
+There is no way to share parts between agents, other than Java code that builds definitions. Guardrails are the only hook. They check the final output ([AgentSessionEntity.java:768](../durable-agents/core/src/main/java/com/provenmap/durableagents/agent/internal/AgentSessionEntity.java#L768)). `ApprovalPolicy` can change an approval rule at call time.
 
 Skills, profiles and hooks build on these pieces. An agent definition's own fields become its built-in skill, so existing agents work unchanged.
 

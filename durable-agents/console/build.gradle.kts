@@ -17,7 +17,7 @@ dependencies {
 }
 
 // The front end (console/frontend, TypeScript with Vite and Preact) is built into
-// src/main/resources/io/durableagents/console/ui and that output is committed, so building the library needs no
+// src/main/resources/com/provenmap/durableagents/console/ui and that output is committed, so building the library needs no
 // Node. After changing the front end, run `npm run build` in console/frontend.
 
 // The front end bundled in this jar includes Preact and the Atkinson Hyperlegible typeface; their licences go with it.

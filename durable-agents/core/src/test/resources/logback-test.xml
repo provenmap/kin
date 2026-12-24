@@ -3,6 +3,6 @@
     <encoder><pattern>%d{HH:mm:ss.SSS} %-5level %logger{20} - %msg%n</pattern></encoder>
   </appender>
   <logger name="org.apache.pekko" level="WARN"/>
-  <logger name="io.durableagents" level="INFO"/>
+  <logger name="com.provenmap.durableagents" level="INFO"/>
   <root level="WARN"><appender-ref ref="STDOUT"/></root>
 </configuration>

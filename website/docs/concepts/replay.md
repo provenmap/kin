@@ -11,7 +11,7 @@ Replay takes a recorded session or workflow and asks what another model or promp
 
 A run replay of a workflow also checks whether the decision after an agent step would take a different path.
 
-The [report](pathname:///api/io/durableagents/replay/ReplayReport.html) lists each step with the recorded and new output, whether they match, and the token and cost difference.
+The [report](pathname:///api/com/provenmap/durableagents/replay/ReplayReport.html) lists each step with the recorded and new output, whether they match, and the token and cost difference.
 
 ## Replay is not an eval
 
