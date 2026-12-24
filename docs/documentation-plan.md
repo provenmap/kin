@@ -6,7 +6,7 @@ What is left to finish the documentation site and publish it. Checked against th
 
 - The site is in `website/`: 36 pages under Get started, Concepts, Guides, Operate and Reference, plus Contributing. It has search, light and dark modes, and Java API pages.
 - The site builds with no broken links. The Java on the pages is compiled by Gradle, apart from six one-line fragments, and most of it runs as tests.
-- All of it is committed on the branch `docs-site`, which includes everything in `main`. It is not merged into `main` yet.
+- All of it is in `main` since 2026-12-24.
 - Nothing is on GitHub. The repository has no remote, and `.github/workflows/docs.yml` has never run.
 
 ## Decisions needed
@@ -14,7 +14,6 @@ What is left to finish the documentation site and publish it. Checked against th
 | Question | Blocks | Recommendation |
 | --- | --- | --- |
 | Are the commerce kit and site edge node specs in `docs/` private? | Publishing the repository | If they are, publish from a new repository without the old history. They are in commits `ee9e6d2` and `e54f443`, so deleting the files is not enough. Other files in `docs/` also mention the commerce kit; read those too |
-| Who holds the copyright? `NOTICE` says "The Durable Agents authors" | Publishing the repository | Name ProvenMap's legal entity, now that the package name is ProvenMap's |
 | Where should security reports go? | `SECURITY.md` | GitHub's private vulnerability reporting, so no address has to be published |
 
 ## 1. Commit the site and bring it up to date
@@ -22,7 +21,7 @@ What is left to finish the documentation site and publish it. Checked against th
 - [x] Commit the work on `docs-site`.
 - [x] Merge `main` into `docs-site`. What `main` added to the README is now in `docs/example-walkthrough.md` and `docs/built-against-the-spec.md`.
 - [x] Run `./gradlew test apiDocs`, then `npm run build` in `website`. 171 tests passed on 2026-12-24.
-- [ ] Merge `docs-site` into `main`.
+- [x] Merge `docs-site` into `main`.
 
 **Done when** `main` has the site, all tests pass (171 expected: 159 and the site's 12) and the site builds.
 
@@ -55,7 +54,7 @@ Done on 2026-12-24. The Maven group and the Java packages are `com.provenmap.dur
 
 ## 5. Go public
 
-Each step here is visible to others or hard to undo, so each needs a yes first. The first two decisions above come before any of them.
+Each step here is visible to others or hard to undo, so each needs a yes first. The question about the specs comes before any of them.
 
 - [ ] Add `CONTRIBUTING.md` (a short pointer to the site's page) and `SECURITY.md`. The repository has neither.
 - [ ] Add a workflow that runs the whole test suite and the console's `npm test`. The docs workflow only runs the site's own code.
@@ -75,4 +74,4 @@ Each step here is visible to others or hard to undo, so each needs a yes first. 
 
 ## Order
 
-Finish 1 first by merging `docs-site` into `main`. Parts 2 and 3 need no decisions and can go in either order. Part 5 waits for the first two answers.
+Parts 1 and 4 are done. Parts 2 and 3 need no decisions and can go in either order. Part 5 waits for the answer about the specs.
