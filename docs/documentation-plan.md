@@ -6,7 +6,7 @@ What is left to finish the documentation site and publish it. Checked against th
 
 - The site is in `website/`: 36 pages under Get started, Concepts, Guides, Operate and Reference, plus Contributing. It has search, light and dark modes, and Java API pages.
 - The site builds with no broken links. The Java on the pages is compiled by Gradle, apart from six one-line fragments, and most of it runs as tests.
-- All of it is uncommitted on the branch `docs-site`, which is one commit behind `main`. The missing commit is `92800d0`, the workflow editor in the console.
+- All of it is committed on the branch `docs-site`, which includes everything in `main`. It is not merged into `main` yet.
 - Nothing is on GitHub. The repository has no remote, and `.github/workflows/docs.yml` has never run.
 
 ## Decisions needed
@@ -14,16 +14,14 @@ What is left to finish the documentation site and publish it. Checked against th
 | Question | Blocks | Recommendation |
 | --- | --- | --- |
 | Are the commerce kit and site edge node specs in `docs/` private? | Publishing the repository | If they are, publish from a new repository without the old history. They are in commits `ee9e6d2` and `e54f443`, so deleting the files is not enough. Other files in `docs/` also mention the commerce kit; read those too |
-| Which name replaces `io.durableagents`? We do not own `durableagents.io` (answered 2026-12-24) | Maven Central, and going public | Use a name we can prove is ours: a domain we own, or `io.github.<account>`. Buying `durableagents.io` would avoid the rename, if it is for sale. Decide before the repository is public, because a later change breaks every user's build |
+| Which name replaces `io.durableagents`? We do not own `durableagents.io` (answered 2026-12-24) | Maven Central, and going public | Use a name we can prove is ours: a domain we own, or `io.github.<account>`. Recommended: `io.github.<account>` for a personal project, `com.provenmap.durableagents` for a ProvenMap one. Buying `durableagents.io` would avoid the rename, if it is for sale. Decide before the repository is public, because a later change breaks every user's build |
 | Where should security reports go? | `SECURITY.md` | GitHub's private vulnerability reporting, so no address has to be published |
 
 ## 1. Commit the site and bring it up to date
 
-- [ ] Commit the work on `docs-site`.
-- [ ] Merge `main` into `docs-site`. Expect one conflict, in `README.md`. Keep the short README, and move what `main` added to it:
-  - the "To change a workflow" paragraph goes to `docs/example-walkthrough.md`, which also still has the old sentence about editing a new version
-  - the counts go to `docs/built-against-the-spec.md`: 159 tests instead of 158, and 5 for ConsoleTest instead of 4
-- [ ] Run `./gradlew test apiDocs`, then `npm run build` in `website`.
+- [x] Commit the work on `docs-site`.
+- [x] Merge `main` into `docs-site`. What `main` added to the README is now in `docs/example-walkthrough.md` and `docs/built-against-the-spec.md`.
+- [x] Run `./gradlew test apiDocs`, then `npm run build` in `website`. 171 tests passed on 2026-12-24.
 - [ ] Merge `docs-site` into `main`.
 
 **Done when** `main` has the site, all tests pass (171 expected: 159 and the site's 12) and the site builds.
@@ -32,13 +30,7 @@ What is left to finish the documentation site and publish it. Checked against th
 
 The only mention today is one table row in `operate/console.mdx`.
 
-Fix these two mistakes in the task form first (`console/frontend/src/StepForm.tsx`), or the page would describe wrong behaviour:
-
-- [ ] **Who can take a task.** Ticking People, Agents and Robots removes `assignTo.kinds` from the spec, but the engine reads a missing `kinds` as people only. Write all three, and show a missing `kinds` as People.
-- [ ] **When time runs out.** The form asks for a role. For a `task` step the engine reads `escalateTo` as an ability; only a `human` step uses a role. Change the label and the suggestions for `task`.
-
-Then:
-
+- [x] Fix two mistakes in the task form first (branch `fix-task-form`, merged into `docs-site`). Ticking People, Agents and Robots meant people only, and the field for passing a task on asked for a role instead of an ability.
 - [ ] Add `operate/edit-workflows.mdx`: who may publish, changing a step, adding and removing steps, how problems are shown, publishing with a reason, and Edit as JSON. State the limits: steps cannot be dragged, a draft is lost when the browser reloads, and running instances keep their version.
 - [ ] Add a screenshot of a step being edited.
 - [ ] Add the page to `sidebars.js`, and link to it from `operate/console.mdx`, `concepts/workflows.md` and `reference/graph-spec.md`.
@@ -57,7 +49,7 @@ Then:
 
 Skip this part if we buy `durableagents.io`. Maven Central checks only the group name, but the Java packages use the same name, so change both together. Do it after part 1, so the site and `main` are renamed once.
 
-- [ ] Change the group and module names in `build.gradle.kts`, and the package in all 243 tracked Java files and the site's untracked ones, with their folders.
+- [ ] Change the group and module names in `build.gradle.kts`, and the package in all 278 Java files, with their folders.
 - [ ] Change the places the compiler does not check: `reference.conf`, the `.proto` file, the logging XML files, the output folder in the console's `vite.config.ts`, and the Markdown pages.
 - [ ] Rebuild the console, then run all tests, `apiDocs` and the site build.
 - [ ] Delete data saved by earlier builds. Saved events carry the Java class name, so the renamed library cannot read them.
@@ -85,4 +77,4 @@ Each step here is visible to others or hard to undo, so each needs a yes first. 
 
 ## Order
 
-Do 1 first: the site exists only as uncommitted files on one computer. Parts 2 and 3 need no decisions and can go in either order. Part 4 waits for the new name. Part 5 waits for part 4 and for the answer about the specs.
+Finish 1 first by merging `docs-site` into `main`. Parts 2 and 3 need no decisions and can go in either order. Part 4 waits for the new name. Part 5 waits for part 4 and for the answer about the specs.
