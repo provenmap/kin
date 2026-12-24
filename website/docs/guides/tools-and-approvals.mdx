@@ -1,0 +1,70 @@
+---
+title: Tools and approvals
+---
+
+## Write a tool
+
+```java file="src/test/java/guides/AgentGuideTest.java#tools"
+```
+
+- The name defaults to the method name in snake case: `lookup_order`.
+- Arguments come from the parameters. A method with one record parameter uses the record's fields.
+- `@Description` puts text into the schema the model sees.
+- A `ToolInvocation` parameter receives the idempotency key, caller and data subject. The model does not see it.
+- Return any value Jackson can write, or a `CompletionStage` of one.
+
+Register tools on every node:
+
+```java
+.tools(new ToolRegistry().registerAnnotated(new ShopTools()))
+```
+
+An agent can call only the tools its definition names. For full control, implement `Tool`. Tools can also come from [MCP servers](mcp.mdx) and [gRPC services](grpc.mdx).
+
+### Say what kind of failure it is
+
+| Throw | Meaning | What happens |
+| --- | --- | --- |
+| `ToolException.rejected(message)` | A business rule refused the call | The model gets the message and can react |
+| `ToolException.transientFailure(message)` | Worth trying again | Retried with the same key, by the agent's `toolRetries` |
+| `new ToolException(Kind.FATAL, message)` | Will not get better | The turn fails with `TOOL_FAILURE` |
+
+## Ask a person first
+
+Give a tool an approval rule where the agent is defined:
+
+```java file="src/test/java/guides/AgentGuideTest.java#refund-agent"
+```
+
+| Rule | What happens when the model calls the tool |
+| --- | --- |
+| `ApprovalRule.never()` | It runs. This is the default |
+| `ApprovalRule.above(condition, role)` | It waits for `role` when the condition is true |
+| `ApprovalRule.always(role)` | It always waits |
+| `ApprovalRule.proposeOnly(role)` | It never runs. A person sees the proposed call and does it themselves |
+
+Read-only tools never ask, whatever the rule.
+
+The condition is a JSONata expression over `args`, `limits` and `settings`. `limits` come from your `ApprovalPolicy` and `settings` from the agent's [skills](skills-profiles-hooks.mdx). Both are read at the time of the call, so a limit can change without a new agent version.
+
+`withTimeout(duration, escalateTo)` passes the task to another role when nobody decides in time. With no role to escalate to, the call is rejected.
+
+## Decide
+
+```java file="src/test/java/guides/AgentGuideTest.java#approval-test"
+```
+
+`task.details()` holds the call's `args`, the agent's stated `reason`, and the `rule` that asked.
+
+| Decision | Effect |
+| --- | --- |
+| `Decision.approve(by)` | The call runs as proposed |
+| `Decision.edit(args, by)` | The call runs with these arguments |
+| `Decision.reject(reason, by)` | The call does not run. The model gets the reason as the result |
+| `Decision.performed(note, by)` | For `proposeOnly`: the person did it |
+
+`by` is recorded with the decision. These calls do not check who may decide: do that in your application, or use [governance](../operate/governance.mdx) and the [console](../operate/console.mdx), which check roles, scopes and amounts.
+
+## A call whose outcome is unknown
+
+If a node stops during a call to a tool that is not idempotent, the library does not guess. It opens a task of kind `OUTCOME_UNKNOWN`. Answer with `Decision.markDone(result, by)`, `Decision.retry(by)` or `Decision.fail(reason, by)`.

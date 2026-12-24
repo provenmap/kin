@@ -1,0 +1,56 @@
+---
+title: Testing
+---
+
+You can test agents and workflows without a model, a database or a cluster.
+
+## Start a runtime in memory
+
+Add Pekko's test kits, then use an in-memory journal:
+
+```kotlin title="build.gradle.kts"
+testImplementation("org.apache.pekko:pekko-actor-testkit-typed_2.13")
+testImplementation("org.apache.pekko:pekko-persistence-testkit_2.13")
+```
+
+```java title="TestRuntime.java" file="src/test/java/guides/TestRuntime.java#test-config"
+```
+
+Build the runtime on `kit.system()` with `.singleNode()`. Without a payload store it keeps payloads in memory.
+
+## Script the model
+
+`ScriptedModelGateway` answers from a function and keeps every request it gets:
+
+```java file="src/test/java/guides/AgentGuideTest.java#scripted-model"
+```
+
+```java file="src/test/java/guides/AgentGuideTest.java#approval-test"
+```
+
+`firstTask` is a helper that polls `tasks().pending(role)`, because the approval opens a moment after the model replies. `callCount()` and `requests()` let you check what was asked.
+
+## Test recovery
+
+With `durable-agents.allow-simulated-crash = on`, `agents().simulateCrash(type, session)` and `workflows().simulateCrash(instance)` make the entity fail and recover. Use them to check that your tools cope with a repeated call. Leave the setting off in production.
+
+## Test a skill without a model
+
+`SkillTestKit` checks a skill by itself: its settings, its conditions, and what each tool call would do.
+
+```java file="src/test/java/guides/AgentGuideTest.java#skill-kit"
+```
+
+```json title="skills/refund-desk/tests/limits.json" file="src/test/resources/skills/refund-desk/tests/limits.json"
+```
+
+`kit.recorded(runtime, ...)` reads tool calls from real sessions, and `kit.settings(...).compare(calls)` shows which of them new settings would treat differently.
+
+## Replay recorded work in CI
+
+Record a few sessions you trust, then check that a changed model or prompt still agrees with them:
+
+```java file="src/test/java/guides/AgentGuideTest.java#replay"
+```
+
+Use `ReplayOptions.model("...")` for another model and `.withPromptVersion("...")` for another prompt. Add `.runningHooks()` to run the current hooks again instead of using their recorded results. [Replay](../concepts/replay.md) explains the two modes.

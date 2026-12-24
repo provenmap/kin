@@ -1,0 +1,52 @@
+---
+title: Triggers and events
+---
+
+## Start work on an event or a schedule
+
+```java file="src/test/java/guides/WorkGuideTest.java#triggers"
+```
+
+Register the same triggers on every node.
+
+- **Event triggers** can use `event`, `key` and `payload` in their expressions. The instance id defaults to `<name>|<key>`.
+- **Schedules** use `Trigger.every(duration)`, or `Trigger.cron(...)` with five fields in **UTC**. The input is `{"scheduledAt": ...}` unless you set one.
+- **`startSession(agentType)`** starts an agent turn in place of a workflow.
+- **Missed runs**, from when the cluster was down, are skipped. `RUN_ONCE` runs the latest missed one.
+
+The instance id comes from the event or the scheduled time, so the same event or run never starts twice.
+
+## Publish an event
+
+```java file="src/test/java/guides/WorkGuideTest.java#publish-event"
+```
+
+The arguments are the event type, a key and a payload. The event goes to workflow steps waiting for it, then to triggers for its type. The result is the number of steps that were waiting.
+
+**A step only sees events published while it waits.** An event that arrives before an instance reaches its `event` node is not kept for it.
+
+To feed events from a queue or change feed, implement `EventSource` and add it with `.eventSource(...)`. It starts on every node. Delivering an event twice is safe.
+
+## Wait for an event in a workflow
+
+```json
+{"id": "received", "type": "event", "event": "parcel-received",
+ "correlation": "input.orderId", "timeout": "P7D", "next": "shelve"}
+```
+
+The step matches events of that type whose key equals `correlation`.
+
+## Hand work to an outside system
+
+An `external` node sends a task out and waits for the result. Register a handler for its `system`:
+
+```java
+.externalTasks("carrier", task -> carrierApi.requestPickup(task.taskId(), task.payload()))
+```
+
+The handler's stage completes when the system has **accepted** the task. Report the result when the work is done, from any node:
+
+```java file="src/test/java/guides/WorkGuideTest.java#external-done"
+```
+
+Or call `failExternalTask(taskId, error)`. After a crash the same task id may be sent again, so the handler must ignore an id it already has.

@@ -1,0 +1,67 @@
+---
+title: Skills, profiles and hooks
+---
+
+When several agents share tools, rules or settings, put them in one place.
+
+| | Holds | Used by |
+| --- | --- | --- |
+| **Skill** | One ability: instructions, tools with their approval rules, settings, reference text | Agents and profiles |
+| **Profile** | Anything an agent definition can hold | Agents and other profiles, with `extend` |
+| **Hook** | Code that runs at a fixed point in a turn | Agents, profiles and skills |
+
+```java file="src/test/java/guides/AgentGuideTest.java#skill"
+```
+
+Here `desk` refunds up to 80 by itself, asks finance above that, and refuses anything above 500. Register skills and profiles on the runtime's builder with `.skill(...)` and `.profile(...)`.
+
+## Settings
+
+`{{settings.refundLimit}}` in the instructions and `settings.refundLimit` in a condition read the same value, so the text and the rule agree. A profile or agent can change a setting, and so can a [governance policy](../operate/governance.mdx) while the cluster runs.
+
+## Load a skill only when needed
+
+A skill marked `.onDemand()` is listed in the prompt by its description only. The model loads it with the `use_skill` tool when a case calls for it. Resources added with `.resource(name, text)` are read with `read_skill_resource`.
+
+## Keep skills in folders
+
+A skill can be a folder in the layout of Claude's Agent Skills:
+
+```yaml title="skills/refund-desk/SKILL.md" file="src/test/resources/skills/refund-desk/SKILL.md"
+```
+
+`SkillFolder.read(path)` and `SkillFolder.fromClasspath("skills/refund-desk")` return an ordinary `Skill`. Only text is read. Scripts in the folder are never run. The tools it names must be registered by your application.
+
+[Testing](testing.mdx#test-a-skill-without-a-model) shows how to check a skill without a model.
+
+## How levels combine
+
+Profiles apply first, in the order listed, then skills, then the agent's own definition.
+
+- **Tools** are combined. A tool named at several levels gets the **strictest** approval rule, unless a profile called `allowLoosening(tool)`.
+- **Budgets** take the lowest limit from any level.
+- **Model and memory** come from the most specific level, unless a profile called `pin("model")` or `pin("memory")`.
+- **Skills** can be removed by a later level, unless marked `asRequired()`.
+- **Instruction sections** with the same id replace each other.
+
+A conflict stops the runtime from starting, and the error lists every problem.
+
+## Hooks
+
+| Point | Can |
+| --- | --- |
+| `TURN_START` | Change the input, or refuse the turn |
+| `BEFORE_MODEL_CALL` | Add context, or refuse the call |
+| `AFTER_MODEL_CALL` | Refuse the reply |
+| `BEFORE_TOOL_CALL` | Deny, change the arguments, or ask a person |
+| `AFTER_TOOL_CALL` | Change the result before the model sees it |
+| `BEFORE_OUTPUT` | Reject and try again, or block |
+| `TURN_END`, `APPROVAL_DECIDED`, `SKILL_LOADED` | Observe only |
+
+`Hooks` has a shortcut for the common points. Implement `AgentHook` for the rest.
+
+- A hook has two seconds by default, and one that takes longer counts as failed.
+- A failed hook stops the action at `BEFORE_TOOL_CALL` and `BEFORE_OUTPUT`, and is ignored elsewhere. Override `failsClosed` to change that.
+- A hook may run again after a crash, so it must have no effects outside the turn.
+
+What a hook decides is recorded, so a replay sees what the original run saw.

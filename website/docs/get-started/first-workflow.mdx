@@ -1,0 +1,81 @@
+---
+title: Your first workflow
+---
+
+An agent decides what to do inside one conversation. A workflow fixes the route and can wait for days. You will build one that classifies a return, refunds small amounts at once, and waits for a person above 50.
+
+This continues from [Your first agent](first-agent.mdx) and uses the same project.
+
+## 1. Describe the graph
+
+A workflow is a JSON document: a start node, and nodes that name what comes next.
+
+```json title="src/main/resources/refund-request.json" file="src/main/resources/refund-request.json"
+```
+
+```mermaid
+flowchart LR
+  classify[classify<br/>agent] --> route{route}
+  route -->|50 or less| refund[refund<br/>tool]
+  route -->|above 50| review[review<br/>person]
+  route -->|not refundable| declined([declined])
+  review --> approved{approved}
+  approved -->|yes| refund
+  approved -->|no| declined
+  refund --> refunded([refunded])
+```
+
+Each step's result is written to `state` under the node's id, so `state.classify.refundable` is what the agent answered. Conditions and inputs are [JSONata](https://jsonata.org/) expressions.
+
+## 2. Give the agent a typed answer
+
+A decision needs data it can test. `outputType` turns a record into a JSON Schema that the answer must match; an answer that does not match is sent back to the model with the error.
+
+```java file="src/main/java/quickstart/FirstWorkflow.java#classification"
+```
+
+```java file="src/main/java/quickstart/FirstWorkflow.java#runtime"
+```
+
+## 3. Publish, start, decide
+
+```java file="src/main/java/quickstart/FirstWorkflow.java#commands"
+```
+
+`publish` checks the spec first: unknown agents and tools, missing nodes, and expressions that do not parse are all reported. Publishing again makes a new version for new instances. Instances already running keep the version they started with.
+
+<details>
+<summary>The whole FirstWorkflow.java</summary>
+
+```java title="FirstWorkflow.java" file="src/main/java/quickstart/FirstWorkflow.java"
+```
+
+</details>
+
+## 4. Try it
+
+Set `mainClass` to `quickstart.FirstWorkflow`. Every command below is a new run of the program.
+
+```bash
+./gradlew -q run --args="start small 20"
+# COMPLETED {"outcome":"refunded","amount":20.0}
+
+./gradlew -q run --args="start large 120"
+# RUNNING at [review]
+```
+
+The second instance is waiting for finance, and nothing is running. Approve it from another run:
+
+```bash
+./gradlew -q run --args="approve"
+# Approved 1
+
+./gradlew -q run --args="status large"
+# COMPLETED {"outcome":"refunded","amount":120.0}
+```
+
+## What to read next
+
+- [Workflows](../concepts/workflows.md) explains state, retries, undo steps and versions.
+- [People and tasks](../guides/people-and-tasks.mdx) gives a task to a named person with a limit, not to a role.
+- [Graph spec](../reference/graph-spec.md) lists every node type.

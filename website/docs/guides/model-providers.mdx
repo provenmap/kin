@@ -1,0 +1,48 @@
+---
+title: Model providers
+---
+
+The runtime reaches models through one interface, `ModelGateway`. `durable-agents-langchain4j` implements it over LangChain4j chat models.
+
+## Register models by name
+
+```java file="src/test/java/guides/Setups.java#models"
+```
+
+The name is what agents use in `.model(...)`. Each provider needs its LangChain4j module on the class path: `langchain4j-ollama` for `Models.ollama`, `langchain4j-open-ai` for `openAi` and `openAiCompatible`.
+
+For any other LangChain4j provider, build its model yourself and pass it to `.streaming(name, model)` or `.blocking(name, model)`. Blocking models run on virtual threads.
+
+## Create models on demand
+
+```java file="src/test/java/guides/Setups.java#model-resolver"
+```
+
+Names starting with `ollama:` go to Ollama, and names starting with `openai:` go to OpenAI when a key is set.
+
+## Fall back to a second model
+
+`.model("openai:gpt-4o-mini", "ollama:llama3.2")` uses the second model when the first keeps failing. Transient failures are retried first: three attempts, starting half a second apart, unless you set `modelRetries`.
+
+## Set prices
+
+Costs are zero until you give prices, and spend budgets need them.
+
+```java file="src/test/java/guides/Setups.java#prices"
+```
+
+Pass the table to `.prices(...)` on the runtime's builder.
+
+## Structured output
+
+For an agent with an output type, the gateway asks the model for JSON that matches the schema. Turn this off with `useResponseFormat(false)` for models that reject response formats. The runtime checks the answer either way.
+
+## Use several gateways
+
+`RoutingModelGateway` picks a gateway by the longest matching prefix of the model name:
+
+```java
+new RoutingModelGateway().route("ollama:", local).route("", everythingElse)
+```
+
+To reach a model without LangChain4j, implement `ModelGateway`. It has one method, which must not block, and should fail with a `ModelException` whose kind says whether to retry.

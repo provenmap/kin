@@ -1,0 +1,48 @@
+---
+title: Agents calling agents
+---
+
+An agent can call another agent the way it calls a tool. The called agent runs its own turn, in its own session, with its own budget and approvals. The call is recorded on both sides and survives a crash on either.
+
+```java file="src/test/java/guides/AgentGuideTest.java#agent-call"
+```
+
+The model sees a tool named `ask_pricing`, described by the called agent's `purpose`.
+
+## Three ways to call
+
+| Mode | Tool name | What happens |
+| --- | --- | --- |
+| `CALL` (default) | `ask_<agent>` | The caller waits; the answer is the tool's result |
+| `START` | `start_<agent>` | The caller carries on; the answer arrives in its session later |
+| `HANDOFF` | `hand_off_to_<agent>` | The caller's turn ends, and the other agent answers whoever was waiting |
+
+```java
+.agent(AgentCall.to("returns").mode(AgentCall.Mode.HANDOFF))
+```
+
+## Limits
+
+| Setting | Default | Limits |
+| --- | --- | --- |
+| `timeout` | 5 minutes | How long the caller waits. The called turn is then cancelled |
+| `maxSpend`, `maxTokens` | None | What the call may use, including calls it makes in turn |
+| `maxDepth` | 3 | The longest chain of calls |
+| `maxConcurrent` | 4 | Calls open at once in one turn |
+| `approval` | Never | Whether a person must approve the call first |
+
+A session cannot appear twice in one chain, so agents cannot call each other in a circle. `TurnResult.cost()` is the agent's own spend, and `totalCost()` adds the agents it called.
+
+## What the other agent knows
+
+By default it gets only the arguments, in a new session. Change that with:
+
+- `context(...)` or `lastMessages(n)`, to pass some or all of the conversation.
+- `session(SessionMode.PER_CALLER)`, so that it remembers earlier calls from the same session.
+- `inputSchema(...)` on the called agent, to ask for typed arguments. Without one, callers send `{"request": "..."}`.
+
+## Call by capability
+
+`AgentCall.withCapability("approve-refund")` reaches any agent that declares the capability. The model picks one, or set `pick(...)` to `LEAST_BUSY` or `FIRST`.
+
+For a route that must be the same every time, use a [workflow](../concepts/workflows.md) with several agent steps.

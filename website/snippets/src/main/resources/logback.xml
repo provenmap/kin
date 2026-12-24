@@ -1,0 +1,8 @@
+<configuration>
+  <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+    <encoder><pattern>%d{HH:mm:ss} %-5level %logger{20} - %msg%n</pattern></encoder>
+  </appender>
+  <!-- On macOS, Netty reports a missing optional DNS library here. It falls back and carries on. -->
+  <logger name="io.netty.resolver.dns" level="OFF"/>
+  <root level="WARN"><appender-ref ref="STDOUT"/></root>
+</configuration>

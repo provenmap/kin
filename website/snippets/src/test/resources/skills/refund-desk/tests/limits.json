@@ -1,0 +1,8 @@
+{
+  "name": "large refunds go to finance",
+  "settings": { "limit": 100 },
+  "calls": [
+    { "tool": "issue_refund", "args": { "amount": 80 }, "expect": "runs" },
+    { "tool": "issue_refund", "args": { "amount": 120 }, "expect": "asks", "role": "finance" }
+  ]
+}

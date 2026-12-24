@@ -1,0 +1,31 @@
+---
+title: Dev viewer
+---
+
+The dev viewer is a web page that shows what the runtime is doing. It is for development and demos. It has no sign-in, so bind it to `127.0.0.1` and leave the module out of production builds.
+
+```java file="src/test/java/guides/Setups.java#viewer"
+```
+
+![A workflow instance as it was at its third event: the classify step has finished and the decision comes next](/img/viewer-workflow.png)
+
+| Tab | Shows |
+| --- | --- |
+| Floor | Each node as a band, with every live instance, session and robot in it, and today's tokens and spend |
+| Work map | Who hands work to whom, and what carried work recently |
+| Workflows | One instance's graph, each step's attempts, input and output, and a slider to see it as it was at any event |
+| Sessions | One session's model and tool calls, tokens, cost and transcript |
+| Participants | People, agents and robots, with presence, open tasks and budgets; triggers and their next run |
+| Replay | Start a [replay](../concepts/replay.md) and compare the two runs |
+
+Press `?` for the keyboard shortcuts. Every view has a link you can paste.
+
+## Payloads are hidden
+
+By default the page shows ids, names, counts and costs. `Options.local(8090).withPayloads(true)` also shows prompts, replies, and tool inputs and outputs. Do that with made-up data only.
+
+## Demo mode
+
+`withDemoMode(true)` adds buttons that stop a node, make a robot fail and exhaust a budget. Stopping a node halts its JVM. An application can add its own scenarios with `DemoControls`. Never turn it on in production.
+
+For approvals and controls in production, use the [console](console.mdx).

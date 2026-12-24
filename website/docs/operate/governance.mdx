@@ -1,0 +1,63 @@
+---
+title: Governance
+---
+
+`durable-agents-governance` is an add-on. It gives you a policy you can change while the cluster runs, roles and scopes on every control, and an audit log.
+
+Without it, agents and workflows run as their code says. The plain controls still work (`agents().pause`, `workflows().retryStep` and so on), with no roles or audit.
+
+```java file="src/test/java/guides/Setups.java#governance"
+```
+
+Every node must add the extension.
+
+## Use the controls
+
+Every method takes a `Principal`: who is asking, and which roles they hold.
+
+```java file="src/test/java/guides/Setups.java#controls"
+```
+
+A call the principal may not make fails with `NotAllowedException` and is written to the audit log as `REFUSED`.
+
+## Roles
+
+| Role | May |
+| --- | --- |
+| `VIEWER` | See what is in scope |
+| `APPROVER` | Decide, accept, decline and delegate tasks |
+| `OPERATOR` | Pause and resume agents, sessions, triggers and robots; cancel, retry and skip; reassign tasks |
+| `POLICY_ADMIN` | Change the policy and publish workflows |
+| `ADMIN` | Everything, including erasing a data subject |
+
+A `Scope` narrows a role to an agent type, a workflow or a task role. `Scope.role("finance").upTo("500")` lets an approver decide finance tasks up to 500.
+
+## Autonomy
+
+One setting per agent type decides the approval of every tool call that changes something:
+
+| Level | Effect |
+| --- | --- |
+| `SUGGEST` | The agent only proposes; a person does it |
+| `APPROVE` | Every such call waits for a person |
+| `LIMITED` | The agent's own approval rules apply. The default |
+| `FULL` | No approvals, except for tools switched to ask. Guardrails and hooks still apply |
+
+## What a policy can change
+
+Autonomy, approval rules, limits, budgets, tool switches, blocked models, skill settings, rollouts of a new agent version, who may take a workflow's tasks, hooks written as data, and paused triggers and robots. Each is a `PolicyChange`.
+
+- `changePolicy` applies a list of changes as one new version. Pass the version you read, and nothing is applied if someone changed it since. `-1` skips that check.
+- `preview` shows what the changes would have done to recent calls.
+- `proposePolicy` and `reviewProposal` make a second person agree first, or set a time for the change.
+- `revertPolicy` makes an earlier version current again.
+
+A policy can be stricter or looser than the agent's code. Your own `ApprovalPolicy` is applied last and can only make the result stricter.
+
+:::note
+`Governance` called from code is not held to the console's second-review rule. Anything with a `POLICY_ADMIN` principal can call `changePolicy` directly.
+:::
+
+## Audit log
+
+Each entry has who, what, the target, the reason, and the state before and after. It is kept in the journal by default. Pass your own `AuditLog` to `Governance.extension(auditLog)` to write it elsewhere. One query covers at most 92 days.

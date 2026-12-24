@@ -1,0 +1,41 @@
+---
+title: Durable Agents for Apache Pekko
+sidebar_label: Introduction
+slug: /
+---
+
+Durable Agents is a Java 21 library that runs LLM agents and workflows as event-sourced, sharded [Apache Pekko](https://pekko.apache.org/) entities. Every model call, tool call and workflow step is recorded in your database before the next one starts, so work carries on after a crash and every decision can be replayed.
+
+It runs inside your application's JVM and keeps its state in your own database. There is no separate workflow server to run.
+
+```java file="src/test/java/guides/AgentGuideTest.java#refund-agent"
+```
+
+This agent looks orders up freely, issues small refunds at once, and stops for a person in finance when a refund is above 50. The wait can last minutes or days and holds no thread.
+
+:::note[Not released yet]
+The version is `0.1.0-SNAPSHOT` and the API may still change. The modules are not on Maven Central: [build them from source](get-started/add-to-your-project.md).
+:::
+
+## Where to start
+
+| You want to | Go to |
+| --- | --- |
+| See it running | [Run the example](get-started/run-the-example.md): a returns desk with agents, people and robots, in one command |
+| Write code | [Your first agent](get-started/first-agent.mdx), then [your first workflow](get-started/first-workflow.mdx) |
+| Understand the design | [How it works](concepts/how-it-works.md) and [durability rules](concepts/durability.md) |
+| Know what is missing | [Limits](reference/limits.md) |
+
+## What it does
+
+- **Agents:** one LLM task each, with tools, session memory, structured output and [budgets](guides/budgets-and-memory.mdx) per call, session and day.
+- **Workflows:** a [JSON graph](concepts/workflows.md) of agent steps, tool calls, decisions, people, timers, events and undo steps.
+- **People in the loop:** [approval rules](guides/tools-and-approvals.mdx) on tool calls, and tasks given to a [person, agent or robot](concepts/participants.md) by capability.
+- **Replay:** [run recorded work again](concepts/replay.md) against a new model or prompt, without calling a real tool.
+- **Operation:** a [dev viewer](operate/dev-viewer.mdx), a [governance console](operate/console.mdx) with roles and an audit log, and [OpenTelemetry](operate/observability.md).
+
+## Who it is for
+
+Teams that already run Pekko, and JVM teams that want durable agents without running a workflow server. A single node needs one JVM and one database. The same code runs on a cluster.
+
+Durable Agents does not replace LangChain4j. It uses LangChain4j to reach models, and adds the recording, recovery, approvals, budgets and replay around each call.

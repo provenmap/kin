@@ -1,0 +1,23 @@
+---
+title: gRPC tools
+---
+
+Write tools in any language that has gRPC, and offer them to agents and workflows.
+
+## Implement the service
+
+The contract is `durableagents/tool/v1/tool_service.proto`, in `durable-agents-grpc`. It has two calls:
+
+```protobuf file="../../durable-agents/grpc/src/main/proto/durableagents/tool/v1/tool_service.proto"
+```
+
+Arguments and results are JSON text. A call with an idempotency key you have already handled must not repeat the effect. Fields may still change before the contract is frozen.
+
+A Java service can serve a `ToolRegistry` with `ToolServiceImpl`.
+
+## Use it
+
+```java file="src/test/java/guides/Setups.java#grpc-client"
+```
+
+`plaintext` has no TLS and suits the same host or a private network. For TLS, pass your own `ManagedChannel` to the `GrpcToolSource` constructor.

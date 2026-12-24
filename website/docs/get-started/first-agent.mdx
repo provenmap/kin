@@ -1,0 +1,87 @@
+---
+title: Your first agent
+---
+
+You will build an agent that looks orders up, stop the program, start it again, and see that the conversation is still there.
+
+It uses a scripted model and an embedded Postgres, so it needs no API key and no database. Set the project up as in [Add it to your project](add-to-your-project.md) first, then add what the embedded Postgres needs:
+
+```kotlin title="build.gradle.kts"
+plugins { application }
+
+application { mainClass = "quickstart.FirstAgent" }
+
+dependencies {
+    implementation("io.zonky.test:embedded-postgres:2.2.3")
+    runtimeOnly("org.postgresql:postgresql:42.7.15")
+    runtimeOnly("ch.qos.logback:logback-classic:1.6.8")
+    // On Apple silicon; use embedded-postgres-binaries-linux-arm64v8 on ARM Linux.
+    runtimeOnly("io.zonky.test.postgres:embedded-postgres-binaries-darwin-arm64v8:18.7.0")
+}
+```
+
+## 1. Write a tool
+
+A tool is a function the model may call. Any public method with `@AgentTool` can be one.
+
+```java title="OrderTools.java" file="src/main/java/quickstart/OrderTools.java"
+```
+
+The model sees the method as `lookup_order`, with the arguments, types and descriptions taken from the signature. `readOnly` means the call never needs approval. `ToolInvocation` is filled in by the runtime and hidden from the model.
+
+## 2. Stand in for a model
+
+This class answers from code. You will replace it with a real model at the end.
+
+<details>
+<summary>ScriptedModel.java</summary>
+
+```java title="ScriptedModel.java" file="src/main/java/quickstart/ScriptedModel.java"
+```
+
+</details>
+
+## 3. Run the agent
+
+```java title="FirstAgent.java" file="src/main/java/quickstart/FirstAgent.java"
+```
+
+`"assistant"` is the agent and `"customer-7"` is the session. The runtime keeps one entity for each pair.
+
+Add a small logging file, or Pekko's debug output will hide the answer:
+
+```xml title="src/main/resources/logback.xml" file="src/main/resources/logback.xml"
+```
+
+```bash
+./gradlew -q run
+```
+
+```text
+Order R-1042 (Desk lamp) is delivered.
+```
+
+## 4. Stop, start, and ask again
+
+The program has exited. Run it again with a question that only makes sense if it remembers:
+
+```bash
+./gradlew -q run --args="Which order did I ask about?"
+```
+
+```text
+You asked about order R-1042.
+```
+
+The session was rebuilt from its events in Postgres. The first run's model and tool calls were read back, not made again. Delete the `data` directory to start over.
+
+## 5. Use a real model
+
+Add `durable-agents-langchain4j` and the LangChain4j module for your provider, then swap the gateway:
+
+```java file="src/test/java/guides/Setups.java#model-resolver"
+```
+
+Set the agent's `.model(...)` to a name such as `ollama:llama3.2` or `openai:gpt-4o-mini`. See [Model providers](../guides/model-providers.mdx).
+
+Next: [put the agent in a workflow](first-workflow.mdx).

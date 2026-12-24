@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "1",
+  "id": "refund-request",
+  "name": "Refund request",
+  "inputSchema": {
+    "type": "object",
+    "required": ["orderId", "reason", "amount"],
+    "properties": {
+      "orderId": {"type": "string"},
+      "reason": {"type": "string"},
+      "amount": {"type": "number"}
+    }
+  },
+  "start": "classify",
+  "nodes": [
+    {"id": "classify", "type": "agent", "agent": "classifier",
+     "input": "{'reason': input.reason}", "next": "route"},
+    {"id": "route", "type": "decision",
+     "branches": [
+       {"when": "state.classify.refundable and input.amount <= 50", "next": "refund"},
+       {"when": "state.classify.refundable", "next": "review"}
+     ],
+     "otherwise": "declined"},
+    {"id": "review", "type": "human", "role": "finance", "title": "Approve a refund",
+     "input": "{'orderId': input.orderId, 'amount': input.amount}", "next": "approved"},
+    {"id": "approved", "type": "decision",
+     "branches": [{"when": "state.review.decision = 'APPROVE'", "next": "refund"}],
+     "otherwise": "declined"},
+    {"id": "refund", "type": "tool", "tool": "issue_refund",
+     "input": "{'orderId': input.orderId, 'amount': input.amount}",
+     "retry": {"maxAttempts": 3, "backoff": "PT1S"}, "next": "refunded"},
+    {"id": "refunded", "type": "end", "result": "{'outcome': 'refunded', 'amount': state.refund.amount}"},
+    {"id": "declined", "type": "end", "result": "{'outcome': 'declined'}"}
+  ]
+}

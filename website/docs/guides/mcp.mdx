@@ -1,0 +1,29 @@
+---
+title: MCP
+---
+
+`durable-agents-mcp` works in both directions: it uses tools from MCP servers, and publishes your tools as an MCP endpoint. Both support streamable HTTP and stdio.
+
+## Use an MCP server's tools
+
+```java file="src/test/java/guides/Setups.java#mcp-client"
+```
+
+Every tool is registered with the prefix, for example `warehouse_stock_level`. Agents and workflows use it like any other tool, with the same approval rules. For a local server over stdio, use `McpClient.stdio(List.of("command", "arg"))`.
+
+:::warning[Trust the hints only from servers you trust]
+The server's `readOnlyHint` and `idempotentHint` become the tool's flags. They decide whether a call can skip approval and whether it is repeated after a crash.
+:::
+
+The idempotency key is sent in the call's `_meta`.
+
+## Publish your tools
+
+```java file="src/test/java/guides/Setups.java#mcp-server"
+```
+
+- Only the tools you list are offered.
+- Every request needs a bearer token that your `McpAuthorizer` accepts.
+- A caller sees and calls only tools whose `scope` they hold. A tool with no scope is open to every accepted caller.
+
+**Approval rules do not apply here.** They belong to agents, and an MCP caller runs the tool directly. Put a tool that needs a person behind a workflow, and publish a tool that starts it.

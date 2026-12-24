@@ -8,3 +8,8 @@ out/
 *.log
 /durable-agents/example/data/
 .playwright-mcp/
+node_modules/
+/website/build/
+/website/.docusaurus/
+/website/static/api/
+/website/snippets/data/

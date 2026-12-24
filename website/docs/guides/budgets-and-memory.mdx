@@ -1,0 +1,47 @@
+---
+title: Budgets, memory and guardrails
+---
+
+```java file="src/test/java/guides/AgentGuideTest.java#limits"
+```
+
+## Budgets
+
+A limit is a number of tokens, an amount of money, or both. `0` or `null` means no limit. Money needs [prices](model-providers.mdx#set-prices).
+
+| Limit | Covers |
+| --- | --- |
+| `perCall` | One model call |
+| `perSession` | The whole session |
+| `perDay` | Every session of the agent type, per UTC day |
+
+The size of a reply is unknown before the call, so each call's maximum reply is cut to what the budgets have left. The daily budget reserves that amount first and gets back what was not used. Budgets therefore hold, within the error of the input token estimate, even when many sessions run at once.
+
+- A long answer can be cut short when a budget is nearly spent.
+- A call with room for fewer than 32 reply tokens is refused, and the turn fails with `BUDGET`.
+- Budgeted calls ask for at most 4,096 reply tokens unless `perCall` sets fewer.
+
+Running out raises a control event, which reaches your `DurableAgentsListener.onControlEvent`.
+
+## Memory
+
+A session keeps its whole history by default.
+
+- `MemoryPolicy.summariseAfter(40, 10)`: when history passes 40 items, the model summarises the older ones at the start of the next turn, and the last 10 stay word for word.
+- `new MemoryPolicy(30, 0, 0)`: send only the last 30 items.
+
+The summary is a model call, so it costs tokens. There is no memory shared between sessions; see [Limits](../reference/limits.md).
+
+## Guardrails
+
+A guardrail checks the final answer before it is accepted:
+
+```java file="src/test/java/guides/AgentGuideTest.java#guardrail"
+```
+
+`reject` sends the reason back to the model for another try. `block` fails the turn with `GUARDRAIL`. To check tool calls, use a [hook](skills-profiles-hooks.mdx#hooks).
+
+## Pass options for one turn
+
+```java file="src/test/java/guides/AgentGuideTest.java#ask-options"
+```

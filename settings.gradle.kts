@@ -22,3 +22,7 @@ durableAgentsModules.forEach { (name, dir) ->
     include(name)
     project(":$name").projectDir = file(dir)
 }
+
+// The Java code shown on the documentation site. Not published.
+include("docs-snippets")
+project(":docs-snippets").projectDir = file("website/snippets")

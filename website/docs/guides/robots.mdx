@@ -1,0 +1,44 @@
+---
+title: Robots
+---
+
+A robot is a [participant](../concepts/participants.md) with one entity that stands for it in the cluster. The entity's state is what the robot last reported, and when. It never records that the robot did something until the robot says so.
+
+The entity sends tasks, not motor commands. Motion control and emergency stops belong on the robot, whatever an agent or workflow asks for.
+
+## Try it with a simulated fleet
+
+```java file="src/test/java/guides/WorkGuideTest.java#participants"
+```
+
+A workflow gives it work through a `task` node:
+
+```json
+{"id": "shelve", "type": "task", "assignTo": {"capability": "shelve", "kinds": ["robot"]},
+ "input": "{'orderId': input.orderId}", "timeout": "PT5M",
+ "retry": {"maxAttempts": 3, "backoff": "PT1S"}, "next": "done"}
+```
+
+## Connect a real fleet
+
+Write two small parts:
+
+| Part | You supply |
+| --- | --- |
+| `RobotType<S, R>` | The state and report types, how a report changes the state, which reports are about a task, and whether the robot can take one |
+| `FleetConnector<R>` | The list of robots, how to send a command, and where reports come from |
+
+`SimulatedFleet` implements both and is a good starting point.
+
+- Commands carry an idempotency key, the same each time one is sent again. Your fleet system must act on it once.
+- Reports may arrive late or twice. Task updates already recorded are ignored.
+- Position and battery reports update the current state and are not written to the journal.
+
+## When things go wrong
+
+| Event | Result |
+| --- | --- |
+| The robot reports `FAULT` | The step fails with `ROBOT_FAULT`, and `retry` gives it to another robot |
+| The robot reports `FAILED` | The step fails for good with `ROBOT_FAILED` |
+| The robot is offline | The command waits for `robot-offline-queue-limit`, 30 seconds by default, then fails with `ROBOT_OFFLINE` |
+| Every robot is busy | The task goes to the role inbox named after the capability. It does not queue for the next free robot |

@@ -53,10 +53,11 @@ subprojects {
     }
 }
 
-// Library modules are published as Maven artifacts; the example is an application and is not.
+// Library modules are published as Maven artifacts; the example and the documentation's snippets are not.
 // ./gradlew publishToMavenLocal installs them in ~/.m2/repository for other projects on this machine.
 // Publishing to Maven Central also needs signing, a project URL, source control and developers in the POM.
-configure(subprojects.filter { it.name != "durable-agents-example" }) {
+val libraryModules = subprojects.filter { it.name != "durable-agents-example" && it.name != "docs-snippets" }
+configure(libraryModules) {
     apply(plugin = "maven-publish")
 
     extensions.configure<JavaPluginExtension> {
@@ -95,3 +96,27 @@ configure(subprojects.filter { it.name != "durable-agents-example" }) {
     }
 }
 
+// One Javadoc site for every library module, for the documentation site's API reference.
+// Entities and messages in the "internal" packages are left out.
+tasks.register<Javadoc>("apiDocs") {
+    description = "Writes the API reference of all library modules into website/static/api"
+    group = "documentation"
+    val mains = libraryModules.map { it.extensions.getByType<SourceSetContainer>()["main"] }
+    mains.forEach { main ->
+        source(main.allJava.matching {
+            exclude("**/internal/**", "io/durableagents/grpc/v1/**")
+        })
+        classpath += main.output + main.compileClasspath
+    }
+    setDestinationDir(file("website/static/api"))
+    javadocTool.set(project(":durable-agents-core").extensions.getByType<JavaToolchainService>().javadocToolFor {
+        languageVersion.set(JavaLanguageVersion.of(21))
+    })
+    (options as StandardJavadocDocletOptions).apply {
+        encoding = "UTF-8"
+        windowTitle = "Durable Agents API"
+        docTitle = "Durable Agents for Apache Pekko, version ${project.version}"
+        noTimestamp(true)
+        addStringOption("Xdoclint:none", "-quiet")
+    }
+}

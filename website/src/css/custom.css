@@ -1,0 +1,90 @@
+/* The console's look: cool grey ground, slate ink, ballpoint blue, Atkinson Hyperlegible. */
+@import '@fontsource/atkinson-hyperlegible/400.css';
+@import '@fontsource/atkinson-hyperlegible/400-italic.css';
+@import '@fontsource/atkinson-hyperlegible/700.css';
+
+:root {
+  --ifm-font-family-base: 'Atkinson Hyperlegible', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --ifm-font-family-monospace: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --ifm-color-primary: #2347b8;
+  --ifm-color-primary-dark: #2040a6;
+  --ifm-color-primary-darker: #1e3c9c;
+  --ifm-color-primary-darkest: #183181;
+  --ifm-color-primary-light: #264eca;
+  --ifm-color-primary-lighter: #2852d3;
+  --ifm-color-primary-lightest: #4368da;
+  --ifm-font-color-base: #1d2433;
+  --ifm-heading-font-weight: 700;
+  --ifm-h1-font-size: 2.2rem;
+  --ifm-h2-font-size: 1.5rem;
+  --ifm-h3-font-size: 1.15rem;
+  --ifm-code-font-size: 88%;
+  --ifm-border-color: #cfd6de;
+  --ifm-toc-border-color: #e2e7ec;
+  --ifm-global-radius: 6px;
+  --ifm-navbar-shadow: none;
+  --ifm-footer-background-color: transparent;
+  --ifm-footer-padding-vertical: 1.5rem;
+  --ifm-table-stripe-background: transparent;
+}
+
+[data-theme='dark'] {
+  --ifm-color-primary: #9db4f5;
+  --ifm-color-primary-dark: #7d9bf1;
+  --ifm-color-primary-darker: #6d8eef;
+  --ifm-color-primary-darkest: #3d68e9;
+  --ifm-color-primary-light: #bdcdf9;
+  --ifm-color-primary-lighter: #cddafb;
+  --ifm-color-primary-lightest: #ffffff;
+  --ifm-background-color: #151a24;
+  --ifm-background-surface-color: #1b2130;
+  --ifm-font-color-base: #dfe4ec;
+  --ifm-border-color: #333c4d;
+  --ifm-toc-border-color: #2a3242;
+}
+
+.navbar { border-bottom: 1px solid var(--ifm-border-color); }
+.footer { border-top: 1px solid var(--ifm-toc-border-color); font-size: 0.85rem; }
+.theme-doc-markdown { max-width: 46rem; }
+.theme-doc-markdown table { display: block; overflow-x: auto; font-size: 0.94rem; }
+.theme-doc-markdown table th { text-align: left; }
+.theme-doc-markdown table code { white-space: nowrap; }
+.theme-doc-markdown img { border: 1px solid var(--ifm-border-color); border-radius: var(--ifm-global-radius); }
+
+/* Diagrams. Mermaid scopes its own rules by id, so these need !important. */
+.docusaurus-mermaid-container {
+  --diagram-text: var(--ifm-font-color-base);
+  --diagram-line: var(--ifm-color-emphasis-600);
+  --diagram-fill: var(--ifm-color-emphasis-100);
+  --diagram-stroke: var(--ifm-color-primary);
+}
+.docusaurus-mermaid-container svg :is(.node, .actor-man) :is(rect, polygon, path, circle, ellipse),
+.docusaurus-mermaid-container svg rect.actor,
+.docusaurus-mermaid-container svg rect.note {
+  fill: var(--diagram-fill) !important;
+  stroke: var(--diagram-stroke) !important;
+}
+.docusaurus-mermaid-container svg .cluster rect {
+  fill: transparent !important;
+  stroke: var(--diagram-line) !important;
+}
+.docusaurus-mermaid-container svg :is(.flowchart-link, .messageLine0, .messageLine1, .actor-line, .loopLine) {
+  stroke: var(--diagram-line) !important;
+}
+.docusaurus-mermaid-container svg marker path {
+  fill: var(--diagram-line) !important;
+  stroke: var(--diagram-line) !important;
+}
+.docusaurus-mermaid-container svg :is(text, tspan) {
+  fill: var(--diagram-text) !important;
+}
+.docusaurus-mermaid-container svg :is(.nodeLabel, .edgeLabel, .cluster-label, .label) :is(span, p, div),
+.docusaurus-mermaid-container svg :is(.nodeLabel, .edgeLabel) {
+  color: var(--diagram-text) !important;
+}
+.docusaurus-mermaid-container svg :is(.edgeLabel, .labelBkg, .edgeLabel p) {
+  background-color: var(--ifm-background-color) !important;
+}
+.docusaurus-mermaid-container svg .edgeLabel rect {
+  fill: var(--ifm-background-color) !important;
+}

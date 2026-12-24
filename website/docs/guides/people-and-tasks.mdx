@@ -1,0 +1,57 @@
+---
+title: People and tasks
+---
+
+A workflow can wait for a person in two ways:
+
+| Node | Goes to | Use it when |
+| --- | --- | --- |
+| `human` | A role's inbox, such as `finance` | Anyone in the role can answer |
+| `task` | One participant, chosen by capability and limits | The work should be shared out, or may move to an agent |
+
+[Participants](../concepts/participants.md) explains how a `task` node chooses. This page shows the code.
+
+## Say who your people are
+
+```java file="src/test/java/guides/WorkGuideTest.java#people"
+```
+
+Pass it to `.people(people)`. For real use, implement `PersonDirectory` over your staff table or identity provider. Names are shown on screens and never recorded.
+
+Set presence from your own login or calendar:
+
+```java file="src/test/java/guides/WorkGuideTest.java#presence"
+```
+
+## Choose who may take tasks
+
+```java
+.assignmentPolicy(AssignmentPolicy.NO_AGENTS)
+```
+
+`AS_DECLARED` is the default and follows the node. `NO_AGENTS` leaves agents out. `PEOPLE_ONLY` allows only people. A lambda can decide by workflow, node and input, for example to let agents take small amounts.
+
+## Show and decide tasks
+
+| Call | Returns or does |
+| --- | --- |
+| `tasks().pending("finance")` | Tasks in a role's inbox |
+| `tasks().pendingFor(ParticipantId.person("asha"))` | Tasks offered to Asha |
+| `tasks().accept(taskId, by)` | Records that they took it |
+| `tasks().decline(taskId, by, reason)` | Passes it to the next candidate |
+| `tasks().delegate(taskId, by, to)` | Gives it to someone else |
+| `tasks().reassign(taskId, role, to)` | Moves it to a person, or back to a role |
+| `tasks().decide(taskId, decision)` | Answers it |
+
+```java file="src/test/java/guides/WorkGuideTest.java#decide"
+```
+
+When a task is offered to a person, only they or their delegate can decide it, as `person:<id>`. The next node reads the answer from state: `state.review.decision`, `state.review.by`. Use `Decision.complete(output, by)` to return data instead of a yes or no.
+
+## Time limits
+
+`timeout` with `escalateTo` moves the work once: to another role for a `human` node, or to another capability for a `task` node. If that also times out, or there is no `escalateTo`, the step fails with `TIMEOUT`.
+
+## Tell people about new work
+
+`DurableAgentsListener.onTaskOpened` is called when a task opens. It is called at most once, and a call missed in a crash is not repeated, so treat it as a prompt and read the inbox for the truth.
