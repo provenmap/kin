@@ -425,6 +425,21 @@ class ConsoleTest {
     }
 
     @Test
+    void theStepEditorIsToldWhatAStepCanUse() throws Exception {
+        User vic = new User().signIn("vic", "pw-v");
+        JsonNode parts = vic.json("api/v1/workflow-parts");
+        assertThat(parts.path("agents").findValuesAsText("name")).contains("refunder");
+        JsonNode refund = null;
+        for (JsonNode t : parts.path("tools")) if ("issue_refund".equals(t.path("name").asText())) refund = t;
+        assertThat(refund).isNotNull();
+        assertThat(refund.path("inputs").findValuesAsText("name")).contains("orderId", "amount");
+        assertThat(refund.path("readOnly").asBoolean()).isFalse();
+        // The role that approves refunds, from the agent's tool rule.
+        assertThat(parts.path("roles").toString()).contains("finance");
+        assertThat(new User().get("api/v1/workflow-parts").statusCode()).isEqualTo(401);
+    }
+
+    @Test
     void operatorsRunWorkflowsFromTheConsoleAndEveryActionIsAudited() throws Exception {
         User vic = new User().signIn("vic", "pw-v");
         User pia = new User().signIn("pia", "pw-p");
