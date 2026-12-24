@@ -101,7 +101,7 @@ public final class Main {
 
     record Options(int nodes, int viewerPort, int mcpPort, int seedPort, Duration rate, boolean traffic,
                    boolean autoReview, boolean worker, int index, int dbPort, long parentPid, boolean demo,
-                   boolean autonomy, int consolePort) {}
+                   boolean autonomy, int consolePort, boolean manual) {}
 
     public static void main(String[] args) throws Exception {
         Options o = parse(args);
@@ -114,7 +114,7 @@ public final class Main {
         int nodes = 1, viewerPort = 8090, mcpPort = 8091, seedPort = 0, index = 1, dbPort = 0, consolePort = 8092;
         long parentPid = 0;
         Duration rate = Duration.ofSeconds(6);
-        boolean traffic = true, autoReview = true, worker = false, demo = false, autonomy = false;
+        boolean traffic = true, autoReview = true, worker = false, demo = false, autonomy = false, manual = false;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--cluster" -> nodes = Integer.parseInt(args[++i]);
@@ -126,6 +126,7 @@ public final class Main {
                 case "--no-traffic" -> traffic = false;
                 case "--no-auto-review" -> autoReview = false;
                 case "--demo" -> demo = true;
+                case "--manual" -> { manual = true; demo = true; traffic = false; autoReview = false; }
                 case "--autonomy" -> autonomy = true;
                 case "--worker" -> worker = true;
                 case "--index" -> index = Integer.parseInt(args[++i]);
@@ -133,8 +134,10 @@ public final class Main {
                 case "--parent-pid" -> parentPid = Long.parseLong(args[++i]);
                 case "--help", "-h" -> {
                     System.out.println("""
-                            Usage: run-example.sh [--cluster N] [--rate SECONDS] [--no-traffic] [--no-auto-review] [--demo]
+                            Usage: run-example.sh [--manual] [--cluster N] [--rate SECONDS] [--no-traffic] [--no-auto-review] [--demo]
                                                   [--autonomy] [--viewer-port 8090] [--mcp-port 8091] [--console-port 8092]
+                              --manual           nothing moves until you start it: opens on the work map, where you
+                                                 start one request at a time and answer the approvals yourself
                               --cluster N        run N nodes (this one and N-1 worker JVMs); turns on demo mode
                               --rate SECONDS     start a return request this often (default 6)
                               --no-traffic       start nothing; drive it yourself
@@ -149,7 +152,7 @@ public final class Main {
             }
         }
         return new Options(nodes, viewerPort, mcpPort, seedPort, rate, traffic, autoReview, worker, index, dbPort,
-                parentPid, demo || nodes > 1, autonomy, consolePort);
+                parentPid, demo || nodes > 1, autonomy, consolePort, manual);
     }
 
     // ------------------------------------------------------------------------------------------------
@@ -245,6 +248,13 @@ public final class Main {
                         .withViewerUrl("http://127.0.0.1:" + o.viewerPort() + "/"))
                 .start().toCompletableFuture().get(10, TimeUnit.SECONDS);
 
+        if (o.manual()) {
+            // The stock check runs every two minutes; paused, the map stays still until someone starts something.
+            var paused = Governance.of(runtime).pauseTrigger(io.durableagents.governance.Principal.of("example",
+                            RoleGrant.of(ConsoleRole.ADMIN)), "stock-check", "Started with --manual")
+                    .toCompletableFuture().get(10, TimeUnit.SECONDS);
+            if (!paused.done()) log.warn("Could not pause the stock check: {}", paused.message());
+        }
         if (o.autoReview()) traffic.startReviewer(Duration.ofSeconds(6), PEOPLE.all());
         if (o.traffic()) traffic.startReturns(o.rate());
 
@@ -256,7 +266,8 @@ public final class Main {
         System.out.println("  MCP endpoint: http://127.0.0.1:" + o.mcpPort() + "/mcp (warehouse tools; bearer token required)");
         System.out.println("  Postgres:     localhost:" + pg.port() + " (embedded, removed on exit)");
         System.out.println("  Model:        " + model + (model.startsWith("demo") ? " (built in; set DURABLE_AGENTS_MODEL to use a real one)" : ""));
-        if (o.demo()) System.out.println("  Demo mode:    the floor's scenario panel sets traffic, stops a worker node, faults a robot and more.");
+        if (o.manual()) System.out.println("  By hand:      nothing runs until you start it from the work map in the dev viewer.");
+        else if (o.demo()) System.out.println("  Demo mode:    the floor's scenario panel sets traffic, stops a worker node, faults a robot and more.");
         System.out.println("  Autonomy:     " + (o.autonomy() ? "the refund-approver agent takes reviews up to 70" : "people only (add --autonomy to let an agent take small reviews)"));
         System.out.println("  Press Ctrl+C to stop.");
         System.out.println();
@@ -357,6 +368,7 @@ public final class Main {
                                         : HookDecision.proceed()))
                         .build())
                 .agent(AgentDefinition.builder("returns-classifier", "2")
+                        .purpose("Reads a return request, checks what it needs, and says what kind it is and whether it is refundable")
                         .prompt("returns-classifier", "2", """
                                 You classify product return requests for an online store.
                                 Read the order id, the customer's reason and the amount, then check what you need \
@@ -372,6 +384,7 @@ public final class Main {
                         .modelRetries(new RetryPolicy(3, Duration.ofSeconds(1), Duration.ofSeconds(8)))
                         .build())
                 .agent(AgentDefinition.builder("returns-assistant", "1")
+                        .purpose("Chats with customers about their orders and can refund them")
                         .prompt("returns-assistant", "1", """
                                 You are the returns assistant of an online store. Be brief and friendly.
                                 Look orders up before answering. Check stock with the warehouse tool when asked about \
@@ -390,6 +403,7 @@ public final class Main {
                         .skill("carrier-checks")
                         .build())
                 .agent(AgentDefinition.builder("returns-planner", "1")
+                        .purpose("Writes the steps to resolve a wrong item; the workflow checks and runs them")
                         .prompt("returns-planner", "1", """
                                 You plan how to resolve a return. You get a goal, the order, the node types and tools you                                 may use, and the schema of a plan. Check the order and the stock first, then answer with                                 only the plan as a JSON object: {"start": first node id, "nodes": [...]}. Use only the                                 allowed tools. Every path must end in an end node.""")
                         .extend("returns-desk")
@@ -398,6 +412,7 @@ public final class Main {
                                  "properties":{"start":{"type":"string"},"nodes":{"type":"array"}}}"""))
                         .build())
                 .agent(AgentDefinition.builder("refund-approver", "1")
+                        .purpose("Approves refunds up to 70 in a person's place, only when the example runs with --autonomy")
                         .prompt("refund-approver", "1", """
                                 You approve refunds for the returns desk. You get the order id, the amount and the category.                                 Answer with only a JSON object: {"decision": "APPROVE" or "REJECT", "note": one short sentence}.""")
                         .model(model)

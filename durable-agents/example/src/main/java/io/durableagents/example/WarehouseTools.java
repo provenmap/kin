@@ -11,13 +11,13 @@ import java.util.Map;
  */
 public class WarehouseTools {
 
-    @AgentTool(description = "Units in stock for a SKU", readOnly = true)
+    @AgentTool(description = "Units in stock for a SKU, from the warehouse's MCP server", readOnly = true)
     public Map<String, Object> stockLevel(@Description("SKU, such as SKU-112") String sku) {
         int units = Math.abs(sku.hashCode()) % 9;
         return Map.of("sku", sku, "units", units, "restockDays", units == 0 ? 6 : 0);
     }
 
-    @AgentTool(description = "Creates a prepaid return label for an order", idempotent = true)
+    @AgentTool(description = "Creates a prepaid return label for an order, on the warehouse's MCP server", idempotent = true)
     public Map<String, Object> createReturnLabel(@Description("Order id") String orderId) {
         return Map.of("orderId", orderId, "labelId", "LBL-" + Math.abs(orderId.hashCode() % 100000), "carrier", "demo-carrier");
     }

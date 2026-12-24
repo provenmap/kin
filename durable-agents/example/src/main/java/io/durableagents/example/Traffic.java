@@ -122,6 +122,110 @@ final class Traffic implements DemoControls {
         return java.util.concurrent.CompletableFuture.completedFuture("Started chats " + String.join(", ", sessions));
     }
 
+    // ------------------------------------------------------------------------------------------- started by hand
+
+    @Override
+    public java.util.List<Start> starts() {
+        return java.util.List.of(
+                new Start("small-damage", "Broken item, small amount",
+                        "The classifier agent decides alone. The refund is under 50, so no person is asked. Then label, courier and a robot.",
+                        "A customer returns a broken item worth 50 or less. The classifier agent checks the carrier's record and "
+                                + "says it is refundable. The workflow refunds it at once, makes a return label and tells the customer. "
+                                + "The carrier collects the parcel, and a robot puts it on the shelf."),
+                new Start("large-damage", "Broken item, large amount",
+                        "The classifier checks the order and the carrier at once. The refund is over 50, so a person has to approve it.",
+                        "A customer returns a broken item worth more than 60. The classifier agent checks the order and the "
+                                + "carrier's record at the same time. Refunds over 50 need a person, so the workflow picks someone whose "
+                                + "limit covers the amount and stops until they answer. Approve, and it refunds, collects and shelves the "
+                                + "item. Reject, and it tells the customer no and ends."),
+                new Start("wrong-item", "Wrong item sent",
+                        "Two agents: the classifier sorts it, then the planner writes its own steps and the workflow runs them.",
+                        "A customer got the wrong item. The classifier agent looks up the order and the stock. Then the planner "
+                                + "agent writes the steps to put it right: here, reserve a replacement and tell the customer. The workflow "
+                                + "checks that plan and runs it, then has the wrong item collected and shelved."),
+                new Start("changed-mind", "Changed their mind",
+                        "The classifier looks at how often this customer returns things, and the workflow declines.",
+                        "A customer no longer wants an item worth more than 30. The classifier agent looks up the order and how "
+                                + "often this customer returns things, and says it is not refundable. The workflow tells the customer and "
+                                + "ends. Nothing is refunded or collected."),
+                new Start("where-is-it", "Chat: where is my order?",
+                        "The assistant agent asks another agent, the carrier desk, and passes the answer on.",
+                        "A customer asks where their parcel is. No workflow runs: this is a conversation with the assistant agent. "
+                                + "It looks up the order, asks the carrier-desk agent, which reads the carrier's tracking record, and "
+                                + "answers the customer."),
+                new Start("refund-chat", "Chat: please refund me",
+                        "The assistant wants to refund more than 50, so it stops and waits for finance.",
+                        "A customer asks for a refund of more than 50 in a chat. No workflow runs: the assistant agent looks up the "
+                                + "order and tries to refund it. Its refund tool needs approval above 50, so the agent stops until finance "
+                                + "answers. Approve, and it refunds and replies. Reject, and it tells the customer a colleague will look at it."));
+    }
+
+    /** The orders and people are made up, so whoever watches the demo may answer for them. */
+    @Override
+    public boolean answersTasks() {
+        return true;
+    }
+
+    @Override
+    public java.util.Map<String, String> agentIcons() {
+        return java.util.Map.of("returns-classifier", "tag", "returns-assistant", "chat", "carrier-desk", "pin",
+                "returns-planner", "plan", "refund-approver", "approve");
+    }
+
+    @Override
+    public java.util.List<String> workflows() {
+        return java.util.List.of("return-request", "stock-check");
+    }
+
+    @Override
+    public java.util.concurrent.CompletionStage<Started> start(String name) {
+        return switch (name) {
+            case "small-damage" -> startReturn("The vase arrived broken in the box", o -> total(o) > 20 && total(o) <= 50);
+            case "large-damage" -> startReturn("Screen scratched on arrival", o -> total(o) > 60);
+            case "wrong-item" -> startReturn("Wrong size, I ordered a medium", Traffic::replacementInStock);
+            case "changed-mind" -> startReturn("I changed my mind", o -> total(o) > 30);
+            case "where-is-it" -> startChat("Hi, where is my order %s?", o -> true);
+            case "refund-chat" -> startChat("My parcel %s came broken, please refund me.", o -> total(o) > 50);
+            default -> DemoControls.super.start(name);
+        };
+    }
+
+    private java.util.concurrent.CompletionStage<Started> startReturn(String reason, java.util.function.Predicate<String> fits) {
+        String order = orderThat(fits);
+        String instance = "return-" + seq.incrementAndGet() + "-" + order;
+        var input = Json.object().put("orderId", order).put("reason", reason).put("amount", total(order));
+        return runtime.workflows().start("return-request", instance, input, StartOptions.defaults().subject("customer-of-" + order))
+                .thenApply(v -> new Started("Order " + order + ", amount " + total(order) + ": \"" + reason + "\"", "workflow", instance));
+    }
+
+    private java.util.concurrent.CompletionStage<Started> startChat(String text, java.util.function.Predicate<String> fits) {
+        String order = orderThat(fits);
+        String message = String.format(text, order);
+        String session = "chat-" + seq.incrementAndGet();
+        // The answer arrives later, on the map; starting does not wait for it.
+        runtime.agents().ask("returns-assistant", session, Json.text(message),
+                        AskOptions.defaults().subject("customer-of-" + order).timeout(Duration.ofMinutes(5)))
+                .whenComplete((r, err) -> { if (err != null) log.warn("Chat {} failed: {}", session, err.toString()); });
+        return java.util.concurrent.CompletableFuture.completedFuture(
+                new Started("\"" + message + "\"", "session", "returns-assistant|" + session));
+    }
+
+    /** A random order the case needs. Ids ending in 7 are left out: the built-in model fumbles those on purpose. */
+    static String orderThat(java.util.function.Predicate<String> fits) {
+        String order;
+        do order = orderId(); while (order.endsWith("7") || !fits.test(order));
+        return order;
+    }
+
+    private static int total(String order) {
+        return ((Number) ReturnsTools.order(order).get("total")).intValue();
+    }
+
+    private static boolean replacementInStock(String order) {
+        String sku = (String) ReturnsTools.order(order).get("sku");
+        return ((Number) new WarehouseTools().stockLevel(sku).get("units")).intValue() > 0;
+    }
+
     @Override
     public String replayModel() {
         return "demo-v2";

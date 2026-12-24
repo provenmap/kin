@@ -250,6 +250,13 @@ final class ActivityHub {
                 new Seen(entityType, entityId, null, null, null, null, true, null, null, null));
     }
 
+    /** The workflow types heard of so far. */
+    synchronized Set<String> workflowTypes() {
+        Set<String> types = new HashSet<>();
+        for (Seen s : entities.values()) if ("workflow".equals(s.entityType()) && s.name() != null) types.add(s.name());
+        return types;
+    }
+
     synchronized ArrayNode recentJson() {
         ArrayNode a = Json.mapper().createArrayNode();
         for (Activity x : recent) a.add(json(x));

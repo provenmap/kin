@@ -14,7 +14,7 @@
       <svg viewBox="0 0 24 24" width="22" height="22"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M6 9v2a4 4 0 0 0 4 4h0M18 9v2a4 4 0 0 1-4 4h0"/></svg>
     </span>
     <span id="title">Durable Agents</span>
-    <span class="sub">dev viewer · read-only</span>
+    <span class="sub" id="sub">dev viewer · read-only</span>
   </div>
   <nav class="tabs" role="tablist">
     <button role="tab" data-tab="floor" class="active" title="Live floor (1)">Floor</button>
@@ -69,13 +69,14 @@
     <div class="detail wide">
       <div class="detail-head">
         <h2>Who works with whom</h2>
-        <span class="dim">Each edge is work passing from one participant to another: a trigger starting a workflow, a step handed to an agent, a tool call, a task for a person or robot, an agent calling an agent. Thicker means more often.</span>
+        <span class="dim">Every agent, tool, person and robot in the system, and who hands work to whom. A faint line is a link that exists; a solid one has carried work, and thicker means more often.</span>
         <span id="map-window" class="seg" role="group" aria-label="Window">
           <button type="button" data-w="1m" aria-pressed="false">1 min</button>
           <button type="button" data-w="5m" aria-pressed="true">5 min</button>
           <button type="button" data-w="15m" aria-pressed="false">15 min</button>
         </span>
       </div>
+      <div id="map-starts" class="scenarios" hidden></div>
       <div class="map-layout">
         <div class="graph-wrap"><svg id="map-svg" role="group" aria-label="Work map"></svg></div>
         <aside id="map-side" class="map-side"></aside>

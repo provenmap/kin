@@ -42,6 +42,7 @@ class DevViewerTest {
     static DurableAgents runtime;
     static ServerBinding binding;
     static String base;
+    static final HandStarted controls = new HandStarted();
     static final HttpClient http = HttpClient.newHttpClient();
 
     @BeforeAll
@@ -67,9 +68,41 @@ class DevViewerTest {
                 .tools(new ToolRegistry())
                 .agent(AgentDefinition.builder("greeter", "1").prompt("greet", "1", "Greet people.").model("m").build())
                 .start();
-        binding = DevViewer.start(runtime, DevViewer.Options.local(0).withDemoMode(true).withTitle("Test").withPayloads(true))
+        binding = DevViewer.start(runtime, DevViewer.Options.local(0).withDemoMode(true).withTitle("Test").withPayloads(true),
+                        controls)
                 .toCompletableFuture().get(10, TimeUnit.SECONDS);
         base = "http://127.0.0.1:" + binding.localAddress().getPort() + "/";
+    }
+
+    /** Offers one piece of work to start by hand, as an application would. */
+    static final class HandStarted implements DemoControls {
+        @Override
+        public List<Start> starts() {
+            return List.of(new Start("hi", "Say hello", "The greeter answers.", "One agent, one answer."));
+        }
+
+        @Override
+        public java.util.concurrent.CompletionStage<Started> start(String name) {
+            runtime.agents().ask("greeter", "by-hand", "Lin");
+            return CompletableFuture.completedFuture(new Started("Lin says hello", "session", "greeter|by-hand"));
+        }
+
+        boolean answers = true;
+
+        @Override
+        public boolean answersTasks() {
+            return answers;
+        }
+
+        @Override
+        public java.util.Map<String, String> agentIcons() {
+            return java.util.Map.of("greeter", "chat");
+        }
+
+        @Override
+        public List<String> workflows() {
+            return List.of("map-only", "not-published");
+        }
     }
 
     @AfterAll
@@ -125,7 +158,7 @@ class DevViewerTest {
         assertThat(page.statusCode()).isEqualTo(200);
         assertThat(page.body()).contains("dev viewer");
         assertThat(get("app.js").body()).contains("startRouter");
-        for (String module : List.of("ui", "router", "floor", "workmap", "costs", "workflow", "timeline", "drawer", "session", "participants", "replay", "calls")) {
+        for (String module : List.of("ui", "router", "floor", "workmap", "run", "icons", "costs", "workflow", "timeline", "drawer", "session", "participants", "replay", "calls")) {
             HttpResponse<String> js = get("js/" + module + ".js");
             assertThat(js.statusCode()).as(module).isEqualTo(200);
             assertThat(js.headers().firstValue("Content-Type").orElse("")).contains("javascript");
@@ -236,6 +269,72 @@ class DevViewerTest {
         assertThat(streamed).anyMatch(s -> s.contains("TurnCompleted"));
         assertThat(streamed).anyMatch(s -> s.contains("StepStarted"));
         assertThat(getJson("api/recent").size()).isGreaterThan(3);
+    }
+
+    @Test
+    void drawsTheWholeMapBeforeAnyWorkMoves() throws Exception {
+        runtime.workflows().publish(Json.parse("""
+                {"schemaVersion":"1","id":"map-only","start":"g","nodes":[
+                  {"id":"g","type":"agent","name":"Greet","agent":"greeter","input":"input.name","next":"check"},
+                  {"id":"check","type":"human","name":"Check it","role":"map-test","next":"end"},
+                  {"id":"end","type":"end"}]}"""), "test").toCompletableFuture().get(5, TimeUnit.SECONDS);
+        JsonNode map = getJson("api/topology");
+        assertThat(map.path("nodes").findValuesAsText("id"))
+                .contains("app:application", "workflow:map-only", "agent:greeter", "role:map-test")
+                .doesNotContain("workflow:not-published");
+        assertThat(map.path("edges").toString())
+                .contains("{\"from\":\"app:application\",\"to\":\"workflow:map-only\"")
+                .contains("{\"from\":\"workflow:map-only\",\"to\":\"agent:greeter\",\"why\":[\"Greet\"]}")
+                .contains("{\"from\":\"workflow:map-only\",\"to\":\"role:map-test\",\"why\":[\"Check it\"]}");
+        for (JsonNode n : map.path("nodes")) {
+            if ("agent:greeter".equals(n.path("id").asText())) assertThat(n.path("icon").asText()).isEqualTo("chat");
+        }
+        assertThat(map.path("steps").path("map-only").path("check").path("type").asText()).isEqualTo("human");
+    }
+
+    @Test
+    void startsWorkByHandAndAnswersItsTask() throws Exception {
+        assertThat(getJson("api/info").path("firstView").asText()).isEqualTo("map");
+        assertThat(getJson("api/demo/starts").get(0).path("label").asText()).isEqualTo("Say hello");
+        assertThat(getJson("api/demo/starts").get(0).path("description").asText()).isEqualTo("One agent, one answer.");
+        assertThat(post("api/demo/start", "{\"name\":\"nope\"}").statusCode()).isEqualTo(404);
+        JsonNode started = Json.parse(post("api/demo/start", "{\"name\":\"hi\"}").body());
+        assertThat(started.path("entityId").asText()).isEqualTo("greeter|by-hand");
+
+        runtime.workflows().publish(Json.parse("""
+                {"schemaVersion":"1","id":"ask-me","start":"ok","nodes":[
+                  {"id":"ok","type":"human","role":"by-hand","input":"{'amount': input.amount}","next":"end"},
+                  {"id":"end","type":"end","result":"{'decision': state.ok.decision}"}]}"""), "test").toCompletableFuture().get(5, TimeUnit.SECONDS);
+        runtime.workflows().start("ask-me", "ask-1", Json.object().put("amount", 70), StartOptions.defaults())
+                .toCompletableFuture().get(5, TimeUnit.SECONDS);
+        JsonNode task = null;
+        long deadline = System.currentTimeMillis() + 5000;
+        while (task == null && System.currentTimeMillis() < deadline) {
+            for (JsonNode t : getJson("api/demo/tasks")) if ("by-hand".equals(t.path("role").asText())) task = t;
+            if (task == null) Thread.sleep(50);
+        }
+        assertThat(task).isNotNull();
+        assertThat(task.path("details").path("amount").asInt()).isEqualTo(70);
+        String id = task.path("taskId").asText();
+        assertThat(post("api/demo/decide", "{\"taskId\":\"" + id + "\"}").statusCode()).isEqualTo(400);
+        assertThat(post("api/demo/decide", "{\"taskId\":\"nonsense\",\"approve\":true}").statusCode()).isEqualTo(400);
+        String yes = "{\"taskId\":\"" + id + "\",\"approve\":true}";
+        // Demo mode alone does not allow it: the application has to turn it on.
+        assertThat(DemoControls.NONE.answersTasks()).isFalse();
+        controls.answers = false;
+        try {
+            assertThat(post("api/demo/decide", yes).statusCode()).isEqualTo(403);
+            assertThat(getJson("api/info").path("answersTasks").asBoolean()).isFalse();
+        } finally {
+            controls.answers = true;
+        }
+        assertThat(Json.parse(post("api/demo/decide", yes).body()).path("done").asBoolean()).isTrue();
+        var result = runtime.workflows().awaitResult("ask-1", Duration.ofSeconds(5)).toCompletableFuture().get(6, TimeUnit.SECONDS);
+        assertThat(Json.toJson(result).toString()).contains("APPROVE");
+        assertThat(getJson("api/workflows/ask-1/events").toString() + getJson("api/workflows/ask-1/steps/"
+                + java.net.URLEncoder.encode(getJson("api/workflows/ask-1").path("status").path("steps").get(0).path("stepKey").asText(), StandardCharsets.UTF_8)))
+                .contains("Approved in the dev viewer");
+        assertThat(Json.parse(post("api/demo/decide", yes).body()).path("done").asBoolean()).isFalse();
     }
 
     private HttpResponse<String> post(String path, String body) throws Exception {

@@ -145,6 +145,13 @@ async function start() {
     document.title = `${info.title || 'Durable Agents'} · dev viewer`;
     $('#node').textContent = shortNode(info.node);
     $('#demo').hidden = !info.demoMode;
+    if (info.demoMode) $('#sub').textContent = 'dev viewer';
+    if (info.firstView === 'map') {
+      if (!location.hash) history.replaceState(null, '', '#/map');
+      // The map tells the story in sentences; the raw notices are one click away.
+      logEl.classList.add('collapsed');
+      $('#log-toggle').textContent = 'show';
+    }
   } catch (e) { console.warn(e); }
   try {
     for (const a of await api('api/recent')) { logLine(a); noteEntity(a); }

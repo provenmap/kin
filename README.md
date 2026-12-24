@@ -16,7 +16,8 @@ brew install openjdk@21
 `JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home`.
 
 ```sh
-./run-example.sh               # one node
+./run-example.sh --manual      # nothing moves until you start it; best for a first look
+./run-example.sh               # one node, with traffic of its own
 ./run-example.sh --cluster 3   # three JVMs in one cluster, with "Stop node" in the viewer
 ./run-example.sh --help
 ```
@@ -27,12 +28,31 @@ Then open http://127.0.0.1:8090/.
 
 The example is a returns desk. A classifier agent reads each return request and decides for itself what to check first: the order, the carrier's tracking record, the customer's recent returns, or replacement stock (over MCP). A low-value claim gets no checks; a high-value damage claim gets two at once. A workflow routes it to an automatic refund, a review, a plan or a decline. A review is a task node: it goes to whoever has the `approve-refund` capability with a high enough limit, chosen from three demo people (and, with `--autonomy`, a `refund-approver` agent for amounts up to 70). A wrong item goes to a plan node: a `returns-planner` agent checks the order and the stock, then writes the steps (reserve a replacement, or refund) and the engine checks, guards and runs them. The workflow then calls a warehouse tool over MCP, waits for a carrier (an external task) and a parcel-received event, has one of five simulated robots shelve the parcel (a task node for robots), and settles after a timer. Every third request arrives as a `return-requested` event, which a trigger turns into a workflow, and a schedule starts a `stock-check` workflow every two minutes. A returns-assistant agent answers customer chats in parallel. Built-in traffic starts a request every 6 seconds; built-in reviewers act as the three people and answer their tasks, and now and then one turns a task down so it moves to the next person.
 
+### One request at a time
+
+`./run-example.sh --manual` starts no traffic, pauses the stock check and leaves approvals to you. The viewer opens on the work map: every agent, tool, person and robot, with a dashed line wherever one may hand work to another. Each kind of participant has its own icon, and each agent its own colour, which its lines, moving dots and steps share. Click a box to see what it is, whom it hands work to and who hands work to it.
+
+Press a button above the map to start one request. A description of the request appears beside the map, and under it each hand-over as it happens, numbered as on the map.
+
+| Button | What it shows |
+| --- | --- |
+| Broken item, small amount | One agent decides, and the workflow does the rest: refund, label, courier, robot |
+| Broken item, large amount | The agent runs two checks at once, then a person has to approve. The work stops until you press **Approve** or **Reject** |
+| Wrong item sent | Two agents: one sorts the request, the other writes the steps the workflow then runs |
+| Changed their mind | The agent checks the customer's past returns, and the workflow declines |
+| Chat: where is my order? | An agent asks another agent |
+| Chat: please refund me | An agent wants to refund more than 50, so it stops and asks finance |
+
+Tick **one step at a time** to move the map on with **Next**. Only the map waits; the system carries on, and a review left unanswered for two minutes goes to the returns lead. With a real model, an agent may choose differently from the table.
+
+**Approve** and **Reject** on the map need no sign-in and check no role or limit. The decision is recorded in the name of the person holding the task, with the note "Approved in the dev viewer" or "Rejected in the dev viewer". They are off unless an application runs the viewer in demo mode and its `DemoControls.answersTasks()` returns true, as this example does. Real approvals belong in the console.
+
 ### What to look at in the viewer
 
 | Tab | Try this |
 | --- | --- |
 | Floor | The first screen. Each cluster node is a band, and every live workflow instance, session and robot is a dot in it, coloured by state. Along the top: sessions active, workflows running, tasks for people, robots busy, tokens per minute and spend today, each with its last 15 minutes. Hover a dot for its id, click it to open it. With `--cluster 3`, press **Stop node** on a worker band. The JVM halts at once. Its dots wait in a "No node yet" band and then fly to the other nodes as their entities start there, carrying on from their last finished step. A panel then counts what moved, the workflow steps redone (read from the journal; 0 is expected) and the model calls made again because they were in flight, and each moved instance's graph marks the step it resumed. In demo mode a scenario panel sits above the cost strip: a traffic slider (1–50 return requests a minute), Stop a node, Robot fault, Run an agent out of budget and Restore the budget, Replay a session with another model, and Send five large refund requests, each with a caption saying what to watch. `#/floor?simulate=1000` draws 1,000 simulated entities instead, with a working Stop node. |
-| Work map | Who works with whom: triggers, workflow types, agents, tools, systems, people and robots, with an edge wherever work passed in the last 1, 5 or 15 minutes. A pulse runs along an edge each time. Click an edge for the instances that used it, then **follow** one to number its journey: started, classified by an agent, tools, a person's review, a robot's shelving. |
+| Work map | Who works with whom: triggers, workflow types, agents, tools, systems, people and robots. A dashed line is a link that exists; a solid one carried work in the last 1, 5 or 15 minutes. Click a box to see what it is and who it works with. A pulse runs along an edge each time. Click an edge for the instances that used it, then **follow** one to number its journey: started, classified by an agent, tools, a person's review, a robot's shelving. |
 | Workflows | Pick an instance. The graph colours each node as it runs: blue running, amber waiting, green finished. Click a node or a step to open the step drawer: who did it, each attempt, the decision, the input and output, and for **Classify** the path the agent took inside it (which tools it chose at each model call, retries, and its answer). The workflow is fixed; the agent's path is not, and it differs between instances. The review node shows who holds the task. On a **Resolve a wrong item** step, **Show the plan here** draws the plan the agent wrote under the graph, with the approval and undo steps the engine added. The timeline shows where the time went, with waits hatched. Drag the slider, or press **Play**, to see the instance as it was at each event. The header shows what started the instance (a trigger, a plan, or the application). |
 | Sessions | One agent session's path as a graph (each model call, the tools it chose, approvals, the outcome), then tokens and cost per call, then the turn's calls: model calls, tool calls and calls to other agents on one time axis, each call to another agent opening into that agent's turn (chats that ask "where is my order" call `carrier-desk`), then the transcript: the input, each reply, tool calls with their arguments and results, approvals and who decided, and the answer. Chats that ask for a refund above 50 show the approval between the model's choice and the refund. The example turns on `showPayloads`, so the text is shown; by default the viewer shows only ids, names, counts and costs. |
 | Participants | Cards for the three people, the agents and the five robots: presence, open tasks and the oldest one's age, capabilities with their limits, each agent's version and spend today against its daily budget, and each robot's last report and position on a bay grid. A task that moves to another person flies to their card. The triggers count down to their next run. In demo mode, **fault** makes a robot's next task fail (the step moves to another robot) and **disconnect** takes it offline. With `--cluster 3`, these buttons act on the first node's copy of the simulated fleet, so they affect only robots whose entity runs there. |
@@ -78,6 +98,7 @@ Sign in as `pia` and open **Policies**. Each agent has four autonomy levels, Sug
 
 | Option | Effect |
 | --- | --- |
+| `--manual` | Start nothing, pause the stock check and leave approvals open; start requests from the work map. Turns on demo mode. |
 | `--cluster N` | Run N nodes: this JVM and N-1 worker JVMs. Turns on demo mode. |
 | `--rate SECONDS` | Start a return request this often (default 6) |
 | `--no-traffic` | Start nothing |
@@ -104,7 +125,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 ./gradlew test
 ```
 
-156 tests. The Postgres tests start their own embedded Postgres. Add `--rerun` to run them again when nothing has changed.
+158 tests. The Postgres tests start their own embedded Postgres. Add `--rerun` to run them again when nothing has changed.
 
 | Module | Tests | Covers |
 | --- | --- | --- |
@@ -128,7 +149,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 | langchain4j | 5 | The gateway against fake LangChain4j models |
 | mcp | 4 | MCP endpoint over HTTP with scopes, 401 without a token, MCP tools used by an agent, MCP over stdio with a child process |
 | grpc | 1 | gRPC tool service in process |
-| viewer | 1 | Every viewer endpoint and the event stream |
+| viewer | 3 | Every viewer endpoint and the event stream, the full work map before work moves, and work started and answered by hand |
 
 ## Modules
 

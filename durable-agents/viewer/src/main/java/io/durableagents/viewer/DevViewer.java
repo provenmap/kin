@@ -179,7 +179,14 @@ public final class DevViewer extends AllDirectives {
                         path("flows", () -> get(() -> parameterOptional("instance", inst -> inst.isPresent()
                                 ? json(hub.journeyJson(inst.get()))
                                 : parameterOptional("window", w -> json(hub.flowsJson(window(w.orElse("5m")))))))),
+                        path("topology", () -> get(() -> jsonAsync(topology()))),
                         path("agents", () -> get(() -> jsonAsync(agents()))),
+                        path(PathMatchers.segment("demo").slash("starts"), () -> get(() -> json(starts()))),
+                        path(PathMatchers.segment("demo").slash("start"), () -> post(() ->
+                                entity(Unmarshaller.entityToString(), body -> startWork(body)))),
+                        path(PathMatchers.segment("demo").slash("tasks"), () -> get(() -> jsonAsync(openTasks()))),
+                        path(PathMatchers.segment("demo").slash("decide"), () -> post(() ->
+                                entity(Unmarshaller.entityToString(), body -> decide(body)))),
                         path("failover", () -> get(() -> parameterOptional("workflow", wfId -> wfId.isPresent()
                                 ? json(movesOf("workflow", wfId.get())) : jsonAsync(failover())))),
                         path(PathMatchers.segment("demo").slash("traffic"), () -> concat(
@@ -210,6 +217,9 @@ public final class DevViewer extends AllDirectives {
         return Json.object().put("node", Cluster.get(system).selfMember().address().toString())
                 .put("demoMode", options.demoMode()).put("title", options.title()).put("showPayloads", options.showPayloads())
                 .put("trafficPerMinute", controls.trafficPerMinute())
+                .put("answersTasks", answersTasks())
+                // With work to start by hand and no traffic of its own, the page opens on the work map.
+                .put("firstView", options.demoMode() && !controls.starts().isEmpty() && controls.trafficPerMinute() < 0 ? "map" : "floor")
                 .put("agents", String.join(", ", runtime.registry().types()));
     }
 
@@ -523,6 +533,103 @@ public final class DevViewer extends AllDirectives {
             a.addObject().put("from", m.from()).put("to", m.to()).put("at", m.at().toString()).put("lastKind", m.lastKind());
         }
         return a;
+    }
+
+    // ------------------------------------------------------------------------------------------- work map
+
+    /** Who may work with whom, from what is registered, so the map is complete before any work moves. */
+    private CompletionStage<JsonNode> topology() {
+        java.util.Set<String> ids = new java.util.LinkedHashSet<>(controls.workflows());
+        for (var t : runtime.services().triggers.all()) {
+            if (t.target() == io.durableagents.trigger.Trigger.Target.WORKFLOW) ids.add(t.targetName());
+        }
+        ids.addAll(hub.workflowTypes());
+        return Topology.of(runtime, ids).thenApply(map -> {
+            for (JsonNode n : map.path("nodes")) {
+                String icon = controls.agentIcons().get(n.path("label").asText());
+                if (icon != null && "agent".equals(n.path("kind").asText())) ((ObjectNode) n).put("icon", icon);
+            }
+            return map;
+        });
+    }
+
+    private JsonNode starts() {
+        ArrayNode a = Json.mapper().createArrayNode();
+        if (!options.demoMode()) return a;
+        for (DemoControls.Start s : controls.starts()) {
+            a.addObject().put("name", s.name()).put("label", s.label()).put("caption", s.caption())
+                    .put("description", s.description());
+        }
+        return a;
+    }
+
+    private Route startWork(String body) {
+        if (!options.demoMode()) return complete(StatusCodes.FORBIDDEN, "Demo mode is off");
+        String name = Json.parse(body).path("name").asText("");
+        if (controls.starts().stream().noneMatch(s -> s.name().equals(name))) {
+            return complete(StatusCodes.NOT_FOUND, "Nothing to start called " + name);
+        }
+        return jsonAsync(controls.start(name).thenApply(s -> Json.object().put("note", s.note())
+                .put("entityType", s.entityType()).put("entityId", s.entityId())));
+    }
+
+    /** Tasks waiting for a person, oldest first, with their details when payloads are shown. Demo mode only. */
+    private CompletionStage<JsonNode> openTasks() {
+        ArrayNode a = Json.mapper().createArrayNode();
+        if (!options.demoMode()) return CompletableFuture.completedFuture(a);
+        return runtime.tasks().pending(null).thenApply(list -> {
+            for (var p : list) {
+                var t = p.task();
+                if (t.assignee() != null && t.assignee().kind() != io.durableagents.participant.ParticipantId.Kind.PERSON) continue;
+                ObjectNode o = a.addObject().put("taskId", t.taskId()).put("kind", t.kind().name()).put("title", t.title())
+                        .put("role", t.role()).put("assignee", t.assignee() == null ? null : t.assignee().toString());
+                if (t.deadline() != null) o.put("deadline", t.deadline().toString());
+                if (options.showPayloads() && p.details() != null) o.set("details", p.details());
+            }
+            return (JsonNode) a;
+        });
+    }
+
+    /** Whether this page may answer tasks: demo mode, and the application asked for it. */
+    private boolean answersTasks() {
+        return options.demoMode() && controls.answersTasks();
+    }
+
+    /**
+     * Whoever is at the screen approves or rejects a task, in the name of the person holding it: only they may
+     * decide it. The note says where the decision really came from.
+     */
+    private Route decide(String body) {
+        if (!answersTasks()) return complete(StatusCodes.FORBIDDEN, "Answering tasks from the viewer is off; use the console");
+        JsonNode b = Json.parse(body);
+        String taskId = b.path("taskId").asText("");
+        if (!b.path("approve").isBoolean()) return complete(StatusCodes.BAD_REQUEST, "approve must be true or false");
+        try {
+            io.durableagents.inbox.TaskIds.parse(taskId);
+        } catch (IllegalArgumentException e) {
+            return complete(StatusCodes.BAD_REQUEST, e.getMessage());
+        }
+        boolean approve = b.path("approve").asBoolean();
+        return jsonAsync(runtime.tasks().get(taskId).thenCompose(st -> {
+            var t = st.task();
+            if (t == null || !st.open()) return note(false, "That task is no longer open");
+            if (t.kind() != io.durableagents.inbox.HumanTask.Kind.APPROVAL && t.kind() != io.durableagents.inbox.HumanTask.Kind.WORKFLOW_TASK) {
+                return note(false, "Answer this kind of task in the console");
+            }
+            if (t.assignee() != null && t.assignee().kind() != io.durableagents.participant.ParticipantId.Kind.PERSON) {
+                return note(false, "This task is with " + t.assignee());
+            }
+            String by = t.assignee() == null ? "dev-viewer" : t.assignee().toString();
+            log.warn("Dev viewer: {} {} by {} (demo mode)", approve ? "approved" : "rejected", taskId, by);
+            return runtime.tasks().decide(taskId, approve
+                    ? new io.durableagents.approval.Decision(io.durableagents.approval.Decision.Kind.APPROVE, null, "Approved in the dev viewer", by)
+                    : io.durableagents.approval.Decision.reject("Rejected in the dev viewer", by))
+                    .thenCompose(r -> note(r.accepted(), r.message()));
+        }));
+    }
+
+    private static CompletionStage<JsonNode> note(boolean done, String message) {
+        return CompletableFuture.completedFuture(Json.object().put("done", done).put("message", message));
     }
 
     // ------------------------------------------------------------------------------------------- scenario panel
