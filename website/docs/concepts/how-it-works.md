@@ -1,5 +1,6 @@
 ---
 title: How it works
+description: "How sessions and workflow instances become Pekko entities, spread over a cluster and rebuilt from their recorded events."
 ---
 
 Durable Agents adds behaviour to Pekko modules you may already use. Sessions and workflow instances are entities: small, single-threaded units that Pekko spreads over the cluster and rebuilds from their recorded events.

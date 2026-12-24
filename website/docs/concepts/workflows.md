@@ -1,5 +1,6 @@
 ---
 title: Workflows
+description: "How a workflow, a versioned JSON graph, runs its steps, waits, retries, undoes work and resumes after a crash."
 ---
 
 A workflow is a versioned JSON graph. The engine records each step's start and finish, so an instance resumes at its last finished step after a crash.
@@ -45,7 +46,7 @@ Only failures worth repeating are retried: a model failure, a transient tool fai
 
 ## Versions
 
-Publishing a workflow id again creates its next version. New instances use it. Running instances finish on the version they started with.
+Publishing a workflow id again creates its next version. New instances use it. Running instances finish on the version they started with. You can publish from code, or [edit the workflow in the console](../operate/edit-workflows.mdx).
 
 ## Agent steps and their sessions
 

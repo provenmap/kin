@@ -1,5 +1,6 @@
 ---
 title: Observability
+description: "The OpenTelemetry traces and metrics the library emits, and the callbacks your own code can listen to."
 ---
 
 The library emits OpenTelemetry traces and metrics. It uses the global OpenTelemetry instance, or one you pass to `.openTelemetry(...)` on the builder. Until your application installs an SDK, nothing is exported.

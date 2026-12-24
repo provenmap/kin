@@ -1,5 +1,6 @@
 ---
 title: Modules
+description: "Every library module, what to add it for, and what it needs."
 ---
 
 All modules have the group `com.provenmap.durableagents` and the same version.

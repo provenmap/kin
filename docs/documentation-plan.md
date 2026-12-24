@@ -4,7 +4,7 @@ What is left to finish the documentation site and publish it. Checked against th
 
 ## Where it stands
 
-- The site is in `website/`: 36 pages under Get started, Concepts, Guides, Operate and Reference, plus Contributing. It has search, light and dark modes, and Java API pages.
+- The site is in `website/`: 37 pages under Get started, Concepts, Guides, Operate and Reference, plus Contributing. It has search, light and dark modes, and Java API pages.
 - The site builds with no broken links. The Java on the pages is compiled by Gradle, apart from six one-line fragments, and most of it runs as tests.
 - All of it is in `main` since 2026-12-24.
 - Nothing is on GitHub. The repository has no remote, and `.github/workflows/docs.yml` has never run.
@@ -27,21 +27,19 @@ What is left to finish the documentation site and publish it. Checked against th
 
 ## 2. Document the workflow editor
 
-The only mention today is one table row in `operate/console.mdx`.
-
 - [x] Fix two mistakes in the task form first (branch `fix-task-form`, merged into `docs-site`). Ticking People, Agents and Robots meant people only, and the field for passing a task on asked for a role instead of an ability.
-- [ ] Add `operate/edit-workflows.mdx`: who may publish, changing a step, adding and removing steps, how problems are shown, publishing with a reason, and Edit as JSON. State the limits: steps cannot be dragged, a draft is lost when the browser reloads, and running instances keep their version.
-- [ ] Add a screenshot of a step being edited.
-- [ ] Add the page to `sidebars.js`, and link to it from `operate/console.mdx`, `concepts/workflows.md` and `reference/graph-spec.md`.
-- [ ] In `contributing.md`, add `npm test` in `console/frontend`, which tests the editing rules.
+- [x] Add `operate/edit-workflows.mdx` with a screenshot, and link to it from the sidebar and the pages on the console, workflows and the graph spec.
+- [x] In `contributing.md`, add the console's `npm test`.
+- [x] Let an older version be published unchanged, so there is a way back. The page describes it.
 
-**Done when** someone can follow the page in the example, change the refund limit from 50 to 80, and see a request for 65 refunded without a review.
+Followed in the example on 2026-12-24: with the limit raised from 50 to 150, a refund of 85 went through without a review. The page uses 150 because the example's button picks a random amount between 65 and 115.
 
 ## 3. Finish the pages
 
-- [ ] Add a one-sentence `description` to each page. None of the 36 has one; search engines and link previews use it.
-- [ ] Add a preview image for shared links (`themeConfig.image`). None is set.
-- [ ] Fix the console's "null inbox" text for a task that has a person but no role (`pages/Approvals.tsx`, `pages/Home.tsx` and `pages/Workflows.tsx`).
+- [x] Add a one-sentence `description` to each page.
+- [x] Add a preview image for shared links. Its source is `website/social-card.html`.
+- [x] Fix the console's "null inbox" text for a task that has a person but no role.
+- [ ] Decide whether a person may decide a task offered to them. Today an approver whose role covers one inbox cannot, when the task names no role; only an approver for everything can.
 - [ ] Ask someone who has not used the library to follow Get started from an empty project, and fix where they get stuck.
 
 ## 4. Rename the package
@@ -74,4 +72,4 @@ Each step here is visible to others or hard to undo, so each needs a yes first. 
 
 ## Order
 
-Parts 1 and 4 are done. Parts 2 and 3 need no decisions and can go in either order. Part 5 waits for the answer about the specs.
+Parts 1, 2 and 4 are done. Part 3 needs a decision about tasks and a trial by a new reader. Part 5 waits for the answer about the specs.

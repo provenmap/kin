@@ -1,5 +1,6 @@
 ---
 title: Limits
+description: "What the library does not do today, and where it may not behave as you expect."
 ---
 
 What the library does not do today, and where it behaves in a way you might not expect.

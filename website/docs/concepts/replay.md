@@ -1,5 +1,6 @@
 ---
 title: Replay
+description: "Run a recorded session or workflow with another model or prompt, and compare the results. No tool is called."
 ---
 
 Replay takes a recorded session or workflow and asks what another model or prompt would have done. It reads the journal, calls the model, and writes a report. It never calls a tool.

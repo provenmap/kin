@@ -1,5 +1,6 @@
 ---
 title: Clustering
+description: "Run agents and workflows on several nodes: what every node needs, settings, and deploying a new version."
 ---
 
 On a cluster, sessions and workflow instances are spread over the nodes. When a node stops, its entities start on the others and carry on from their events.

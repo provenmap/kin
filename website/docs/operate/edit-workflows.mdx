@@ -1,0 +1,59 @@
+---
+title: Edit a workflow
+description: "Change a workflow in the console by clicking its steps, check the draft, and publish it as a new version."
+---
+
+You can change a published workflow in the [console](console.mdx) without writing JSON. You edit a draft, the console checks it against your application, and publishing makes it the next version.
+
+![The step "Refundable?" selected on the graph, with its conditions in a form below it, and beside the form the list of changes and the Publish button](/img/console-edit-workflow.png)
+
+Publishing needs the `POLICY_ADMIN` or `ADMIN` [role](governance.mdx#roles). Other people see the workflow, but no **Edit a new version** button.
+
+## Try it in the example
+
+In the example, refunds over 50 wait for a person. You will raise the limit to 150, which covers every order in it.
+
+1. Start the example with `./run-example.sh --manual`.
+2. Open the console at http://127.0.0.1:8092/ and sign in as `pia`. [Run the example](../get-started/run-the-example.md) has the password.
+3. Open **Workflows**, choose **Return request** and press **Edit a new version**.
+4. Click the step **Refundable?**. In the second condition, change 50 to 150.
+5. Press **Publish**, give a reason and confirm.
+6. In the dev viewer at http://127.0.0.1:8090/, press **Broken item, large amount**. The refund goes through, and nobody is asked.
+
+The example's database is temporary, so the new version is gone when the example stops.
+
+## Change the steps
+
+| To | Do this |
+| --- | --- |
+| Change a step | Click it. The form shows what that type of step uses: its agent or tool, its inputs, who may take a task, time limits and tries, and what comes next |
+| Add a step | Press a **+** on a line and choose what the step does. It goes in at that point |
+| Remove a step | Click it and press **Remove**. The steps before it are joined to the one after it |
+| Change the first step | Click a step and press **Start here** |
+| Rename or describe the workflow | Do it before you click a step. Until then the form shows the workflow's own name and description |
+| Take a change back | Press **Undo** or **Redo** |
+| Work on the text | Press **Edit as JSON**. It shows the same draft, in the format of the [graph spec](../reference/graph-spec.md) |
+
+You cannot drag steps. The graph lays itself out from the order of the steps.
+
+## Check it
+
+The draft is checked as you type, with the [checks made on publish](../reference/graph-spec.md#checks-on-publish). A step with a problem is marked on the graph, and the panel beside the form lists what is wrong. **Publish** stays off until every problem is fixed.
+
+The panel also lists what differs from the version you started from.
+
+## Publish it
+
+Publishing asks for a reason and writes an entry to the audit log. It takes effect at once, without a second person's approval.
+
+- **New instances** use the new version. **Running instances** finish on the version they started with.
+- **If someone published while you were editing,** the console says so before you confirm. Your draft does not include their change.
+- **To go back,** choose the older version at the top of the page, press **Edit a new version** and publish it unchanged.
+
+:::warning
+Every publish makes a new version, even when the workflow has not changed. If your application publishes its workflows from code each time it starts, a restart replaces what was published in the console. Publish from code only when nothing is published yet, or when the version in your code is meant to win. `workflows().spec(id, null)` returns the newest version, and fails if there is none.
+:::
+
+## Drafts
+
+A draft lives in your browser tab. It is kept while you look at other pages of the console, and lost when you reload or close the tab. If it holds changes, the browser warns you first.

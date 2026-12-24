@@ -1,5 +1,6 @@
 ---
 title: Durability rules
+description: "What survives a crash, what runs again, and what your tools must do about it."
 ---
 
 These rules say what survives a crash, what runs again, and what your tools must do.

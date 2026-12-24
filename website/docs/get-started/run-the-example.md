@@ -1,5 +1,6 @@
 ---
 title: Run the example
+description: "Run a returns desk with agents, a workflow, people and robots on your machine. It works offline and needs no API key."
 ---
 
 The example is a returns desk. An agent reads each return request and decides what to check. A workflow then refunds it, asks a person, plans a replacement or declines. It runs offline with a built-in scripted model, so it needs no API key.

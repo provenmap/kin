@@ -1,5 +1,6 @@
 ---
 title: Personal data
+description: "How text is kept out of the event journal, so that one person's data can be erased."
 ---
 
 A journal is append-only, so personal data must not get into it. Durable Agents keeps text and events apart.

@@ -1,5 +1,6 @@
 ---
 title: Configuration
+description: "The settings in reference.conf, and the options of the runtime's builder."
 ---
 
 ## Settings

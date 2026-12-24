@@ -1,8 +1,9 @@
 ---
 title: Graph spec
+description: "Every field and node type of a workflow's JSON, and the checks made when it is published."
 ---
 
-A workflow is a JSON document. Its schema is `com/provenmap/durableagents/graph-spec.schema.json` in the core jar, so an editor or generator can use it. `workflows().validate(spec)` runs every check without publishing.
+A workflow is a JSON document. Its schema is `com/provenmap/durableagents/graph-spec.schema.json` in the core jar, so an editor or generator can use it. `workflows().validate(spec)` runs every check without publishing. To change a published workflow without writing JSON, [edit it in the console](../operate/edit-workflows.mdx).
 
 ## Document
 

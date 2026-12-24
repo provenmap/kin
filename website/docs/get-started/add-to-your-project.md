@@ -1,5 +1,6 @@
 ---
 title: Add it to your project
+description: "Build the modules from source, install them in your local Maven repository, and add them to a Gradle project."
 ---
 
 The modules are not on Maven Central yet. Build them from source and install them in your machine's local Maven repository.

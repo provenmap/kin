@@ -13,7 +13,7 @@ export default {
       'guides/robots', 'guides/mcp', 'guides/grpc', 'guides/testing']},
     {type: 'category', label: 'Operate', collapsed: false, items: [
       'operate/postgres', 'operate/clustering', 'operate/dev-viewer', 'operate/governance', 'operate/console',
-      'operate/observability']},
+      'operate/edit-workflows', 'operate/observability']},
     {type: 'category', label: 'Reference', collapsed: false, items: [
       'reference/modules', 'reference/configuration', 'reference/graph-spec', 'reference/failure-kinds', 'reference/limits',
       {type: 'link', label: 'Java API', href: 'pathname:///api/index.html'}]},

@@ -1,5 +1,6 @@
 ---
 title: Participants
+description: "How a workflow step picks a person, an AI agent or a robot by what they can do."
 ---
 
 A participant is anything a workflow can give work to: a person, an AI agent or a robot. A `task` node asks for a **capability**, such as `approve-refund`, and the runtime picks who takes it.

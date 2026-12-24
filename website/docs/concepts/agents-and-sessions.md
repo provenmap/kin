@@ -1,5 +1,6 @@
 ---
 title: Agents and sessions
+description: "What an agent, a session and a turn are, and what each turn records."
 ---
 
 An agent is one LLM task with a fixed purpose. A session is one conversation with it.

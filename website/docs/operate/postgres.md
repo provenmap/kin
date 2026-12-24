@@ -1,5 +1,6 @@
 ---
 title: Postgres
+description: "Keep the journal, snapshots and payloads in one Postgres database: connection settings, tables and backups."
 ---
 
 `durable-agents-postgres` keeps the journal, snapshots and payloads in one Postgres database, through `pekko-persistence-r2dbc`.

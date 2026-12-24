@@ -1,5 +1,6 @@
 ---
 title: Failure kinds
+description: "What each failure kind means for an agent's turn and for a workflow step."
 ---
 
 ## Turns

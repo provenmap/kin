@@ -1,5 +1,6 @@
 ---
 title: Contributing
+description: "Build and test the library, find your way around the repository, and change this documentation."
 ---
 
 ## Build and test
@@ -24,7 +25,7 @@ To run one module, use `./gradlew :durable-agents-core:test`.
 | `docs` | Design notes and plans, kept as a record. They are not user documentation |
 | `website` | This site |
 
-The console's built page is committed, so building the library needs no Node. After changing the frontend, run `npm run build` in `console/frontend` and commit the result.
+The console's built page is committed, so building the library needs no Node. After changing the frontend, run `npm test` and `npm run build` in `durable-agents/console/frontend`, and commit the result. The tests cover the rules the workflow editor uses to change a graph. They need Node 22.18 or later, which runs TypeScript directly.
 
 ## Change the documentation
 

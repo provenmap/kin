@@ -1,5 +1,6 @@
 ---
 title: Plan nodes
+description: "Let an agent write the steps for one case, within the tools and limits you allow."
 ---
 
 In a `plan` node, an agent writes the steps for this one case. The engine checks them, adds the safeguards, records the plan and runs it with the same durability as a graph you drew.

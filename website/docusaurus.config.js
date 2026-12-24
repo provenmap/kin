@@ -46,6 +46,7 @@ export default {
   themeConfig:
     /** @type {import('@docusaurus/preset-classic').ThemeConfig} */
     ({
+      image: 'img/social-card.png', // made from social-card.html
       colorMode: {respectPrefersColorScheme: true},
       navbar: {
         title: 'Durable Agents',
