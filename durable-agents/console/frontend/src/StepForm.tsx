@@ -1,7 +1,7 @@
 // The form for one step of a workflow. Which fields it has depends on the step's type; the choices in them are what this
 // application has registered. Fields the form does not know about stay in the spec as they were.
 import { ComponentChildren } from 'preact';
-import { before, Branch, CALLING, clean, ENDS, label, moveBranch, node, patch, Slot, Spec, SpecNode } from './specEdit';
+import { allowKind, AssignTo, before, Branch, CALLING, clean, ENDS, KINDS, kindsOf, label, moveBranch, node, patch, Slot, Spec, SpecNode } from './specEdit';
 import { Condition, Duration, Group, Inputs, Num, Param, Pick, Row, Text } from './fields';
 
 export type Parts = {
@@ -28,9 +28,8 @@ export const TYPES: { type: string; label: string; help: string }[] = [
 ];
 export const typeLabel = (t: string) => TYPES.find((x) => x.type === t)?.label || (t === 'join' ? 'Wait for all paths' : t);
 
-const KINDS: [string, string][] = [['person', 'People'], ['agent', 'Agents'], ['robot', 'Robots']];
+const KIND_LABELS: Record<string, string> = { person: 'People', agent: 'Agents', robot: 'Robots' };
 
-type AssignTo = { capability?: string; kinds?: string[]; when?: string };
 type PlanTool = { tool: string; approval?: { role?: string; when?: string }; compensate?: string };
 type Retry = { maxAttempts?: number; backoff?: string; maxBackoff?: string };
 
@@ -54,7 +53,7 @@ function fieldsFor(spec: Spec, n: SpecNode, parts: Parts): string[] {
 }
 
 export function rolesOf(spec: Spec, parts: Parts): string[] {
-  const own = spec.nodes.flatMap((n) => [n.role, n.escalateTo, (n.approvePlan as any)?.role,
+  const own = spec.nodes.flatMap((n) => [n.role, n.type === 'human' ? n.escalateTo : undefined, (n.approvePlan as any)?.role,
     ...(((n.allow as any)?.tools || []) as PlanTool[]).map((t) => t.approval?.role)]);
   return [...new Set([...parts.roles, ...own.filter((r): r is string => typeof r === 'string')])].sort();
 }
@@ -95,16 +94,15 @@ export function StepForm({ spec, n, parts, onChange, onInsert }: {
     {n.type === 'task' && <>
       <Row label="What is asked for"><Text value={str('title')} placeholder={label(n)} onValue={(v) => set('title', text(v))} /></Row>
       <Group label="Who can take it">
-        <Row label="They must be able to" help={ability?.kinds.length ? `Registered for: ${ability.kinds.join(', ')}.` : assign.capability ? 'Nobody is registered for this now, so the task would wait.' : undefined}>
+        <Row label="They must be able to" help={ability?.kinds.length ? `Registered for: ${ability.kinds.join(', ')}.` : assign.capability ? `Nobody is registered for this now, so the task goes to the shared inbox “${str('role') || assign.capability}”.` : undefined}>
           <Text value={assign.capability} options={parts.capabilities.map((c) => c.name)} onValue={(v) => set('assignTo', clean({ ...assign, capability: v }))} /></Row>
-        <div class="se-checks" role="group" aria-label="Who may take it">{KINDS.map(([k, l]) => <label key={k}>
-          <input type="checkbox" checked={!assign.kinds || assign.kinds.includes(k)} onChange={(e) => {
-            const now = (assign.kinds || KINDS.map(([x]) => x)).filter((x) => x !== k);
-            if ((e.target as HTMLInputElement).checked) now.push(k);
-            // The engine wants at least one kind; leaving the field out means any of them.
-            if (!now.length) { (e.target as HTMLInputElement).checked = true; return; }
-            set('assignTo', clean({ ...assign, kinds: now.length === KINDS.length ? undefined : KINDS.map(([x]) => x).filter((x) => now.includes(x)) }));
-          }} /> {l}</label>)}</div>
+        <div class="se-checks" role="group" aria-label="Who may take it">{KINDS.map((k) => <label key={k}>
+          <input type="checkbox" checked={kindsOf(assign).includes(k)} onChange={(e) => {
+            const box = e.target as HTMLInputElement;
+            const next = allowKind(assign, k, box.checked);
+            if (next === assign) box.checked = true; // it was the last one ticked
+            else set('assignTo', next);
+          }} /> {KIND_LABELS[k]}</label>)}</div>
         <p class="se-sub">Only someone for whom</p>
         <Condition label="Only someone for whom" value={assign.when} onValue={(v) => set('assignTo', clean({ ...assign, when: v }))}
           fields={[...(ability?.limits || []).map((l) => `limits.${l}`), ...fields]} />
@@ -154,8 +152,11 @@ export function StepForm({ spec, n, parts, onChange, onInsert }: {
     {calls && <Group label="Time limit and problems">
       {n.type !== 'timer' && <Row label="Give up after" help="Blank uses no limit of its own.">
         <Duration label="Give up after" value={str('timeout')} onValue={(v) => set('timeout', v)} /></Row>}
-      {(n.type === 'task' || n.type === 'human') && <Row label="When time runs out, pass it to (role)">
+      {n.type === 'human' && <Row label="When time runs out, pass it to (role)">
         <Text value={str('escalateTo')} options={roles} onValue={(v) => set('escalateTo', text(v))} /></Row>}
+      {n.type === 'task' && <Row label="When time runs out, pass it to someone able to"
+        help="If nobody is, it goes to a shared inbox.">
+        <Text value={str('escalateTo')} options={parts.capabilities.map((c) => c.name)} onValue={(v) => set('escalateTo', text(v))} /></Row>}
       {!['timer', 'human', 'event'].includes(n.type) && <div class="se-pair">
         <Row label="Tries"><Num label="Tries" value={retry.maxAttempts} onValue={(v) => set('retry', v ? clean({ ...retry, maxAttempts: v }) : undefined)} /></Row>
         {retry.maxAttempts !== undefined && <Row label="Wait between tries">

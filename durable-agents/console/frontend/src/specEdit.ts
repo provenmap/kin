@@ -32,6 +32,20 @@ export function clean<T extends object>(o: T): T {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
 }
 
+export const KINDS = ['person', 'agent', 'robot'];
+export type AssignTo = { capability?: string; kinds?: string[]; when?: string };
+
+/** Who may take a task. The engine reads a task without kinds as one for people only. */
+export function kindsOf(assign: AssignTo): string[] {
+  return assign.kinds?.length ? assign.kinds : ['person'];
+}
+
+/** Lets a kind take the task, or stops it. The last kind stays, because a task without any would mean people. */
+export function allowKind(assign: AssignTo, kind: string, on: boolean): AssignTo {
+  const now = KINDS.filter((k) => (k === kind ? on : kindsOf(assign).includes(k)));
+  return now.length ? { ...assign, kinds: now } : assign;
+}
+
 export function targetOf(spec: Spec, from: string, slot: Slot): string | undefined {
   if (slot === 'start') return spec.start;
   const n = node(spec, from);
