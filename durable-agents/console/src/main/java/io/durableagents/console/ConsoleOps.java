@@ -30,6 +30,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -57,6 +58,8 @@ final class ConsoleOps extends AllDirectives {
         Principal p = c.principal();
         return concat(
                 pathPrefix("workflows", () -> workflowRoutes(p)),
+                // Beside "workflows" and not under it, where it would hide a workflow with this id.
+                path("workflow-parts", () -> get(() -> async(() -> workflowParts(p)))),
                 pathPrefix("instances", () -> instanceRoutes(p)),
                 path(PathMatchers.segment("tasks").slash(PathMatchers.segment()).slash("reassign"),
                         taskId -> post(() -> api.body(b -> async(() -> reassign(p, taskId, b))))),
@@ -179,6 +182,82 @@ final class ConsoleOps extends AllDirectives {
         out.set("errors", Json.mapper().valueToTree(v.errors()));
         out.set("warnings", Json.mapper().valueToTree(v.warnings()));
         return CompletableFuture.completedFuture(out);
+    }
+
+    /**
+     * What a step can use: the agents, tools, outside systems, abilities, approver roles and workflows this application
+     * has. The step editor offers these as choices; {@code validate} still decides whether a spec is right.
+     */
+    CompletionStage<JsonNode> workflowParts(Principal p) {
+        api.gov.policy(p);
+        var svc = api.runtime.services();
+        ObjectNode out = Json.object();
+        TreeSet<String> roles = new TreeSet<>();
+        Map<String, TreeSet<String>> kinds = new TreeMap<>();
+        Map<String, TreeSet<String>> limits = new TreeMap<>();
+        ArrayNode agents = out.putArray("agents");
+        for (String type : new TreeSet<>(api.runtime.registry().types())) {
+            var def = api.runtime.registry().latest(type).orElse(null);
+            if (def == null) continue;
+            ObjectNode a = agents.addObject().put("name", type).put("description", def.purpose());
+            a.set("inputs", fields(def.inputSchema()));
+            a.set("outputs", fields(def.outputSchema()));
+            for (var grant : def.tools()) {
+                if (grant.approval() == null) continue;
+                if (grant.approval().role() != null) roles.add(grant.approval().role());
+                if (grant.approval().escalateTo() != null) roles.add(grant.approval().escalateTo());
+            }
+            for (var cap : def.capabilities()) ability(cap, ParticipantId.Kind.AGENT, kinds, limits);
+        }
+        ArrayNode tools = out.putArray("tools");
+        api.runtime.tools().descriptors().stream().sorted(Comparator.comparing(d -> d.name())).forEach(d -> {
+            ObjectNode t = tools.addObject().put("name", d.name()).put("description", d.description()).put("readOnly", d.readOnly());
+            t.set("inputs", fields(d.inputSchema()));
+            t.set("outputs", fields(d.outputSchema()));
+        });
+        ArrayNode systems = out.putArray("systems");
+        new TreeSet<>(svc.externalHandlers.keySet()).forEach(systems::add);
+        ArrayNode roleList = out.putArray("roles");
+        roles.forEach(roleList::add);
+        var regs = api.runtime.directory().find(null, null).toCompletableFuture();
+        var ids = api.journal.persistenceIds(20_000).toCompletableFuture();
+        return regs.thenCombine(ids, (rs, all) -> {
+            for (var r : rs) for (var cap : r.capabilities()) ability(cap, r.id().kind(), kinds, limits);
+            ArrayNode abilities = out.putArray("capabilities");
+            kinds.forEach((name, who) -> {
+                ObjectNode c = abilities.addObject().put("name", name);
+                ArrayNode k = c.putArray("kinds");
+                who.forEach(k::add);
+                ArrayNode l = c.putArray("limits");
+                limits.get(name).forEach(l::add);
+            });
+            TreeSet<String> wf = new TreeSet<>();
+            for (String id : all) if (id.startsWith(SPEC_PREFIX)) wf.add(id.substring(SPEC_PREFIX.length()));
+            ArrayNode workflows = out.putArray("workflows");
+            wf.stream().filter(id -> api.gov.may(p, ControlAction.VIEW, Target.workflow(id))).forEach(workflows::add);
+            return out;
+        });
+    }
+
+    private static void ability(io.durableagents.participant.Capability cap, ParticipantId.Kind kind,
+                                Map<String, TreeSet<String>> kinds, Map<String, TreeSet<String>> limits) {
+        kinds.computeIfAbsent(cap.name(), k -> new TreeSet<>()).add(kind.word());
+        TreeSet<String> names = limits.computeIfAbsent(cap.name(), k -> new TreeSet<>());
+        if (cap.limits() != null) cap.limits().fieldNames().forEachRemaining(names::add);
+    }
+
+    /** The top-level fields of a JSON Schema: name, type, description and whether each is required. */
+    private static ArrayNode fields(JsonNode schema) {
+        ArrayNode out = Json.mapper().createArrayNode();
+        if (schema == null) return out;
+        TreeSet<String> required = new TreeSet<>();
+        schema.path("required").forEach(r -> required.add(r.asText()));
+        schema.path("properties").properties().forEach(f -> {
+            ObjectNode o = out.addObject().put("name", f.getKey()).put("type", f.getValue().path("type").asText(null))
+                    .put("required", required.contains(f.getKey()));
+            if (f.getValue().hasNonNull("description")) o.put("description", f.getValue().get("description").asText());
+        });
+        return out;
     }
 
     /** Instances by workflow, status, subject and age, newest activity first. At most {@code limit} (200). */

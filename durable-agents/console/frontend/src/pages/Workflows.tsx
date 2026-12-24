@@ -1,12 +1,13 @@
 // Workflows: instances by workflow, status, age and subject; one instance with its graph and the controls to cancel,
-// retry or skip a step and reassign a task; and specs, with versions compared on the graph and publishing that
-// checks the spec first.
-import { useEffect, useMemo, useState } from 'preact/hooks';
+// retry or skip a step and reassign a task; and specs, with versions compared on the graph and an editor (SpecEditor)
+// for a new version.
+import { useState } from 'preact/hooks';
 import { api, Outcome } from '../api';
 import { go, link } from '../router';
 import { PageHead, PageProps } from '../Shell';
 import { ago, ask, clock, Empty, notify, Problem, State, useData, useTick } from '../ui';
-import { errorsByNode, Graph, NodeMark, Spec, specDiff } from '../Graph';
+import { Graph, NodeMark, Spec, specDiff } from '../Graph';
+import { draftKey, hasDraft, SpecEditor, startDraft } from '../SpecEditor';
 
 type Inst = { id: string; workflowId: string; status: string; step?: string; subjectId?: string; startedAt?: string; lastAt?: string;
   finishedAt?: string; failure?: string; startedBy?: string };
@@ -205,43 +206,27 @@ function Instance({ id }: { id: string } & PageProps) {
 
 type SpecData = { id: string; version: number; latest: number; spec: Spec; previous?: Spec; mayPublish: boolean };
 
-export function Specs({ route }: PageProps) {
+export function Specs({ me, route }: PageProps) {
   const id = route.parts[0];
   const version = route.query.get('version');
-  const { data, error } = useData<SpecData>(id ? `workflows/${encodeURIComponent(id)}${version ? '?version=' + version : ''}` : null, ['workflows'], [id, version]);
-  const [draft, setDraft] = useState<string | null>(null);
-  const [check, setCheck] = useState<{ valid: boolean; errors: string[]; warnings: string[] } | null>(null);
-  useEffect(() => { setDraft(null); setCheck(null); }, [id]);
-  const parsed = useMemo(() => { try { return draft ? JSON.parse(draft) as Spec : null; } catch { return null; } }, [draft]);
+  const { data, error, reload } = useData<SpecData>(id ? `workflows/${encodeURIComponent(id)}${version ? '?version=' + version : ''}` : null, ['workflows'], [id, version]);
+  const store = draftKey(me.id, id);
+  const [, redraw] = useState(0);
   if (!id) return <section class="page"><PageHead title="Workflow specs" /><a href="#/workflows">Workflows</a></section>;
   if (error) return <section class="page"><PageHead title={id} /><Problem error={error} /></section>;
   if (!data) return <section class="page"><PageHead title={id} /><p class="loading">Reading {id}</p></section>;
   const diff = specDiff(data.previous || null, data.spec);
-  const checked = check && parsed ? errorsByNode(check.errors, parsed) : null;
-  const validate = async () => {
-    if (!parsed) { setCheck({ valid: false, errors: ['The draft is not JSON'], warnings: [] }); return; }
-    try { setCheck(await api('workflows/validate', { spec: parsed })); } catch (e: any) { notify(e.message, 'bad'); }
-  };
-  const publish = async () => {
-    if (!parsed) return;
-    const r = await ask({ title: `Publish ${id} as version ${data.latest + 1}`, confirm: 'Publish', reason: 'required',
-      body: <p>New instances run the new version. Instances already running keep the version they started with.</p> });
-    if (!r) return;
-    try {
-      const o = await api<Outcome>('workflows/publish', { spec: parsed, reason: r.reason });
-      notify(o.done ? `Published version ${data.latest + 1}` : o.message, o.done ? 'ok' : 'bad');
-      if (o.done) { setDraft(null); setCheck(null); go(`specs/${encodeURIComponent(id)}`); }
-      else if ((o.after as any)?.validation) setCheck((o.after as any).validation);
-    } catch (e: any) { notify(e.message, 'bad'); }
-  };
+  const editing = data.mayPublish && hasDraft(store);
   return <section class="page">
     <PageHead title={data.spec.name || id}>
       <label class="inline-select">Version <select value={String(data.version)} onChange={(e) => go(`specs/${encodeURIComponent(id)}?version=${(e.target as HTMLSelectElement).value}`)}>
         {Array.from({ length: data.latest }, (_, i) => data.latest - i).map((v) => <option key={v} value={v}>{v}{v === data.latest ? ' (newest)' : ''}</option>)}
       </select></label>
       <a class="btn" href={`#/workflows?workflow=${encodeURIComponent(id)}`}>Instances</a>
-      {data.mayPublish && draft == null && <button class="btn" onClick={() => setDraft(JSON.stringify({ ...data.spec, version: undefined }, null, 2))}>Edit a new version</button>}
+      {data.mayPublish && !editing && <button class="btn" onClick={() => { startDraft(store, data.spec, data.version); redraw((x) => x + 1); }}>Edit a new version</button>}
     </PageHead>
+    {editing && <SpecEditor key={store} id={id} store={store} latest={data.latest}
+      onDone={(published) => { redraw((x) => x + 1); if (published) { go(`specs/${encodeURIComponent(id)}`); reload(); } }} />}
     <section class="block">
       <div class="block-head"><h2>Version {data.version}</h2>{data.previous && <span class="hint">compared with version {data.version - 1}</span>}</div>
       <Graph spec={data.spec} marks={diff.marks} label={`Steps of ${id} version ${data.version}`} />
@@ -249,20 +234,5 @@ export function Specs({ route }: PageProps) {
         ? <ul class="diff-lines">{diff.changes.map((c) => <li key={c}>{c}</li>)}</ul>
         : <p class="hint">The same steps as version {data.version - 1}.</p>)}
     </section>
-    {draft != null && <section class="block">
-      <div class="block-head"><h2>New version</h2><span class="hint">Checked against the agents, tools and systems this application has.</span></div>
-      <textarea class="spec-edit" rows={18} spellcheck={false} value={draft} aria-label="The new version, as JSON"
-        onInput={(e) => { setDraft((e.target as HTMLTextAreaElement).value); setCheck(null); }} />
-      {!parsed && <p class="sf-err">This is not valid JSON yet.</p>}
-      {parsed && checked && <Graph spec={parsed} marks={checked.marks} label="Steps of the new version, with problems marked" />}
-      {check && (check.valid ? <p class="state ok">✓ The spec is valid{check.warnings.length ? `, with ${check.warnings.length} warning${check.warnings.length > 1 ? 's' : ''}` : ''}.</p>
-        : <ul class="problems">{check.errors.map((e) => <li key={e}>{e}</li>)}</ul>)}
-      {check && check.warnings.length > 0 && <ul class="diff-lines">{check.warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
-      <div class="dlg-actions">
-        <button class="btn" onClick={() => { setDraft(null); setCheck(null); }}>Discard</button>
-        <button class="btn" onClick={validate} disabled={!draft}>Check</button>
-        <button class="btn primary" onClick={publish} disabled={!parsed || !check?.valid}>Publish</button>
-      </div>
-    </section>}
   </section>;
 }

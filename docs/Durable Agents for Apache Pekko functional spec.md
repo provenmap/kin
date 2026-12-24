@@ -167,7 +167,7 @@ One engine runs every workflow, whether a person drew it in a builder UI or a de
 
 **Build order.** Sequential flows come first: agent step, tool call, decision, human task, timer, with retries and timeouts. Event wait, external task and subflow follow. These make up version 1. Parallel / join and compensation come in version 1.1, because their failure cases (one branch fails while another has already acted) need the most tests.
 
-**Builder.** The library ships the schema, a validator and a test runner. A visual builder is an application on top: the commerce kit's builder (the existing LangGraph-style UI, with its backend changed to save and validate graph specs) is the first one.
+**Builder.** The library ships the schema, a validator and a test runner. A visual builder is an application on top: the commerce kit's builder (the existing LangGraph-style UI, with its backend changed to save and validate graph specs) is the first one. Changed 2026-12-24: the management console also edits a workflow step by step, with a form per step and buttons to add and remove steps; the graph lays itself out.
 
 ## Participants
 
@@ -293,7 +293,7 @@ The library does not wait for the whole kit. Version 1 ships when the kit's firs
 
 - A hosted service. Changed 2026-12-20: a management console is now in scope as the module `durable-agents-console` (approvals, agents, policies with previews, second review and scheduled changes, workflows, participants, audit and erasure); see [governance-console-plan.md](governance-console-plan.md). The commerce kit's ops console builds on it. The dev viewer stays read-only.
 - Its own model provider integrations (LangChain4j covers these)
-- Stream processing for agents, A2A support and a visual builder of its own
+- Stream processing for agents, A2A support and a visual builder with a free-drawing canvas. Changed 2026-12-24: editing a workflow's steps in forms is now in scope, in the management console; dragging steps and drawing lines by hand stays out
 - A Scala API (Java first; Scala users can call the Java API)
 
 **Open questions**
