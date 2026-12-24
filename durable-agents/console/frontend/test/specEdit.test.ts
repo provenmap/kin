@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { before, idFor, insert, isSpec, linesTo, moveBranch, node, parseArgs, parseDuration, parseTests, patch, readValue, remove, writeArgs,
+import { allowKind, before, idFor, insert, isSpec, kindsOf, linesTo, moveBranch, node, parseArgs, parseDuration, parseTests, patch, readValue, remove, writeArgs,
   writeDuration, writeTests, writeValue, type Spec } from '../src/specEdit.ts';
 
 const example = () => JSON.parse(readFileSync(new URL('../../../example/src/main/resources/io/durableagents/example/return-request.json',
@@ -176,4 +176,18 @@ test('ids are safe to read as state.<id>', () => {
   assert.equal(idFor(flow(), '2nd check!'), 'step_2nd_check');
   assert.equal(idFor(flow(), 'A'), 'a_2');
   assert.equal(idFor(flow(), '***'), 'step');
+});
+
+test('a task says every kind that may take it, because the engine reads none as people only', () => {
+  assert.deepEqual(kindsOf({ capability: 'c' }), ['person']);
+  assert.deepEqual(kindsOf({ capability: 'c', kinds: [] }), ['person']);
+  const two = allowKind({ capability: 'c', when: 'x' }, 'robot', true);
+  assert.deepEqual(two, { capability: 'c', when: 'x', kinds: ['person', 'robot'] });
+  assert.deepEqual(allowKind(two, 'agent', true).kinds, ['person', 'agent', 'robot']);
+  assert.deepEqual(allowKind(two, 'person', false).kinds, ['robot']);
+});
+
+test('the last kind that may take a task cannot be taken off', () => {
+  const only = { capability: 'c', kinds: ['robot'] };
+  assert.equal(allowKind(only, 'robot', false), only);
 });
