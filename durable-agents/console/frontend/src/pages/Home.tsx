@@ -2,9 +2,10 @@
 import { link } from '../router';
 import { PageHead, PageProps } from '../Shell';
 import { ago, Empty, Problem, State, timeLeft, useData, useTick } from '../ui';
+import { inboxOf } from '../inbox';
 import { diffWords } from './Policies';
 
-type Item = { id: string; title: string; role: string; createdAt: string; deadline?: string; amount?: string; summary?: string; tool?: string; agentType?: string };
+type Item = { id: string; title: string; role?: string; assignee?: string; createdAt: string; deadline?: string; amount?: string; summary?: string; tool?: string; agentType?: string };
 type Inst = { id: string; workflowId: string; status: string; step?: string; failure?: string; lastAt?: string; finishedAt?: string };
 type HomeData = {
   approvals: { count: number; oldest: Item[] };
@@ -34,7 +35,7 @@ export function Home(_: PageProps) {
           return <li key={a.id}><a href={link('approvals', a.id)}>{a.tool ? a.tool : a.title}</a>
             {a.amount && <span class="amount">{a.amount}</span>}
             {a.agentType && <span class="meta">asked by {a.agentType}</span>}
-            <span class="meta">{a.role} inbox, waiting {ago(a.createdAt).replace(' ago', '')}</span>
+            <span class="meta">{inboxOf(a)}, waiting {ago(a.createdAt).replace(' ago', '')}</span>
             {left && <span class={`meta${left.urgent ? ' urgent' : ''}`}>{left.text} before it escalates</span>}
           </li>;
         })}</ul>

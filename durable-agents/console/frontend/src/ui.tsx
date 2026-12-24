@@ -26,11 +26,13 @@ export function useData<T>(path: string | null, topics: string[] = [], deps: unk
   useEffect(() => {
     if (!topics.length) return;
     let t: number | undefined;
-    return onChanges((list) => {
+    const stop = onChanges((list) => {
       if (!list.some((c) => topics.includes(c.topic))) return;
       clearTimeout(t);
       t = window.setTimeout(load, 800);
     });
+    // Without clearing the timer, moving to another item would show it the data of the one before.
+    return () => { stop(); clearTimeout(t); };
   }, [load, topics.join(',')]);
   return { data, error, loading, reload: load, setData };
 }

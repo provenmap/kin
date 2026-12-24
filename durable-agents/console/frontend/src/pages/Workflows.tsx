@@ -8,6 +8,7 @@ import { PageHead, PageProps } from '../Shell';
 import { ago, ask, clock, Empty, notify, Problem, State, useData, useTick } from '../ui';
 import { Graph, NodeMark, Spec, specDiff } from '../Graph';
 import { draftKey, hasDraft, SpecEditor, startDraft } from '../SpecEditor';
+import { inboxOf } from '../inbox';
 
 type Inst = { id: string; workflowId: string; status: string; step?: string; subjectId?: string; startedAt?: string; lastAt?: string;
   finishedAt?: string; failure?: string; startedBy?: string };
@@ -179,7 +180,7 @@ function Instance({ id }: { id: string } & PageProps) {
     {data.tasks.length > 0 && <section class="block">
       <div class="block-head"><h2>Open tasks</h2></div>
       <ul class="rows">{data.tasks.map((t) => <li key={t.taskId}>
-        <b>{t.title}</b><span class="meta">{t.assignee ? `held by ${t.assignee}` : `${t.role} inbox`}</span>
+        <b>{t.title}</b><span class="meta">{inboxOf(t)}</span>
         <span class="meta">waiting {ago(t.createdAt).replace(' ago', '')}</span>
         {data.may.reassign && <button class="btn" onClick={() => reassign(t.taskId)}>Reassign</button>}
       </li>)}</ul>

@@ -7,6 +7,7 @@ import { go, link } from '../router';
 import { PageHead, PageProps } from '../Shell';
 import { SchemaForm } from '../SchemaForm';
 import { ago, ask, clock, Empty, inField, Json, notify, Problem, timeLeft, useData, useTick } from '../ui';
+import { decidedBy, inboxOf } from '../inbox';
 
 type Item = {
   id: string; kind: string; title: string; role: string; source?: string; subjectId?: string; createdAt: string;
@@ -126,7 +127,7 @@ export function Approvals({ me, route }: PageProps) {
             <a href={link('approvals', it.id) + (view === 'all' ? '?view=all' : '')} aria-current={it.id === selectedId ? 'true' : undefined}
               onClick={() => setFresh((f) => { const z = new Set(f); z.delete(it.id); return z; })}>
               <span class="ap-title">{label(it)}{fresh.has(it.id) && <span class="tag new">new</span>}</span>
-              <span class="ap-sub">{it.agentType ? `${it.agentType}, ${it.summary || it.role + ' inbox'}` : it.summary || it.role + ' inbox'}</span>
+              <span class="ap-sub">{it.agentType && `${it.agentType}, `}{it.summary || inboxOf(it)}</span>
               <span class="ap-meta">
                 {s ? <span class={`seal-mini ${s.tone}`}>{s.word}</span> : <>
                   {it.claimedBy && <span>claimed by {it.claimedBy.replace(/^person:/, '')}</span>}
@@ -218,7 +219,7 @@ function ApprovalDetail({ id, me, stamp, onBack, onDecided }: { id: string; me: 
     <h2 id="ap-h" ref={head} tabIndex={-1}>{sentence(d)}</h2>
     <p class="sub">
       {d.agentType && <>Asked by <a href={link('agents', d.agentType)}>{d.agentType}</a>{d.sessionId && <> in session {d.sessionId}</>}. </>}
-      Waiting in the {d.role} inbox since {clock(d.createdAt)}{left && <>, <span class={left.urgent ? 'urgent' : ''}>{left.text} before it escalates</span></>}.
+      Waiting in {inboxOf(d, true)} since {clock(d.createdAt)}{left && <>, <span class={left.urgent ? 'urgent' : ''}>{left.text} before it escalates</span></>}.
       {d.claimedBy && <> Claimed by <b>{d.claimedBy.replace(/^person:/, '')}</b>.</>}
     </p>
     {decided && <div class={`seal ${decided.tone}`} role="status">
@@ -240,7 +241,7 @@ function ApprovalDetail({ id, me, stamp, onBack, onDecided }: { id: string; me: 
       {d.dataUsed.map((x, n) => <div key={n}><h4>{x.tool}</h4><Json value={x.result} /></div>)}</details>}
     {!d.payloadsShown || d.args ? null : <Json value={d.details} />}
     {d.open && !stamp && <div class="decide" role="group" aria-label="Decide">
-      {!d.may.decide && <p class="hint">You can see this, but deciding it needs an approver role for the {d.role} inbox{d.amount ? ` up to ${d.amount}` : ''}.</p>}
+      {!d.may.decide && <p class="hint">You can see this, but deciding it needs {decidedBy(d)}{d.amount ? ` up to ${d.amount}` : ''}.</p>}
       {d.may.decide && <>
         <div class="decide-buttons">
           {editing

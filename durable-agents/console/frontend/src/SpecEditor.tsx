@@ -98,7 +98,8 @@ export function SpecEditor({ id, store, latest, onDone }: { id: string; store: s
     let newest: number;
     try { newest = (await api<{ latest: number }>(`workflows/${encodeURIComponent(id)}`)).latest; } catch (e: any) { notify(e.message, 'bad'); return; }
     const r = await ask({ title: `Publish ${id} as version ${newest + 1}`, confirm: 'Publish', reason: 'required',
-      body: <>{newest > draft.from && <p class="bad-text">{behind(newest)}</p>}<ul class="diff-lines">{diff.changes.map((c) => <li key={c}>{c}</li>)}</ul><p>New instances run the new version. Instances already running keep the version they started with.</p></> });
+      body: <>{newest > draft.from && <p class="bad-text">{behind(newest)}</p>}{diff.changes.length > 0
+        ? <ul class="diff-lines">{diff.changes.map((c) => <li key={c}>{c}</li>)}</ul> : !dirty && <p>This is version {draft.from} again, unchanged.</p>}<p>New instances run the new version. Instances already running keep the version they started with.</p></> });
     if (!r) return;
     setPublishing(true);
     try {
@@ -168,7 +169,7 @@ export function SpecEditor({ id, store, latest, onDone }: { id: string; store: s
         <h3>Changes from version {draft.from}</h3>
         {diff.changes.length ? <ul class="diff-lines">{diff.changes.map((c) => <li key={c}>{c}</li>)}</ul> : <p class="hint">None yet.</p>}
         <div class="dlg-actions start">
-          <button class="btn primary" onClick={publish} disabled={!dirty || badText || !current || !check?.valid || publishing}>Publish</button>
+          <button class="btn primary" onClick={publish} disabled={(!dirty && draft.from >= latest) || badText || !current || !check?.valid || publishing}>Publish</button>
           <button class="btn" onClick={discard}>Discard</button>
         </div>
       </div>
