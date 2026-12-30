@@ -44,7 +44,23 @@ import java.util.Map;
 import java.util.concurrent.CompletionStage;
 
 /**
- * The Durable Agents runtime on one node. Build it on every node of the cluster with the same agents, tools and handlers.
+ * The Durable Agents runtime on one node.
+ *
+ * <p>The simple start: the library creates and closes its own actor system, and lets one instance at a time run on
+ * the database.
+ *
+ * <pre>{@code
+ * try (DurableAgents runtime = DurableAgents.on(Postgres.at(url, user, password))
+ *         .modelGateway(gateway)
+ *         .tools(tools)
+ *         .agent(customerService)
+ *         .start()) {
+ *     TurnResult r = runtime.agents().ask("customer-service", "session-1", "Where is my order?").toCompletableFuture().join();
+ * }
+ * }</pre>
+ *
+ * <p>Applications that already run Apache Pekko pass their actor system instead, and build the runtime on every
+ * node of the cluster with the same agents, tools and handlers:
  *
  * <pre>{@code
  * DurableAgents runtime = DurableAgents.builder(system)
@@ -53,10 +69,13 @@ import java.util.concurrent.CompletionStage;
  *     .tools(tools)
  *     .agent(customerService)
  *     .start();
- * TurnResult r = runtime.agents().ask("customer-service", "session-1", "Where is my order?").toCompletableFuture().join();
  * }</pre>
  */
-public final class DurableAgents {
+public final class DurableAgents implements AutoCloseable {
+
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(DurableAgents.class);
+
+    private enum State { BUILT, RUNNING, STOPPED }
 
     private final Services services;
     private final Agents agents;
@@ -65,10 +84,17 @@ public final class DurableAgents {
     private final Directory directory;
     private final Replay replay;
     private final java.util.List<com.provenmap.durableagents.extension.RuntimeExtension> extensions;
-    private final com.provenmap.durableagents.extension.ExtensionCheck extensionCheck;
+    private final Builder plan;
+    private final boolean ownsSystem;
+    private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile com.provenmap.durableagents.extension.ExtensionCheck extensionCheck;
+    private volatile com.provenmap.durableagents.storage.InstanceGuard guard;
+    private volatile com.provenmap.durableagents.storage.ClusterNodes nodes;
+    private volatile State state = State.BUILT;
+    private volatile String stoppedBecause;
 
     private DurableAgents(Services services, java.util.List<com.provenmap.durableagents.extension.RuntimeExtension> extensions,
-                          com.provenmap.durableagents.extension.ExtensionCheck extensionCheck) {
+                          Builder plan, boolean ownsSystem) {
         this.services = services;
         this.agents = new Agents(services);
         this.workflows = new Workflows(services);
@@ -76,7 +102,8 @@ public final class DurableAgents {
         this.directory = new Directory(services);
         this.replay = new Replay(services);
         this.extensions = java.util.List.copyOf(extensions);
-        this.extensionCheck = extensionCheck;
+        this.plan = plan;
+        this.ownsSystem = ownsSystem;
     }
 
     /**
@@ -85,7 +112,8 @@ public final class DurableAgents {
      * error and put on the activity feed as {@code ExtensionsDiffer}.
      */
     public java.util.Map<String, java.util.List<String>> extensionDifferences() {
-        return extensionCheck.differences();
+        com.provenmap.durableagents.extension.ExtensionCheck check = extensionCheck;
+        return check == null ? java.util.Map.of() : check.differences();
     }
 
     /** The registered extension of this type, such as the governance module's. */
@@ -93,8 +121,211 @@ public final class DurableAgents {
         return extensions.stream().filter(type::isInstance).map(type::cast).findFirst();
     }
 
+    /** For applications that create the actor system themselves. The application also stops it. */
     public static Builder builder(ActorSystem<?> system) {
-        return new Builder(system);
+        return new Builder(system, null);
+    }
+
+    /**
+     * The simple start: the library creates its own actor system on this storage, such as
+     * {@code Postgres.at(url, user, password)}, and stops it in {@link #close()}. One instance at a time runs on
+     * the database; a second one waits for the first to stop.
+     */
+    public static Builder on(com.provenmap.durableagents.storage.Storage storage) {
+        return new Builder(null, java.util.Objects.requireNonNull(storage, "storage"));
+    }
+
+    /** True from the end of {@link #start()} until the runtime stops. */
+    public boolean running() {
+        return state == State.RUNNING;
+    }
+
+    /** Why the runtime stopped, if it has. */
+    public java.util.Optional<String> stoppedBecause() {
+        return java.util.Optional.ofNullable(stoppedBecause);
+    }
+
+    private void markStopped(String reason) {
+        if (state == State.STOPPED) return;
+        stoppedBecause = reason;
+        state = State.STOPPED;
+        services.stopped(reason);
+    }
+
+    /**
+     * Stops the runtime. If the library created the actor system ({@link #on}), this stops it, waits for it and
+     * releases the database's lease so that the next instance starts without waiting. If the application created
+     * the actor system ({@link #builder}), this leaves it running: the application stops it.
+     */
+    @Override
+    public void close() {
+        if (!ownsSystem || !closed.compareAndSet(false, true)) return;
+        ActorSystem<?> system = services.system;
+        Duration limit = system.settings().config().getDuration("durable-agents.close-timeout");
+        system.terminate();
+        try {
+            system.getWhenTerminated().toCompletableFuture().get(limit.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+            log.warn("The actor system did not stop within {}: {}", limit, e.toString());
+        }
+        markStopped("It was closed");
+        com.provenmap.durableagents.storage.InstanceGuard g = guard;
+        if (g != null) g.release();
+        com.provenmap.durableagents.storage.ClusterNodes n = nodes;
+        if (n != null) n.leave();
+    }
+
+    private static void createTables(Builder b, ActorSystem<?> system) {
+        try {
+            b.storage.createTables(system).toCompletableFuture().get(60, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while creating tables in " + b.storage.describe(), e);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+            Throwable cause = e instanceof java.util.concurrent.ExecutionException && e.getCause() != null ? e.getCause() : e;
+            throw new IllegalStateException("Could not create the tables in " + b.storage.describe() + ": " + cause, cause);
+        }
+    }
+
+    /**
+     * Joins the other nodes recorded in the database, or forms the cluster if this node is the oldest one there.
+     * Returns when this node is a member.
+     */
+    private void joinCluster(Builder b, ActorSystem<?> system) {
+        com.provenmap.durableagents.storage.ClusterNodes n = b.storage.clusterNodes(system);
+        n.onLost(reason -> {
+            log.error("Stopping the runtime: {}", reason);
+            markStopped(reason);
+            system.terminate();
+        });
+        Cluster cluster = Cluster.get(system);
+        String self = cluster.selfMember().address().toString();
+        java.util.List<String> seeds = n.register(self, b.waitForOtherInstance);
+        nodes = n;
+        org.apache.pekko.actor.CoordinatedShutdown.get(system).addTask(
+                org.apache.pekko.actor.CoordinatedShutdown.PhaseActorSystemTerminate(), "durable-agents-leave-nodes", () -> {
+                    n.leave();
+                    return java.util.concurrent.CompletableFuture.completedFuture(org.apache.pekko.Done.getInstance());
+                });
+        Duration limit = system.settings().config().getDuration("durable-agents.cluster-join-timeout");
+        long deadline = System.nanoTime() + limit.toNanos();
+        long nextLook = 0;
+        java.util.List<String> joining = null;
+        while (cluster.selfMember().status() != MemberStatus.up()) {
+            if (System.nanoTime() >= nextLook) {
+                // A node that died without leaving stays listed until its heartbeat is old; look again until it is gone.
+                if (joining != null) seeds = n.live();
+                if (!seeds.equals(joining)) {
+                    joining = seeds;
+                    log.info("Joining the cluster through {}", seeds.get(0).equals(self) && seeds.size() == 1 ? "this node, the first" : seeds);
+                    cluster.manager().tell(new org.apache.pekko.cluster.typed.JoinSeedNodes(
+                            seeds.stream().map(org.apache.pekko.actor.AddressFromURIString::parse).toList()));
+                }
+                nextLook = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            }
+            if (System.nanoTime() >= deadline) {
+                throw new IllegalStateException("This node (" + self + ") could not join the other nodes within "
+                        + limit.toSeconds() + " seconds: " + seeds + ". Every node must be able to reach every other "
+                        + "node on its cluster port. Where the host does not allow that, run one instance without clustering");
+            }
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while joining the cluster", e);
+            }
+        }
+    }
+
+    /**
+     * When the actor system stops in an orderly way, gives running tool calls time to finish before the sessions
+     * and workflows stop, so that their results are recorded.
+     */
+    private static void waitForToolCallsAtShutdown(Services svc, ActorSystem<?> system) {
+        Duration wait = system.settings().config().getDuration("durable-agents.shutdown-wait");
+        org.apache.pekko.actor.CoordinatedShutdown.get(system).addTask(
+                org.apache.pekko.actor.CoordinatedShutdown.PhaseServiceRequestsDone(), "durable-agents-finish-tool-calls", () -> {
+                    svc.drain();
+                    int running = svc.runningToolCalls();
+                    if (running == 0 || wait.isZero()) {
+                        return java.util.concurrent.CompletableFuture.completedFuture(org.apache.pekko.Done.getInstance());
+                    }
+                    log.info("Stopping: waiting up to {} seconds for {} running tool calls to finish", wait.toSeconds(), running);
+                    java.util.concurrent.CompletableFuture<org.apache.pekko.Done> done = new java.util.concurrent.CompletableFuture<>();
+                    long deadline = System.nanoTime() + wait.toNanos();
+                    Thread waiter = new Thread(() -> {
+                        try {
+                            while (svc.runningToolCalls() > 0 && System.nanoTime() < deadline) Thread.sleep(50);
+                            int left = svc.runningToolCalls();
+                            if (left > 0) {
+                                log.warn("{} tool calls were still running after {} seconds. Those that cannot be "
+                                        + "repeated safely go to a person when their session or workflow starts again", left, wait.toSeconds());
+                            } else {
+                                Thread.sleep(250); // the results are being written to the journal
+                            }
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        } finally {
+                            done.complete(org.apache.pekko.Done.getInstance());
+                        }
+                    }, "durable-agents-shutdown-wait");
+                    waiter.setDaemon(true);
+                    waiter.start();
+                    return done;
+                });
+    }
+
+    /**
+     * Starts the runtime built by {@link Builder#build()}: takes the database's lease and creates missing tables
+     * (simple start only), joins the cluster, and starts sessions, workflows and the work left over from the last
+     * run. Calling it again does nothing.
+     */
+    public synchronized DurableAgents start() {
+        if (state == State.RUNNING) return this;
+        if (state == State.STOPPED || closed.get()) {
+            throw new IllegalStateException("The runtime has stopped and cannot be started again"
+                    + (stoppedBecause == null ? "" : ": " + stoppedBecause));
+        }
+        Builder b = plan;
+        Services svc = services;
+        ActorSystem<?> system = svc.system;
+        Duration ask = svc.askTimeout;
+        ActivityFeed activity = svc.activity;
+        AgentControlCache control = svc.control;
+        AgentRegistry agentRegistry = svc.agents;
+        if (b.storage != null) createTables(b, system);
+        if (b.storage != null && !b.clustered) {
+            com.provenmap.durableagents.storage.InstanceGuard g = b.storage.guard(system);
+            g.onLost(reason -> {
+                log.error("Stopping the runtime: {}", reason);
+                markStopped(reason);
+                system.terminate();
+            });
+            g.acquire(b.waitForOtherInstance);
+            guard = g;
+            // Also released when the JVM's shutdown hook stops the actor system without close().
+            org.apache.pekko.actor.CoordinatedShutdown.get(system).addTask(
+                    org.apache.pekko.actor.CoordinatedShutdown.PhaseActorSystemTerminate(), "durable-agents-release-lease", () -> {
+                        g.release();
+                        return java.util.concurrent.CompletableFuture.completedFuture(org.apache.pekko.Done.getInstance());
+                    });
+        }
+        system.getWhenTerminated().thenRun(() -> markStopped("The actor system stopped"));
+        waitForToolCallsAtShutdown(svc, system);
+        if (b.clustered) joinCluster(b, system);
+        if (b.joinSelf) {
+            Cluster cluster = Cluster.get(system);
+            if (cluster.selfMember().status() == MemberStatus.removed()
+                    || cluster.selfMember().status() != MemberStatus.up()) {
+                cluster.manager().tell(Join.create(cluster.selfMember().address()));
+            }
+        }
+        svc.started();
+        b.startWork(this, svc, system, ask, activity, control, agentRegistry);
+        state = State.RUNNING;
+        return this;
     }
 
     public Agents agents() {
@@ -156,6 +387,10 @@ public final class DurableAgents {
 
     public static final class Builder {
         private final ActorSystem<?> system;
+        private final com.provenmap.durableagents.storage.Storage storage;
+        private final Map<String, Object> settings = new java.util.LinkedHashMap<>();
+        private Duration waitForOtherInstance = Duration.ofSeconds(60);
+        private boolean clustered;
         private final AgentRegistry agents = new AgentRegistry();
         private final java.util.List<AgentDefinition> definitions = new java.util.ArrayList<>();
         private final com.provenmap.durableagents.skill.SkillRegistry skills = new com.provenmap.durableagents.skill.SkillRegistry();
@@ -180,8 +415,63 @@ public final class DurableAgents {
         private final java.util.List<Services.Fleet> fleets = new java.util.ArrayList<>();
         private final java.util.List<com.provenmap.durableagents.extension.RuntimeExtension> extensions = new java.util.ArrayList<>();
 
-        private Builder(ActorSystem<?> system) {
+        private Builder(ActorSystem<?> system, com.provenmap.durableagents.storage.Storage storage) {
             this.system = system;
+            this.storage = storage;
+        }
+
+        /**
+         * Simple start only: a Pekko or library setting for the actor system the library creates, such as
+         * {@code "durable-agents.ask-timeout"}. It wins over {@code application.conf}; the storage's settings and
+         * the cluster provider win over both.
+         */
+        public Builder setting(String path, Object value) {
+            requireStorage("setting");
+            settings.put(path, value);
+            return this;
+        }
+
+        /**
+         * Simple start only: how long {@code start()} waits for another instance on the same database to stop,
+         * before it fails. 60 seconds unless set.
+         */
+        public Builder waitForOtherInstance(Duration wait) {
+            requireStorage("waitForOtherInstance");
+            this.waitForOtherInstance = java.util.Objects.requireNonNull(wait, "wait");
+            return this;
+        }
+
+        /**
+         * Simple start only: lets several instances run on the database as one cluster. Each instance records its
+         * address in the database and finds the others there, so nothing else is needed to form the cluster.
+         * Every instance must turn this on, and must be able to reach every other one on {@code port}; the port
+         * must not be reachable from outside. Without it, one instance runs at a time.
+         *
+         * @param hostname the name or address other instances reach this one at; null for this machine's address
+         * @param port     the port the instances talk to each other on
+         */
+        public Builder cluster(String hostname, int port) {
+            requireStorage("cluster");
+            String host = hostname;
+            if (host == null || host.isBlank()) {
+                try {
+                    host = java.net.InetAddress.getLocalHost().getHostAddress();
+                } catch (java.net.UnknownHostException e) {
+                    throw new IllegalStateException("This machine's address could not be found. Give the hostname "
+                            + "other instances reach this one at", e);
+                }
+            }
+            settings.put("pekko.remote.artery.canonical.hostname", host);
+            settings.put("pekko.remote.artery.canonical.port", port);
+            clustered = true;
+            return this;
+        }
+
+        private void requireStorage(String method) {
+            if (storage == null) {
+                throw new IllegalStateException(method + "(...) is for DurableAgents.on(storage). With builder(system), "
+                        + "the application configures its own actor system");
+            }
         }
 
         /**
@@ -340,32 +630,60 @@ public final class DurableAgents {
             });
         }
 
+        /** Builds the runtime and starts it. If starting fails, the runtime is closed before the error is thrown. */
         public DurableAgents start() {
-            if (models == null) throw new IllegalStateException("A model gateway is required");
-            var config = system.settings().config();
-            Duration idle = idleTimeout != null ? idleTimeout : config.getDuration("durable-agents.session-idle-timeout");
-            Duration ask = askTimeout != null ? askTimeout : config.getDuration("durable-agents.ask-timeout");
-            boolean crash = config.getBoolean("durable-agents.allow-simulated-crash");
-            if (joinSelf) {
-                Cluster cluster = Cluster.get(system);
-                if (cluster.selfMember().status() == MemberStatus.removed()
-                        || cluster.selfMember().status() != MemberStatus.up()) {
-                    cluster.manager().tell(Join.create(cluster.selfMember().address()));
+            DurableAgents runtime = build();
+            try {
+                return runtime.start();
+            } catch (RuntimeException | Error e) {
+                try {
+                    runtime.close();
+                } catch (RuntimeException closing) {
+                    e.addSuppressed(closing);
                 }
+                throw e;
             }
-            // Resolve every agent version against its profiles and skills; any conflict stops the start.
+        }
+
+        /**
+         * Builds the runtime without starting it. No session or workflow runs yet, and calls to agents, workflows
+         * and tasks fail with "not started" until {@link DurableAgents#start()}. Use it when other objects need the
+         * runtime before the application is ready to run it, as a dependency injection container does.
+         */
+        public DurableAgents build() {
+            if (models == null) throw new IllegalStateException("A model gateway is required");
+            // Resolve every agent version against its profiles and skills; any conflict stops the build.
             for (AgentDefinition def : definitions) {
                 agents.register(com.provenmap.durableagents.skill.DefinitionResolver.resolve(def, skills));
             }
-            ActivityFeed activity = new ActivityFeed(system);
-            AgentControlCache control = new AgentControlCache(system);
-            com.provenmap.durableagents.extension.RuntimeOverrides overrides = com.provenmap.durableagents.extension.RuntimeOverrides.all(
-                    extensions.stream().map(com.provenmap.durableagents.extension.RuntimeExtension::overrides).toList());
-            Services svc = new Services(system, agents, tools, models, prices,
-                    payloads != null ? payloads : new InMemoryPayloadStore(), approvals, expressions, listener, activity,
-                    telemetry != null ? telemetry : new Telemetry(), control, clock, external, idle, ask, crash, people,
-                    assignmentPolicy, new com.provenmap.durableagents.trigger.internal.Triggers(triggers), skills, overrides);
+            boolean owns = storage != null;
+            ActorSystem<?> system = owns
+                    ? ActorSystem.create(org.apache.pekko.actor.typed.javadsl.Behaviors.empty(), "durable-agents",
+                            com.provenmap.durableagents.internal.SimpleStart.config(storage, settings))
+                    : this.system;
+            try {
+                if (owns) joinSelf = !clustered;
+                var config = system.settings().config();
+                Duration idle = idleTimeout != null ? idleTimeout : config.getDuration("durable-agents.session-idle-timeout");
+                Duration ask = askTimeout != null ? askTimeout : config.getDuration("durable-agents.ask-timeout");
+                boolean crash = config.getBoolean("durable-agents.allow-simulated-crash");
+                PayloadStore store = payloads != null ? payloads : owns ? storage.payloadStore(system) : new InMemoryPayloadStore();
+                ActivityFeed activity = new ActivityFeed(system);
+                AgentControlCache control = new AgentControlCache(system);
+                com.provenmap.durableagents.extension.RuntimeOverrides overrides = com.provenmap.durableagents.extension.RuntimeOverrides.all(
+                        extensions.stream().map(com.provenmap.durableagents.extension.RuntimeExtension::overrides).toList());
+                Services svc = new Services(system, agents, tools, models, prices, store, approvals, expressions, listener, activity,
+                        telemetry != null ? telemetry : new Telemetry(), control, clock, external, idle, ask, crash, people,
+                        assignmentPolicy, new com.provenmap.durableagents.trigger.internal.Triggers(triggers), skills, overrides);
+                return new DurableAgents(svc, extensions, this, owns);
+            } catch (RuntimeException | Error e) {
+                if (owns) system.terminate();
+                throw e;
+            }
+        }
 
+        private void startWork(DurableAgents runtime, Services svc, ActorSystem<?> system, Duration ask, ActivityFeed activity,
+                               AgentControlCache control, AgentRegistry agents) {
             ClusterSharding sharding = ClusterSharding.get(system);
             ClusterShardingSettings remember = ClusterShardingSettings.create(system).withRememberEntities(true)
                     .withRememberEntitiesStoreMode(ClusterShardingSettings.rememberEntitiesStoreModeEventSourced());
@@ -443,13 +761,11 @@ public final class DurableAgents {
                 }
             }
             for (Services.Fleet f : fleets) startFleet(sharding, svc, f);
-            DurableAgents runtime = new DurableAgents(svc, extensions,
-                    new com.provenmap.durableagents.extension.ExtensionCheck(system, activity, extensions));
+            runtime.extensionCheck = new com.provenmap.durableagents.extension.ExtensionCheck(system, activity, extensions);
             for (com.provenmap.durableagents.trigger.EventSource src : eventSources) {
                 src.start((type, key, payload) -> runtime.workflows().publishEvent(type, key, payload));
             }
             for (com.provenmap.durableagents.extension.RuntimeExtension e : extensions) e.started(runtime);
-            return runtime;
         }
     }
 }

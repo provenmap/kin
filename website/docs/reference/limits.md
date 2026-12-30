@@ -13,7 +13,6 @@ What the library does not do today, and where it behaves in a way you might not 
 ## Not built
 
 - **Long-term memory.** Sessions remember their own history. There is no memory or search across sessions.
-- **An automated test that kills a JVM in a cluster.** A full restart on Postgres is tested, and the example's **Stop node** shows the cluster case by hand.
 - **Encryption of payloads.** Rows are stored as plain JSON.
 
 ## Workflows

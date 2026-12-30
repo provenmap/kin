@@ -92,14 +92,22 @@ class AgentSessionTest {
         final List<CompletableFuture<JsonNode>> calls = new CopyOnWriteArrayList<>();
         final List<String> keys = new CopyOnWriteArrayList<>();
 
+        boolean readOnly;
+
         GateTool(String name, boolean idempotent) {
             this.name = name;
             this.idempotent = idempotent;
         }
 
+        static GateTool readOnly(String name) {
+            GateTool t = new GateTool(name, false);
+            t.readOnly = true;
+            return t;
+        }
+
         @Override
         public ToolDescriptor descriptor() {
-            return new ToolDescriptor(name, "Waits for the test", Json.parse("{\"type\":\"object\"}"), null, false,
+            return new ToolDescriptor(name, "Waits for the test", Json.parse("{\"type\":\"object\"}"), null, readOnly,
                     idempotent, null);
         }
 
@@ -114,12 +122,13 @@ class AgentSessionTest {
 
     static final GateTool gateOnce = new GateTool("ship_parcel", false);
     static final GateTool gateIdem = new GateTool("reserve_stock", true);
+    static final GateTool gateRead = GateTool.readOnly("check_stock");
 
     @BeforeAll
     static void start() {
         kit = TestSupport.testKit();
         journal = PersistenceTestKit.create(kit.system());
-        ToolRegistry tools = new ToolRegistry().registerAnnotated(shop).register(gateOnce).register(gateIdem);
+        ToolRegistry tools = new ToolRegistry().registerAnnotated(shop).register(gateOnce).register(gateIdem).register(gateRead);
         ModelGateway router = (req, listener) -> {
             ModelGateway g = models.get(req.model());
             if (g == null) return CompletableFuture.failedFuture(new ModelException(ModelException.Kind.UNKNOWN_MODEL, req.model()));
@@ -156,7 +165,7 @@ class AgentSessionTest {
         b.agent(def("daily", "1").budget(Budget.unlimited().perDay(400, null)).build());
         b.agent(def("capped", "1").budget(Budget.unlimited().perSession(600, null)).build());
         b.agent(def("dailycap", "1").budget(Budget.unlimited().perDay(3000, null)).build());
-        b.agent(def("toolcrash", "1").tool("ship_parcel").tool("reserve_stock").build());
+        b.agent(def("toolcrash", "1").tool("ship_parcel").tool("reserve_stock").tool("check_stock").build());
         b.agent(def("fallback", "1").model("flaky", "steady")
                 .modelRetries(new RetryPolicy(2, Duration.ofMillis(10), Duration.ofMillis(20))).build());
         b.agent(def("summariser", "1").memory(MemoryPolicy.summariseAfter(4, 2)).build());
@@ -459,6 +468,23 @@ class AgentSessionTest {
         assertThat(gateIdem.keys.get(before)).isEqualTo(gateIdem.keys.get(before + 1));
         gateIdem.calls.get(before + 1).complete(Json.object().put("ok", true));
         assertThat(await(f).text()).isEqualTo("Reserved");
+    }
+
+    @Test
+    void repeatsAnUnfinishedReadOnlyToolCallWithoutAskingAPerson() {
+        script("toolcrash", r -> hasToolResult(r, "check_stock") ? reply(r, "In stock")
+                : callTool(r, "", "check_stock", Map.of("sku", "S1")));
+        int before = gateRead.calls.size();
+        List<AgentReply.ApprovalPending> pending = new CopyOnWriteArrayList<>();
+        CompletionStage<TurnResult> f = runtime.agents().ask("toolcrash", "t3", Json.text("is it in stock?"),
+                AskOptions.defaults().onApprovalPending(pending::add));
+        waitUntil(Duration.ofSeconds(5), () -> gateRead.calls.size() == before + 1);
+        runtime.agents().simulateCrash("toolcrash", "t3");
+        // Not marked idempotent, but it only reads: the call is made again.
+        waitUntil(Duration.ofSeconds(5), () -> gateRead.calls.size() == before + 2);
+        gateRead.calls.get(before + 1).complete(Json.object().put("inStock", true));
+        assertThat(await(f).text()).isEqualTo("In stock");
+        assertThat(pending).isEmpty();
     }
 
     @Test

@@ -4,7 +4,7 @@ plugins {
 
 rootProject.name = "pekko-agents"
 
-// Durable Agents: an open-source Java library on Apache Pekko.
+// Durable Agents: an open-source Java library, built on Apache Pekko.
 // It lives in this repository as a set of modules until its API settles
 // (see docs/Durable Agents for Apache Pekko functional spec.md, "Release plan").
 val durableAgentsModules = mapOf(
@@ -16,6 +16,8 @@ val durableAgentsModules = mapOf(
     "durable-agents-governance" to "durable-agents/governance",
     "durable-agents-viewer" to "durable-agents/viewer",
     "durable-agents-console" to "durable-agents/console",
+    "durable-agents-spring-boot-starter" to "durable-agents/spring-boot-starter",
+    "durable-agents-spring-boot-sample" to "durable-agents/spring-boot-sample",
     "durable-agents-example" to "durable-agents/example",
 )
 durableAgentsModules.forEach { (name, dir) ->

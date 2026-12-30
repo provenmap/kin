@@ -53,10 +53,11 @@ subprojects {
     }
 }
 
-// Library modules are published as Maven artifacts; the example and the documentation's snippets are not.
+// Library modules are published as Maven artifacts; the example, the Spring Boot sample and the documentation's snippets are not.
 // ./gradlew publishToMavenLocal installs them in ~/.m2/repository for other projects on this machine.
 // Publishing to Maven Central also needs signing, a project URL, source control and developers in the POM.
-val libraryModules = subprojects.filter { it.name != "durable-agents-example" && it.name != "docs-snippets" }
+val notPublished = setOf("durable-agents-example", "durable-agents-spring-boot-sample", "docs-snippets")
+val libraryModules = subprojects.filter { it.name !in notPublished }
 configure(libraryModules) {
     apply(plugin = "maven-publish")
 
@@ -115,7 +116,7 @@ tasks.register<Javadoc>("apiDocs") {
     (options as StandardJavadocDocletOptions).apply {
         encoding = "UTF-8"
         windowTitle = "Durable Agents API"
-        docTitle = "Durable Agents for Apache Pekko, version ${project.version}"
+        docTitle = "Durable Agents for Java, version ${project.version}"
         noTimestamp(true)
         addStringOption("Xdoclint:none", "-quiet")
     }

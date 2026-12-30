@@ -870,11 +870,13 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
                 Span span = svc.telemetry.startToolCall("workflow:" + s.workflowId(), node.tool());
                 long startedNs = System.nanoTime();
                 CompletableFuture<JsonNode> f;
+                svc.toolCallBegan();
                 try {
                     f = tool.invoke(inv).toCompletableFuture().orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS);
                 } catch (RuntimeException e) {
                     f = CompletableFuture.failedFuture(e);
                 }
+                f.whenComplete((r, err) -> svc.toolCallEnded());
                 ctx.pipeToSelf(f, (r, err) -> {
                     svc.telemetry.endToolCall(span, node.tool(), startedNs, err);
                     return new ToolReplied(t.stepKey(), t.attempt(), r, unwrap(err));
@@ -1242,7 +1244,7 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
     }
 
     private boolean isIdempotent(NodeSpec node) {
-        return svc.tools.get(node.tool()).map(tool -> tool.descriptor().idempotent()).orElse(false);
+        return svc.tools.get(node.tool()).map(tool -> tool.descriptor().repeatable()).orElse(false);
     }
 
     private void outcomeUnknown(WorkflowState s, Token t, NodeSpec node, String reason) {

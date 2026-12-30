@@ -1,20 +1,15 @@
 package quickstart;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.typesafe.config.ConfigFactory;
 import com.provenmap.durableagents.DurableAgents;
 import com.provenmap.durableagents.agent.AgentDefinition;
 import com.provenmap.durableagents.approval.Decision;
 import com.provenmap.durableagents.inbox.PendingTask;
 import com.provenmap.durableagents.json.Json;
 import com.provenmap.durableagents.postgres.DevPostgres;
-import com.provenmap.durableagents.postgres.DurableAgentsSchema;
-import com.provenmap.durableagents.postgres.PostgresPayloadStore;
 import com.provenmap.durableagents.tool.ToolRegistry;
 import com.provenmap.durableagents.workflow.PublishResult;
 import com.provenmap.durableagents.workflow.StartOptions;
-import org.apache.pekko.actor.typed.ActorSystem;
-import org.apache.pekko.actor.typed.javadsl.Behaviors;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -36,26 +31,16 @@ public class FirstWorkflow {
     }
 
     static String run(Path dataDir, int port, String... args) throws IOException {
-        try (DevPostgres postgres = DevPostgres.start(dataDir, port)) {
-            ActorSystem<Void> system = ActorSystem.create(Behaviors.empty(), "first-workflow",
-                    postgres.config().withFallback(ConfigFactory.load()));
-            try {
-                PostgresPayloadStore payloads = PostgresPayloadStore.forSystem(system);
-                DurableAgentsSchema.create(payloads.connectionFactory()).toCompletableFuture().join();
-                return command(runtime(system, payloads), args);
-            } finally {
-                system.terminate();
-                system.getWhenTerminated().toCompletableFuture().join();
-            }
+        try (DevPostgres postgres = DevPostgres.start(dataDir, port);
+             DurableAgents runtime = runtime(postgres)) {
+            return command(runtime, args);
         }
     }
 
     // docs:start:runtime
-    static DurableAgents runtime(ActorSystem<?> system, PostgresPayloadStore payloads) {
-        return DurableAgents.builder(system)
-                .singleNode()
+    static DurableAgents runtime(DevPostgres postgres) {
+        return DurableAgents.on(postgres)
                 .modelGateway(ScriptedModel.gateway())
-                .payloadStore(payloads)
                 .tools(new ToolRegistry().registerAnnotated(new OrderTools()))
                 .agent(AgentDefinition.builder("classifier", "1")
                         .prompt("classifier", "1", "Classify the return and say whether it is refundable.")

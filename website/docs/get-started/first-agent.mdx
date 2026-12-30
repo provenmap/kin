@@ -47,9 +47,11 @@ This class answers from code. You will replace it with a real model at the end.
 ```java title="FirstAgent.java" file="src/main/java/quickstart/FirstAgent.java"
 ```
 
+`DurableAgents.on(postgres)` creates the library's tables in the schema `durable_agents` and starts the runtime. Closing the runtime stops it. With a database of your own, pass `Postgres.at("jdbc:postgresql://host:5432/database", user, password)` instead.
+
 `"assistant"` is the agent and `"customer-7"` is the session. The runtime keeps one entity for each pair.
 
-Add a small logging file, or Pekko's debug output will hide the answer:
+Add a small logging file, or debug output will hide the answer:
 
 ```xml title="src/main/resources/logback.xml" file="src/main/resources/logback.xml"
 ```
@@ -85,4 +87,4 @@ Add `durable-agents-langchain4j` and the LangChain4j module for your provider, t
 
 Set the agent's `.model(...)` to a name such as `ollama:llama3.2` or `openai:gpt-4o-mini`. See [Model providers](../guides/model-providers.mdx).
 
-Next: [put the agent in a workflow](first-workflow.mdx).
+Next: [put the agent in a workflow](first-workflow.mdx), or [use it with Spring Boot](spring-boot.md).

@@ -3,7 +3,8 @@ export default {
   docs: [
     'index',
     {type: 'category', label: 'Get started', collapsed: false, items: [
-      'get-started/run-the-example', 'get-started/add-to-your-project', 'get-started/first-agent', 'get-started/first-workflow']},
+      'get-started/run-the-example', 'get-started/add-to-your-project', 'get-started/first-agent', 'get-started/first-workflow',
+      'get-started/spring-boot', 'get-started/already-using-pekko']},
     {type: 'category', label: 'Concepts', collapsed: false, items: [
       'concepts/how-it-works', 'concepts/agents-and-sessions', 'concepts/workflows', 'concepts/participants',
       'concepts/durability', 'concepts/replay', 'concepts/personal-data']},

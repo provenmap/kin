@@ -27,9 +27,16 @@ import java.util.concurrent.CompletionStage;
 public final class PostgresPayloadStore implements PayloadStore {
 
     private final ConnectionFactory factory;
+    private final String table;
 
     public PostgresPayloadStore(ConnectionFactory factory) {
+        this(factory, "");
+    }
+
+    /** With the table in {@code schema}; an empty schema means the connection's search path. */
+    public PostgresPayloadStore(ConnectionFactory factory, String schema) {
         this.factory = factory;
+        this.table = DurableAgentsSchema.qualified(schema, "durable_agents_payload");
     }
 
     /** Uses the journal's pool, {@code pekko.persistence.r2dbc.connection-factory}. */
@@ -47,7 +54,7 @@ public final class PostgresPayloadStore implements PayloadStore {
         if (payloads.isEmpty()) return CompletableFuture.completedFuture(null);
         List<Payload> list = List.copyOf(payloads);
         return R2dbc.withConnection(factory, c -> {
-            Statement st = c.createStatement("INSERT INTO durable_agents_payload (id, subject_id, body) VALUES ($1, $2, $3::jsonb) "
+            Statement st = c.createStatement("INSERT INTO " + table + " (id, subject_id, body) VALUES ($1, $2, $3::jsonb) "
                     + "ON CONFLICT (id) DO NOTHING");
             for (int i = 0; i < list.size(); i++) {
                 Payload p = list.get(i);
@@ -71,7 +78,7 @@ public final class PostgresPayloadStore implements PayloadStore {
         if (ids.isEmpty()) return CompletableFuture.completedFuture(Map.of());
         String[] array = new ArrayList<>(ids).toArray(String[]::new);
         return R2dbc.withConnection(factory, c -> Flux.from(c.createStatement(
-                                "SELECT id, body::text AS body FROM durable_agents_payload WHERE id = ANY($1)")
+                                "SELECT id, body::text AS body FROM " + table + " WHERE id = ANY($1)")
                         .bind("$1", array).execute())
                 .flatMap(r -> r.map((row, meta) -> Map.entry(row.get("id", String.class), row.get("body", String.class))))
                 .collectList()
@@ -85,7 +92,7 @@ public final class PostgresPayloadStore implements PayloadStore {
     @Override
     public CompletionStage<Integer> countSubject(String subjectId) {
         return R2dbc.withConnection(factory, c -> Flux.from(c.createStatement(
-                                "SELECT count(*) AS n FROM durable_agents_payload WHERE subject_id = $1")
+                                "SELECT count(*) AS n FROM " + table + " WHERE subject_id = $1")
                         .bind("$1", subjectId).execute())
                 .flatMap(r -> Mono.from(r.map((row, meta) -> row.get("n", Long.class))))
                 .reduce(0L, Long::sum)
@@ -95,7 +102,7 @@ public final class PostgresPayloadStore implements PayloadStore {
     @Override
     public CompletionStage<Integer> eraseSubject(String subjectId) {
         return R2dbc.withConnection(factory, c -> Flux.from(c.createStatement(
-                                "DELETE FROM durable_agents_payload WHERE subject_id = $1")
+                                "DELETE FROM " + table + " WHERE subject_id = $1")
                         .bind("$1", subjectId).execute())
                 .flatMap(r -> Mono.from(r.getRowsUpdated()))
                 .reduce(0L, Long::sum)

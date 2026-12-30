@@ -15,7 +15,7 @@ import java.nio.file.Path;
  * <p>With a data directory, the data survives restarts, so a demo can stop the JVM and show that sessions and
  * workflows carry on from the journal.
  */
-public final class DevPostgres implements AutoCloseable {
+public final class DevPostgres implements AutoCloseable, com.provenmap.durableagents.storage.Storage {
 
     private final EmbeddedPostgres pg;
 
@@ -49,9 +49,47 @@ public final class DevPostgres implements AutoCloseable {
         return pg.getPort();
     }
 
-    /** Journal and query settings for this server (database postgres, user postgres). */
+    /** Journal and query settings for this server (database postgres, user postgres), for an actor system of the application's own. */
     public Config config() {
         return PostgresConfig.forDatabase("localhost", pg.getPort(), "postgres", "postgres", "postgres");
+    }
+
+    /**
+     * This server for the simple start: {@code DurableAgents.on(devPostgres)} does the same as
+     * {@code DurableAgents.on(devPostgres.storage())}. Closing the runtime does not stop the server.
+     */
+    public Postgres storage() {
+        return Postgres.at("jdbc:postgresql://localhost:" + pg.getPort() + "/postgres", "postgres", "postgres");
+    }
+
+    @Override
+    public Config settings() {
+        return storage().settings();
+    }
+
+    @Override
+    public com.provenmap.durableagents.payload.PayloadStore payloadStore(org.apache.pekko.actor.typed.ActorSystem<?> system) {
+        return storage().payloadStore(system);
+    }
+
+    @Override
+    public java.util.concurrent.CompletionStage<Void> createTables(org.apache.pekko.actor.typed.ActorSystem<?> system) {
+        return storage().createTables(system);
+    }
+
+    @Override
+    public com.provenmap.durableagents.storage.InstanceGuard guard(org.apache.pekko.actor.typed.ActorSystem<?> system) {
+        return storage().guard(system);
+    }
+
+    @Override
+    public com.provenmap.durableagents.storage.ClusterNodes clusterNodes(org.apache.pekko.actor.typed.ActorSystem<?> system) {
+        return storage().clusterNodes(system);
+    }
+
+    @Override
+    public String describe() {
+        return "the embedded " + storage().describe();
     }
 
     @Override

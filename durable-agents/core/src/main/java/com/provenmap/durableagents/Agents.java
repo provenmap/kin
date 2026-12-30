@@ -43,10 +43,22 @@ public final class Agents {
      * or {@code options.timeout()} passes; the turn itself carries on either way.
      */
     public CompletionStage<TurnResult> ask(String agentType, String sessionId, JsonNode input, AskOptions options) {
+        svc.requireRunning();
         CompletableFuture<TurnResult> result = new CompletableFuture<>();
         String turnId = options.turnId() != null ? options.turnId() : UUID.randomUUID().toString();
+        EntityRef<SessionCommand> session = session(agentType, sessionId);
+        java.time.Duration resendEvery = svc.system.settings().config().getDuration("durable-agents.ask-resend-interval");
         Behavior<AgentReply> collector = Behaviors.setup(ctx -> Behaviors.withTimers(timers -> {
+            SessionCommand.StartTurn start = new SessionCommand.StartTurn(turnId, input, options.subjectId(),
+                    new ReplyTarget.ToActor(ctx.getSelf()), options.overrides() == null ? Overrides.NONE : options.overrides());
+            session.tell(start);
             timers.startSingleTimer("timeout", new AgentReply.DiscardPartial("__timeout__", ""), options.timeout());
+            // A message to a session is delivered at most once, and can be lost while the session moves to another
+            // node. The session ignores a repeat of a turn it is running and answers a finished one from its
+            // record, so asking again is safe.
+            if (!resendEvery.isZero()) {
+                timers.startTimerWithFixedDelay("resend", new AgentReply.DiscardPartial("__resend__", ""), resendEvery);
+            }
             return Behaviors.receive(AgentReply.class)
                     .onMessage(AgentReply.Token.class, t -> {
                         options.onToken().accept(t.text());
@@ -57,6 +69,14 @@ public final class Agents {
                             result.completeExceptionally(new java.util.concurrent.TimeoutException(
                                     "No result for turn " + turnId + " within " + options.timeout()));
                             return Behaviors.stopped();
+                        }
+                        if ("__resend__".equals(d.turnId())) {
+                            try {
+                                session.tell(start);
+                            } catch (RuntimeException stopping) {
+                                // The runtime is stopping; the timeout ends this ask.
+                            }
+                            return Behaviors.same();
                         }
                         options.onDiscardPartial().run();
                         return Behaviors.same();
@@ -71,9 +91,7 @@ public final class Agents {
                     })
                     .build();
         }));
-        ActorRef<AgentReply> ref = svc.system.systemActorOf(collector, "durable-agents-ask-" + UUID.randomUUID(), Props.empty());
-        session(agentType, sessionId).tell(new SessionCommand.StartTurn(turnId, input, options.subjectId(),
-                new ReplyTarget.ToActor(ref), options.overrides() == null ? Overrides.NONE : options.overrides()));
+        svc.system.systemActorOf(collector, "durable-agents-ask-" + UUID.randomUUID(), Props.empty());
         return result;
     }
 

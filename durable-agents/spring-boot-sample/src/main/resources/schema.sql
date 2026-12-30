@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS refunds(
+  idempotency_key VARCHAR(255) PRIMARY KEY,
+  order_id VARCHAR(32) NOT NULL,
+  amount NUMERIC(10, 2) NOT NULL
+);

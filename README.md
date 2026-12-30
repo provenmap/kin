@@ -1,22 +1,56 @@
-# Durable Agents for Apache Pekko
+# Durable Agents for Java
 
-A Java 21 library that runs LLM agents and workflows as event-sourced, sharded [Apache Pekko](https://pekko.apache.org/) entities. Every model call, tool call and workflow step is recorded in your database before the next one starts, so work carries on after a crash and every decision can be replayed. It runs inside your application; there is no separate workflow server.
+*Built on Apache Pekko.*
+
+A Java 21 library that runs LLM agents and workflows. Every model call, tool call and workflow step is recorded in your Postgres before the next one starts, so work carries on after a crash and every decision can be replayed. It runs inside your application; there is no separate workflow server.
+
+Add the library, point it at Postgres and run an agent:
 
 ```java
-DurableAgents runtime = DurableAgents.builder(system)
+try (DurableAgents runtime = DurableAgents.on(Postgres.at(url, user, password))
         .modelGateway(models)                                         // LangChain4j, or your own
-        .payloadStore(PostgresPayloadStore.forSystem(system))
-        .tools(new ToolRegistry().registerAnnotated(new MyTools()))   // methods marked @AgentTool
-        .agent(AgentDefinition.builder("assistant", "1")
-                .prompt("assistant", "1", "You help customers with their orders.")
+        .tools(new ToolRegistry().registerAnnotated(new OrderTools()))   // methods marked @AgentTool
+        .agent(AgentDefinition.builder("support", "1")
+                .prompt("support", "1", "You help customers with their orders.")
                 .model("ollama:llama3.2")
                 .tool("lookup_order")
                 .tool("issue_refund", ApprovalRule.above("args.amount > 50", "finance"))
                 .build())
-        .start();
-
-runtime.agents().ask("assistant", "customer-7", "Where is order R-1042?");
+        .start()) {
+    runtime.agents().ask("support", "customer-7", "Where is order R-1042?");
+}
 ```
+
+## With Spring Boot
+
+```kotlin
+implementation("com.provenmap.durableagents:durable-agents-spring-boot-starter:0.1.0-SNAPSHOT")
+implementation("com.provenmap.durableagents:durable-agents-langchain4j:0.1.0-SNAPSHOT")   // optional
+```
+
+```java
+@Service
+class OrderTools {
+    @AgentTool(description = "Looks up an order", readOnly = true)
+    public Order lookupOrder(String orderId) { ... }
+}
+
+@Configuration
+class SupportAgent {
+    @Bean
+    AgentDefinition support() {
+        return AgentDefinition.builder("support", "1")
+                .prompt("support", "1", "You help customers with their orders.")
+                .model("ollama:llama3.2")
+                .tool("lookup_order")
+                .build();
+    }
+}
+```
+
+Inject `DurableAgents` anywhere to call an agent. The database comes from `spring.datasource.*`. It needs Spring Boot 4.2. See [Use it with Spring Boot](website/docs/get-started/spring-boot.md).
+
+**One instance runs on a database at a time**, unless clustering is on. A second instance waits for the first to stop, then fails; when deploying, stop the old instance first (on Kubernetes, `strategy: Recreate`). To run several, set `durable-agents.cluster.enabled=true`: the instances find each other through Postgres.
 
 The version is `0.1.0-SNAPSHOT`: the API may still change, and the modules are not on Maven Central yet.
 
@@ -31,6 +65,10 @@ You need Java 21 (`brew install openjdk@21` on macOS).
 
 Then open http://127.0.0.1:8090/. It needs no API key and no database. Ctrl+C stops it and removes its data.
 
+## How it works
+
+Agents and workflows are event-sourced, sharded [Apache Pekko](https://pekko.apache.org/) entities. The library creates and stops its own actor system, so an application needs no Pekko code or settings. Teams that already run Pekko pass their actor system with `DurableAgents.builder(system)` and keep their cluster. The journal format is the same either way.
+
 ## Documentation
 
 The documentation is in [website/docs](website/docs). To read it as a site:
@@ -42,7 +80,9 @@ cd website && npm ci && npm start
 
 - [Run the example](website/docs/get-started/run-the-example.md)
 - [Add it to your project](website/docs/get-started/add-to-your-project.md), then [your first agent](website/docs/get-started/first-agent.mdx)
+- [Use it with Spring Boot](website/docs/get-started/spring-boot.md)
 - [How it works](website/docs/concepts/how-it-works.md) and the [durability rules](website/docs/concepts/durability.md)
+- [Already using Pekko](website/docs/get-started/already-using-pekko.md): run it on your own actor system and cluster
 - [Modules](website/docs/reference/modules.md) and [limits](website/docs/reference/limits.md)
 - [Contributing](website/docs/contributing.md): build, test, and change the docs
 

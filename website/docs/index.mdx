@@ -1,13 +1,15 @@
 ---
-title: Durable Agents for Apache Pekko
-description: "A Java 21 library that runs LLM agents and workflows as event-sourced Apache Pekko entities, so work survives crashes and every decision can be replayed."
+title: Durable Agents for Java
+description: "A Java 21 library that records every step of LLM agents and workflows in your Postgres, so work survives crashes and every decision can be replayed. Built on Apache Pekko."
 sidebar_label: Introduction
 slug: /
 ---
 
-Durable Agents is a Java 21 library that runs LLM agents and workflows as event-sourced, sharded [Apache Pekko](https://pekko.apache.org/) entities. Every model call, tool call and workflow step is recorded in your database before the next one starts, so work carries on after a crash and every decision can be replayed.
+*Built on Apache Pekko.*
 
-It runs inside your application's JVM and keeps its state in your own database. There is no separate workflow server to run.
+Durable Agents is a Java 21 library that runs LLM agents and workflows. Every model call, tool call and workflow step is recorded in your database before the next one starts, so work carries on after a crash and every decision can be replayed.
+
+It runs inside your application's JVM and keeps its state in your own Postgres. There is no separate workflow server to run, and you write no Pekko code: add the library, point it at Postgres and run an agent. Underneath, agents and workflows are event-sourced, sharded [Apache Pekko](https://pekko.apache.org/) entities.
 
 ```java file="src/test/java/guides/AgentGuideTest.java#refund-agent"
 ```
@@ -24,6 +26,8 @@ The version is `0.1.0-SNAPSHOT` and the API may still change. The modules are no
 | --- | --- |
 | See it running | [Run the example](get-started/run-the-example.md): a returns desk with agents, people and robots, in one command |
 | Write code | [Your first agent](get-started/first-agent.mdx), then [your first workflow](get-started/first-workflow.mdx) |
+| Use it in a Spring Boot application | [Use it with Spring Boot](get-started/spring-boot.md) |
+| Run it on your own Pekko cluster | [Already using Pekko](get-started/already-using-pekko.md) |
 | Understand the design | [How it works](concepts/how-it-works.md) and [durability rules](concepts/durability.md) |
 | Know what is missing | [Limits](reference/limits.md) |
 
@@ -37,6 +41,6 @@ The version is `0.1.0-SNAPSHOT` and the API may still change. The modules are no
 
 ## Who it is for
 
-Teams that already run Pekko, and JVM teams that want durable agents without running a workflow server. A single node needs one JVM and one database. The same code runs on a cluster.
+Java teams that want durable agents without running a workflow server, and teams that already run Pekko. One instance needs one JVM and one Postgres. The same code runs as several instances.
 
 Durable Agents does not replace LangChain4j. It uses LangChain4j to reach models, and adds the recording, recovery, approvals, budgets and replay around each call.

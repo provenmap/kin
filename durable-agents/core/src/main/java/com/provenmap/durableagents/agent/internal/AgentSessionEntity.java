@@ -1151,9 +1151,12 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
             toolResultNow(t, item, Json.object().put("error", "Tool " + item.tool() + " is not available"), true);
             return;
         }
+        // The runtime is stopping: the call is not started, and is made after the session starts again.
+        if (svc.draining()) return;
         String callId = item.toolCallId() + "#" + (item.attempt() + 1);
         String idemKey = entityId + "/" + t.turnId() + "/" + item.toolCallId();
-        boolean idempotent = tool.descriptor().idempotent();
+        // Safe to run again after a crash or a timeout: the receiver ignores a repeated key, or the tool only reads.
+        boolean idempotent = tool.descriptor().repeatable();
         ToolCallStarted ev = new ToolCallStarted(t.turnId(), item.toolCallId(), callId, item.tool(), idemKey, idempotent,
                 execArgsRef, item.attempt(), now());
         storeAndPersist(List.of(), List.of(ev), ns -> {
@@ -1173,11 +1176,14 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         Span span = svc.telemetry.startToolCall("agent:" + agentType, item.tool());
         long started = System.nanoTime();
         CompletableFuture<JsonNode> f;
+        // Counted from before the call: a tool that does its work on this thread returns only when it is done.
+        svc.toolCallBegan();
         try {
             f = tool.invoke(inv).toCompletableFuture().orTimeout(def.toolTimeout().toMillis(), TimeUnit.MILLISECONDS);
         } catch (RuntimeException e) {
             f = CompletableFuture.failedFuture(e);
         }
+        f.whenComplete((r, err) -> svc.toolCallEnded());
         String toolCallId = item.toolCallId();
         ctx.pipeToSelf(f, (r, err) -> {
             svc.telemetry.endToolCall(span, item.tool(), started, err);

@@ -25,7 +25,9 @@ These rules say what survives a crash, what runs again, and what your tools must
 | A wait for a person, timer or event | The wait continues |
 | An external task | It is sent again with the same task id |
 
-A tool call that times out is treated the same way: its outcome is unknown, so only an idempotent tool is tried again.
+A tool call that times out is treated the same way: its outcome is unknown, so only a read-only or idempotent tool is tried again.
+
+When the runtime stops in an orderly way, running tool calls get 20 seconds (`durable-agents.shutdown-wait`) to finish first, and sessions start no new one. A deploy then leaves nothing for a person to sort out unless a call runs longer than that.
 
 Tokens streamed to a caller are not stored one by one. If a call is made again mid-stream, `onDiscardPartial` tells the caller to drop the partial text.
 

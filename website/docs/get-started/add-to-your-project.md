@@ -30,9 +30,11 @@ dependencies {
 }
 ```
 
-Only `core` is required. [Modules](../reference/modules.md) lists the rest. Each brings its own dependencies through its POM.
+`core` and `postgres` are what the first agent needs. [Modules](../reference/modules.md) lists the rest. Each brings its own dependencies through its POM.
 
-If your application already uses Pekko, import `pekko-bom` so that every Pekko module resolves to one version. The library is built with Pekko 1.7, and Pekko refuses to start with mixed versions.
+A Spring Boot application adds `durable-agents-spring-boot-starter` instead of `core` and `postgres`: see [Use it with Spring Boot](spring-boot.md).
+
+You need no Pekko settings. If your application already runs Pekko, see [Already using Pekko](already-using-pekko.md).
 
 ## 3. Compile with parameter names
 
@@ -43,14 +45,5 @@ tasks.withType<JavaCompile> {
     options.compilerArgs.add("-parameters")
 }
 ```
-
-## 4. Configure Pekko
-
-Sessions and workflows are cluster-sharded entities, so the actor system uses the cluster provider even on one node.
-
-```properties title="src/main/resources/application.conf" file="src/main/resources/application.conf"
-```
-
-Port `0` picks a free port, which suits a single node. [Clustering](../operate/clustering.md) covers more than one.
 
 Next: [write your first agent](first-agent.mdx).

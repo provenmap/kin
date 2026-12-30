@@ -68,4 +68,4 @@ The condition is a JSONata expression over `args`, `limits` and `settings`. `lim
 
 ## A call whose outcome is unknown
 
-If a node stops during a call to a tool that is not idempotent, the library does not guess. It opens a task of kind `OUTCOME_UNKNOWN`. Answer with `Decision.markDone(result, by)`, `Decision.retry(by)` or `Decision.fail(reason, by)`.
+If a node stops during a call to a tool that is neither read-only nor idempotent, the library does not guess. It opens a task of kind `OUTCOME_UNKNOWN`. Answer with `Decision.markDone(result, by)`, `Decision.retry(by)` or `Decision.fail(reason, by)`.

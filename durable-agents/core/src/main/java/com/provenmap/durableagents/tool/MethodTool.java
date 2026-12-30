@@ -18,16 +18,24 @@ import java.util.concurrent.CompletionStage;
 final class MethodTool implements Tool {
 
     private final Object target;
+    /** The method as written: its parameter names, generic types and annotations describe the tool. */
+    private final Method declared;
+    /** The method that is called. On a proxy, it is the proxy's own override of {@link #declared}. */
     private final Method method;
     private final ToolDescriptor descriptor;
     private final boolean singleRecordArg;
 
     MethodTool(Object target, Method method, AgentTool ann) {
+        this(target, method, method, ann);
+    }
+
+    MethodTool(Object target, Method declared, Method invoked, AgentTool ann) {
         this.target = target;
-        this.method = method;
-        method.setAccessible(true);
-        String name = ann.name().isEmpty() ? snake(method.getName()) : ann.name();
-        Parameter[] visible = java.util.Arrays.stream(method.getParameters())
+        this.declared = declared;
+        this.method = invoked;
+        invoked.setAccessible(true);
+        String name = ann.name().isEmpty() ? snake(declared.getName()) : ann.name();
+        Parameter[] visible = java.util.Arrays.stream(declared.getParameters())
                 .filter(p -> p.getType() != ToolInvocation.class).toArray(Parameter[]::new);
         this.singleRecordArg = visible.length == 1 && visible[0].getType().isRecord();
         JsonNode schema;
@@ -85,7 +93,7 @@ final class MethodTool implements Tool {
     }
 
     private Object[] bind(ToolInvocation invocation) {
-        Parameter[] params = method.getParameters();
+        Parameter[] params = declared.getParameters();
         Object[] values = new Object[params.length];
         JsonNode args = invocation.arguments() == null ? Json.object() : invocation.arguments();
         for (int i = 0; i < params.length; i++) {

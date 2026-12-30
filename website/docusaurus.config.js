@@ -11,7 +11,7 @@ const repo = process.env.DOCS_REPO ? `https://github.com/${process.env.DOCS_REPO
 /** @type {import('@docusaurus/types').Config} */
 export default {
   title: 'Durable Agents',
-  tagline: 'Durable LLM agents and workflows on Apache Pekko',
+  tagline: 'Durable LLM agents and workflows for Java, built on Apache Pekko',
   favicon: 'img/favicon.svg',
   url,
   baseUrl,

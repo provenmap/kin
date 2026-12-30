@@ -87,6 +87,7 @@ public final class Services {
     public volatile com.provenmap.durableagents.skill.SkillSettingsSource skillSettings = com.provenmap.durableagents.skill.SkillSettingsSource.NONE;
 
     private final ClusterSharding sharding;
+    private volatile String notRunning = "The runtime is not started. Call start() on it first";
     private final java.util.Set<String> registeredInboxes = ConcurrentHashMap.newKeySet();
     private final Map<String, GraphSpec> specCache = new ConcurrentHashMap<>();
 
@@ -174,8 +175,50 @@ public final class Services {
         return overrides.modelBlocked(model);
     }
 
+    private final java.util.concurrent.atomic.AtomicInteger runningToolCalls = new java.util.concurrent.atomic.AtomicInteger();
+    private volatile boolean draining;
+
+    /** A tool call was made; {@link #toolCallEnded} follows when its result or failure is in. */
+    public void toolCallBegan() {
+        runningToolCalls.incrementAndGet();
+    }
+
+    public void toolCallEnded() {
+        runningToolCalls.decrementAndGet();
+    }
+
+    public int runningToolCalls() {
+        return runningToolCalls.get();
+    }
+
+    /** True once the runtime is stopping: sessions start no new tool call, and running ones may finish. */
+    public boolean draining() {
+        return draining;
+    }
+
+    public void drain() {
+        draining = true;
+    }
+
+    /** For calls from outside the entities. Fails until the runtime is started, and after it has stopped. */
     public ClusterSharding sharding() {
+        String why = notRunning;
+        if (why != null) throw new IllegalStateException(why);
         return sharding;
+    }
+
+    public void requireRunning() {
+        String why = notRunning;
+        if (why != null) throw new IllegalStateException(why);
+    }
+
+    /** Called by the runtime just before the entity types are started. */
+    public void started() {
+        notRunning = null;
+    }
+
+    public void stopped(String reason) {
+        notRunning = "The runtime has stopped: " + reason;
     }
 
     // ---- human tasks ----

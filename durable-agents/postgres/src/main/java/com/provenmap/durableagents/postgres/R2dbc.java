@@ -17,4 +17,17 @@ final class R2dbc {
                         (c, err) -> Mono.from(c.close()), c -> Mono.from(c.close()))
                 .toFuture();
     }
+
+    /**
+     * Runs work in a transaction that holds the library's advisory lock, so that instances which start together
+     * take turns. The lock is given back when the transaction ends.
+     */
+    static <T> CompletableFuture<T> locked(ConnectionFactory factory, Function<Connection, Mono<T>> work) {
+        return withConnection(factory, c -> Mono.from(c.beginTransaction())
+                .then(reactor.core.publisher.Flux.from(c.createStatement("SELECT pg_advisory_xact_lock(" + DurableAgentsSchema.LOCK_KEY + ")").execute())
+                        .flatMap(r -> r.map((row, meta) -> 1)).then())
+                .then(Mono.defer(() -> work.apply(c)))
+                .flatMap(v -> Mono.from(c.commitTransaction()).thenReturn(v))
+                .onErrorResume(e -> Mono.from(c.rollbackTransaction()).onErrorResume(x -> Mono.empty()).then(Mono.error(e))));
+    }
 }

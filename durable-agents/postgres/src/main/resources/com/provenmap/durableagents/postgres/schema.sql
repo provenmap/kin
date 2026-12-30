@@ -62,3 +62,21 @@ CREATE TABLE IF NOT EXISTS durable_agents_payload(
 );
 
 CREATE INDEX IF NOT EXISTS durable_agents_payload_subject_idx ON durable_agents_payload(subject_id) WHERE subject_id IS NOT NULL;
+
+-- The simple start's guard: one row, naming the instance that runs on this database and until when.
+CREATE TABLE IF NOT EXISTS durable_agents_owner(
+  id INT NOT NULL PRIMARY KEY,
+  owner VARCHAR(64) NOT NULL,
+  holder VARCHAR(512) NOT NULL,
+  expires_at timestamp with time zone NOT NULL
+);
+
+-- The simple start with clustering: one row for each running node, with its cluster address and a heartbeat.
+-- Nodes find each other here.
+CREATE TABLE IF NOT EXISTS durable_agents_node(
+  address VARCHAR(255) NOT NULL PRIMARY KEY,
+  node_id VARCHAR(64) NOT NULL,
+  holder VARCHAR(512) NOT NULL,
+  registered_at timestamp with time zone NOT NULL,
+  heartbeat_at timestamp with time zone NOT NULL
+);
