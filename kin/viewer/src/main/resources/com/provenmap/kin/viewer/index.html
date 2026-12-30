@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kin · dev viewer</title>
+  <link rel="stylesheet" href="app.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22%3E%3Ccircle cx=%2212%22 cy=%2212%22 r=%2210%22 fill=%22%23f2c14e%22/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="22" height="22"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M6 9v2a4 4 0 0 0 4 4h0M18 9v2a4 4 0 0 1-4 4h0"/></svg>
+    </span>
+    <span id="title">Kin</span>
+    <span class="sub" id="sub">dev viewer · read-only</span>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="floor" class="active" title="Live floor (1)">Floor</button>
+    <button role="tab" data-tab="map" title="Work map (2)">Work map</button>
+    <button role="tab" data-tab="workflows" title="Workflows (3)">Workflows</button>
+    <button role="tab" data-tab="sessions" title="Sessions (4)">Sessions</button>
+    <button role="tab" data-tab="participants" title="Participants (5)">Participants</button>
+    <button role="tab" data-tab="replay" title="Replay (6)">Replay</button>
+  </nav>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search ids, names, subjects  /" aria-label="Search" autocomplete="off">
+    <ul id="search-results" hidden></ul>
+  </div>
+  <div class="status">
+    <button id="pause" class="hbtn" type="button" aria-pressed="false" title="Hold the screen still (p)">Pause</button>
+    <button id="theme" class="hbtn" type="button" aria-pressed="false" title="Projector theme: dark, larger text (t)">Projector</button>
+    <span id="demo" class="badge warn" hidden>demo mode</span>
+    <span id="node" class="mono dim"></span>
+    <span id="live" class="live off" title="Live feed">●</span>
+  </div>
+</header>
+
+<main>
+  <section id="tab-floor" class="tab active">
+    <div class="detail wide floor">
+      <div id="floor-counters" class="counters"></div>
+      <div class="floor-head">
+        <div class="legend">
+          <span><i class="sw running"></i>running</span>
+          <span><i class="sw waiting"></i>waiting for a person, system, robot or timer</span>
+          <span><i class="sw retrying"></i>retrying</span>
+          <span><i class="sw failed"></i>failed</span>
+          <span><i class="sw finished"></i>finished</span>
+          <span><i class="sw idle"></i>idle</span>
+          <span><i class="sw ring"></i>just moved to another node</span>
+        </div>
+        <span id="floor-sim" class="badge warn" hidden>simulation</span>
+      </div>
+      <p id="floor-note" class="hint"></p>
+      <div id="floor-scenarios" class="scenarios" hidden></div>
+      <div id="floor-costs" class="costs" hidden></div>
+      <div id="floor-failover" class="failover" hidden></div>
+      <div class="floor-wrap">
+        <canvas id="floor-canvas" aria-label="Every live session, workflow instance and robot, by cluster node" aria-describedby="floor-sr"></canvas>
+        <ul id="floor-sr" class="sr-only" aria-label="Cluster nodes"></ul>
+        <div id="floor-tip" class="tip" hidden></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-map" class="tab">
+    <div class="detail wide">
+      <div class="detail-head">
+        <h2>Who works with whom</h2>
+        <span class="dim">Every agent, tool, person and robot in the system, and who hands work to whom. A faint line is a link that exists; a solid one has carried work, and thicker means more often.</span>
+        <span id="map-window" class="seg" role="group" aria-label="Window">
+          <button type="button" data-w="1m" aria-pressed="false">1 min</button>
+          <button type="button" data-w="5m" aria-pressed="true">5 min</button>
+          <button type="button" data-w="15m" aria-pressed="false">15 min</button>
+        </span>
+      </div>
+      <div id="map-starts" class="scenarios" hidden></div>
+      <div class="map-layout">
+        <div class="graph-wrap"><svg id="map-svg" role="group" aria-label="Work map"></svg></div>
+        <aside id="map-side" class="map-side"></aside>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-workflows" class="tab">
+    <aside class="list">
+      <div class="list-head">Workflow instances <span id="wf-count" class="dim"></span></div>
+      <ul id="wf-list"></ul>
+    </aside>
+    <div class="detail">
+      <div id="wf-empty" class="empty">Pick a workflow instance on the left. New instances appear as they start.</div>
+      <div id="wf-detail" hidden>
+        <div class="detail-head">
+          <h2 id="wf-title" class="mono"></h2>
+          <span id="wf-status" class="badge"></span>
+          <span id="wf-meta" class="dim"></span>
+        </div>
+        <div id="wf-failure" class="callout bad" hidden></div>
+        <div class="legend">
+          <span><i class="sw idle"></i>not reached</span>
+          <span><i class="sw running"></i>running</span>
+          <span><i class="sw waiting"></i>waiting for a person, system, timer or event</span>
+          <span><i class="sw finished"></i>finished</span>
+          <span><i class="sw retrying"></i>retrying</span>
+          <span><i class="sw failed"></i>failed</span>
+        </div>
+        <div class="scrubber" aria-label="Go back in time">
+          <button id="wf-play" class="btn" type="button" title="Replay the run event by event">▶ Play</button>
+          <input id="wf-scrub" type="range" min="0" max="0" value="0" aria-label="Event">
+          <span id="wf-scrub-label" class="dim mono"></span>
+          <button id="wf-live" class="link" type="button" hidden>back to live</button>
+        </div>
+        <div class="graph-wrap"><svg id="wf-graph" role="group" aria-label="Workflow graph"></svg></div>
+        <p class="dim hint">Click a node or a step to open it: who did it, each attempt, the decision, its input and output, and for an agent step the path the agent took. Drag the slider to see the instance as it was at any event.</p>
+        <div id="wf-plans"></div>
+        <h3>Timeline</h3>
+        <div class="graph-wrap tl-wrap"><svg id="wf-timeline" class="timeline" role="group" aria-label="Each step from start to finish; hatched bars wait on someone or something outside the engine"></svg></div>
+        <h3>Steps</h3>
+        <table class="grid" id="wf-steps">
+          <thead><tr><th>Step</th><th>Node</th><th>Type</th><th>Branch</th><th>Status</th><th>Attempt</th><th>Started</th><th>Took</th><th>Note</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-participants" class="tab">
+    <div class="detail wide">
+      <div class="detail-head">
+        <h2>Participants</h2>
+        <span class="dim">People, agents and robots that take work, and the triggers that start it. A task that moves to someone else flies to their card. Presence is not journaled; registrations are.</span>
+      </div>
+      <h3>People</h3>
+      <div id="p-people" class="cards"></div>
+      <h3>Agents</h3>
+      <div id="p-agents" class="cards"></div>
+      <h3>Robots</h3>
+      <div id="p-robots" class="cards"></div>
+      <div class="bays" hidden><svg id="p-bays" role="img" aria-label="Robot positions"></svg></div>
+      <h3>Triggers</h3>
+      <div id="p-triggers" class="triggers"></div>
+    </div>
+  </section>
+
+  <section id="tab-sessions" class="tab">
+    <aside class="list">
+      <div class="list-head">Agent sessions <span id="s-count" class="dim"></span></div>
+      <ul id="s-list"></ul>
+    </aside>
+    <div class="detail">
+      <div id="s-empty" class="empty">Pick a session on the left to see its events in order, with model, tokens and cost.</div>
+      <div id="s-detail" hidden>
+        <div class="detail-head">
+          <h2 id="s-title" class="mono"></h2>
+          <span id="s-totals" class="dim"></span>
+        </div>
+        <div class="detail-head sub">
+          <h3>Path</h3>
+          <span id="s-path-note" class="dim">What the agent chose at each model call. It differs from session to session and grows as the agent works.</span>
+          <button id="s-path-all" class="link" type="button" hidden></button>
+        </div>
+        <div class="legend">
+          <span><i class="sw running"></i>running</span>
+          <span><i class="sw waiting"></i>waiting for a person</span>
+          <span><i class="sw finished"></i>finished</span>
+          <span><i class="sw retrying"></i>retried or rejected</span>
+          <span><i class="sw failed"></i>failed or refused</span>
+          <span><i class="sw idle"></i>chosen, not run</span>
+        </div>
+        <div class="graph-wrap"><svg id="s-path" role="img" aria-label="The path the agent took"></svg></div>
+        <h3>Tokens</h3>
+        <svg id="s-bars" class="bars" role="img" aria-label="Tokens per model call"></svg>
+        <div class="detail-head sub">
+          <h3>Calls</h3>
+          <span id="s-calls-note" class="dim"></span>
+        </div>
+        <div id="s-calls"></div>
+        <div class="detail-head sub">
+          <h3>Conversation</h3>
+          <span class="seg" role="group" aria-label="Show">
+            <button type="button" id="s-show-transcript" aria-pressed="true">Transcript</button>
+            <button type="button" id="s-show-events" aria-pressed="false">Events</button>
+          </span>
+        </div>
+        <div id="s-transcript" class="transcript"></div>
+        <table class="grid" id="s-events" hidden>
+          <thead><tr><th>#</th><th>Time</th><th>Event</th><th>Turn</th><th>Details</th><th class="num">In</th><th class="num">Out</th><th class="num">Cost</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-replay" class="tab">
+    <aside class="list">
+      <div class="list-head">Run a replay</div>
+      <form id="replay-form" class="form">
+        <label>Target
+          <select id="r-target"></select>
+        </label>
+        <label>Mode
+          <select id="r-mode">
+            <option value="step">Step: ask each recorded model call again</option>
+            <option value="run">Run: re-run turns with recorded tool results</option>
+          </select>
+        </label>
+        <label>Model <input id="r-model" placeholder="same model as recorded"></label>
+        <button type="submit" id="r-run">Run replay</button>
+        <p class="hint">A replay never calls a real tool and never writes to the journal. It writes only a report.</p>
+      </form>
+      <div class="list-head">Reports</div>
+      <ul id="r-list"></ul>
+    </aside>
+    <div class="detail">
+      <div id="r-empty" class="empty">Run a replay, or pick a report.</div>
+      <div id="r-detail" hidden>
+        <div class="detail-head">
+          <h2 id="r-title"></h2>
+          <span id="r-verdict" class="badge"></span>
+        </div>
+        <div id="r-summary" class="kv"></div>
+        <div id="r-divergence" class="callout bad" hidden></div>
+        <div id="r-notes"></div>
+        <h3 class="r-h">Paths</h3>
+        <div id="r-paths" class="r-paths"></div>
+        <h3 class="r-h">Each step</h3>
+        <div id="r-steps"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="log">
+  <div class="log-head">
+    <span>Activity</span>
+    <span class="dim">ids, names, counts and costs only; payload text stays in the payload store</span>
+    <button id="log-toggle" class="link">hide</button>
+  </div>
+  <ol id="log"></ol>
+</footer>
+
+<aside id="drawer" class="drawer" hidden aria-label="Step"></aside>
+
+<div id="keys" class="keys" hidden role="dialog" aria-label="Keyboard shortcuts">
+  <b>Keys</b>
+  <div><kbd>1</kbd>–<kbd>6</kbd> views · <kbd>/</kbd> search · <kbd>p</kbd> pause · <kbd>t</kbd> projector theme · <kbd>?</kbd> this list · <kbd>Esc</kbd> close</div>
+</div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

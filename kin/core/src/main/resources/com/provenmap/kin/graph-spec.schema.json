@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:kin:graph-spec:1",
+  "title": "Kin graph spec, schema version 1",
+  "description": "A workflow the runtime validates and runs. Produced by builder UIs, code generators or by hand.",
+  "type": "object",
+  "required": ["schemaVersion", "id", "start", "nodes"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "const": "1" },
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$" },
+    "version": { "type": "integer", "description": "Assigned by the spec store on publish; ignored on input." },
+    "name": { "type": "string" },
+    "description": { "type": "string" },
+    "inputSchema": { "type": "object", "description": "JSON Schema the start input must match." },
+    "stateSchema": { "type": "object", "description": "JSON Schema of the workflow's state document." },
+    "start": { "type": "string" },
+    "nodes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/node" } },
+    "ui": { "description": "Free-form data for builder UIs; ignored by the engine." }
+  },
+  "$defs": {
+    "duration": { "type": "string", "description": "ISO-8601 duration, for example PT30S or P1D." },
+    "expression": { "type": "string", "description": "A JSONata expression over {state, input, instance}." },
+    "node": {
+      "type": "object",
+      "required": ["id", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
+        "type": { "enum": ["agent", "tool", "decision", "human", "task", "external", "timer", "event", "subflow", "parallel", "join", "end", "fail", "plan"] },
+        "name": { "type": "string" },
+        "next": { "type": "string" },
+        "onError": { "type": "string", "description": "Node to go to when the step fails after its retries." },
+        "retry": {
+          "type": "object",
+          "required": ["maxAttempts"],
+          "additionalProperties": false,
+          "properties": {
+            "maxAttempts": { "type": "integer", "minimum": 1 },
+            "backoff": { "$ref": "#/$defs/duration" },
+            "maxBackoff": { "$ref": "#/$defs/duration" }
+          }
+        },
+        "timeout": { "$ref": "#/$defs/duration" },
+        "input": { "$ref": "#/$defs/expression" },
+        "output": { "type": "string", "description": "State path the step's result is written to. Default: the node id." },
+        "compensate": { "type": "string", "description": "Node that undoes this step if the workflow later fails." },
+        "agent": { "type": "string" },
+        "session": { "enum": ["instance", "step"] },
+        "tool": { "type": "string" },
+        "branches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["when", "next"],
+            "additionalProperties": false,
+            "properties": { "when": { "$ref": "#/$defs/expression" }, "next": { "type": "string" } }
+          }
+        },
+        "otherwise": { "type": "string" },
+        "role": { "type": "string" },
+        "title": { "type": "string" },
+        "escalateTo": { "type": "string" },
+        "system": { "type": "string" },
+        "duration": { "$ref": "#/$defs/duration" },
+        "until": { "$ref": "#/$defs/expression" },
+        "event": { "type": "string" },
+        "correlation": { "$ref": "#/$defs/expression" },
+        "workflow": { "type": "string" },
+        "result": { "$ref": "#/$defs/expression" },
+        "reason": { "type": "string" },
+        "paths": { "type": "array", "items": { "type": "string" } },
+        "join": { "type": "string" },
+        "ui": {},
+        "assignTo": {
+          "type": "object",
+          "required": ["capability"],
+          "additionalProperties": false,
+          "description": "Task nodes: who may take the task.",
+          "properties": {
+            "capability": { "type": "string" },
+            "kinds": { "type": "array", "items": { "enum": ["person", "agent", "robot"] } },
+            "when": { "$ref": "#/$defs/expression" }
+          }
+        },
+        "goal": { "type": "string", "description": "Plan nodes: what the plan must achieve." },
+        "allow": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Plan nodes: what the planner may use.",
+          "properties": {
+            "nodeTypes": { "type": "array", "items": { "type": "string" } },
+            "tools": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["tool"],
+                "additionalProperties": false,
+                "properties": {
+                  "tool": { "type": "string" },
+                  "approval": {
+                    "type": "object",
+                    "required": ["role"],
+                    "additionalProperties": false,
+                    "properties": { "when": { "type": "string" }, "role": { "type": "string" } }
+                  },
+                  "compensate": { "type": "string" }
+                }
+              }
+            },
+            "agents": { "type": "array", "items": { "type": "string" } },
+            "external": { "type": "array", "items": { "type": "string" } },
+            "events": { "type": "array", "items": { "type": "string" } },
+            "workflows": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxSteps": { "type": "integer", "minimum": 1 },
+            "maxPlanAttempts": { "type": "integer", "minimum": 1 },
+            "timeout": { "$ref": "#/$defs/duration" }
+          }
+        },
+        "approvePlan": {
+          "type": "object",
+          "required": ["role"],
+          "additionalProperties": false,
+          "properties": { "role": { "type": "string" }, "when": { "$ref": "#/$defs/expression" } }
+        },
+        "replan": {
+          "type": "object",
+          "required": ["maxTimes"],
+          "additionalProperties": false,
+          "properties": { "maxTimes": { "type": "integer", "minimum": 0 } }
+        }
+      }
+    }
+  }
+}

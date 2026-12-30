@@ -93,7 +93,7 @@ Any step that fails after its retries opens a case for the human role that owns 
 
 Each virtual agent is an office role: a workflow with an LLM at some of its steps, a fixed set of tools, and limits above which it must ask a human. Limits are policy settings in the ops console, not prompt text.
 
-The Durable Agents spec uses "agent" for a smaller thing: one LLM task, run by an agent step in a workflow. A virtual agent here is a graph spec with one or more of those steps.
+The Kin spec uses "agent" for a smaller thing: one LLM task, run by an agent step in a workflow. A virtual agent here is a graph spec with one or more of those steps.
 
 | Agent | Job | Tools it may call | Needs human approval when |
 | --- | --- | --- | --- |
@@ -107,7 +107,7 @@ The Durable Agents spec uses "agent" for a smaller thing: one LLM task, run by a
 **Rules for all agents**
 
 - An agent acts only through tools. Tools call domain commands, so domain rules apply to agents as to humans.
-- Every LLM call, tool call and decision is recorded as an event with model, cost and the agent's version. The input and output text is kept in the Durable Agents payload store, linked from the event, so it can be erased for one customer without changing the journal.
+- Every LLM call, tool call and decision is recorded as an event with model, cost and the agent's version. The input and output text is kept in the Kin payload store, linked from the event, so it can be erased for one customer without changing the journal.
 - An agent's output is never re-generated on recovery. Replay reads the recorded result.
 - Each agent has a budget: maximum tokens and spend per day. Over budget, it stops and raises a case.
 - A human can pause any agent, take over a running case, or roll back to a previous agent version.
@@ -151,10 +151,10 @@ This spec fixes only the boundary between the edge node and the core.
 
 ## Workflows and agents
 
-Every workflow and agent in the store runs on Durable Agents, a separate open-source library on Pekko specified in Doc. That spec defines how workflows and agents run: node types, durability and replay. This section covers only what the store adds.
+Every workflow and agent in the store runs on Kin, a separate open-source library on Pekko specified in Doc. That spec defines how workflows and agents run: node types, durability and replay. This section covers only what the store adds.
 
-- Every process in the end-to-end flows is a graph spec executed by Durable Agents.
-- Robot tasks use the Durable Agents external task node, connected to the fleet simulation or a site edge node.
+- Every process in the end-to-end flows is a graph spec executed by Kin.
+- Robot tasks use the Kin external task node, connected to the fleet simulation or a site edge node.
 - The workflow builder is the store's visual editor for graph specs: draw, validate, test against recorded scenarios, publish, version, roll back, and step through any running or finished instance.
 - The existing LangGraph-style builder (UI and Node.js backend) is the starting point. Its backend changes from running graphs to saving and validating graph specs.
 
@@ -180,7 +180,7 @@ Humans set the limits, approve what crosses them, and can stop anything. The ops
 
 New agents start at level 2. Moving an agent up a level is itself an audited event.
 
-Each level sets the Durable Agents approval mode for the agent's state-changing tools. Read-only tools run without approval at every level.
+Each level sets the Kin approval mode for the agent's state-changing tools. Read-only tools run without approval at every level.
 
 | Level | Approval mode | What the approvals inbox shows |
 | --- | --- | --- |
@@ -206,7 +206,7 @@ The five most common contributions can be made in TypeScript or Python, from a t
 **Stable contracts**
 
 - **Graph spec:** JSON schema for workflows, versioned
-- **Tool SDK:** TypeScript and Python libraries for writing a tool as a gRPC service. The gRPC service definition comes from Durable Agents; a tool declares whether it changes state and whether it is idempotent, and receives an idempotency key with every call.
+- **Tool SDK:** TypeScript and Python libraries for writing a tool as a gRPC service. The gRPC service definition comes from Kin; a tool declares whether it changes state and whether it is idempotent, and receives an idempotency key with every call.
 - **MCP server:** the store's functions published as MCP tools, with permission scopes
 - **Domain events:** Kafka topics with versioned schemas
 - **Robot interface:** ROS 2 topics and actions for tasks and telemetry
@@ -239,7 +239,7 @@ The event journal is the audit trail. Every change to business state, and every 
 **Evals**
 
 - Scenario files define inputs (customers, orders, faults) and expected outcomes
-- The scenario runner starts a fresh simulated store for each scenario and lets agents act in it for real, through their tools, so a new model can take a different route and still be scored on the outcome. The runner is part of the kit; it starts agents on a named model and prompt version through the Durable Agents eval hooks.
+- The scenario runner starts a fresh simulated store for each scenario and lets agents act in it for real, through their tools, so a new model can take a different route and still be scored on the outcome. The runner is part of the kit; it starts agents on a named model and prompt version through the Kin eval hooks.
 - Evals run in CI on every change to an agent, prompt or workflow
 - A change that lowers an eval score below its threshold fails the build
 
@@ -250,7 +250,7 @@ The targets below are proposed starting points, to be confirmed by the first loa
 | Area | Requirement | Proposed target |
 | --- | --- | --- |
 | Durability | No finished workflow step or business event is lost when a node is killed | Zero lost events in the kill-a-node scenario |
-| Exactly-once effects | A payment, refund, stock move or purchase order happens once, even after retries and recovery. Every domain command carries the Durable Agents idempotency key, and the entity that receives it ignores a key it has already handled. The simulated payment provider, carrier and supplier do the same. | Zero duplicates in recovery scenarios |
+| Exactly-once effects | A payment, refund, stock move or purchase order happens once, even after retries and recovery. Every domain command carries the Kin idempotency key, and the entity that receives it ignores a key it has already handled. The simulated payment provider, carrier and supplier do the same. | Zero duplicates in recovery scenarios |
 | Recovery | Workflows on a failed node resume on another node | Within 30 seconds of the failure |
 | Scale (fleet sim) | Many robots and agents run at once on a cluster | 10,000 simulated robots on a 3-node cluster |
 | Laptop mode | The full kit runs on one machine with local models | 16 GB RAM, no paid API keys |
@@ -301,16 +301,16 @@ The first release is built in three milestones. Each one runs end to end from on
 | Virtual agents | Shopping assistant, customer service agent | Replenishment agent, fulfilment planner, merchandising agent, finance agent | Agent template for contributors |
 | Flows | Order to delivery; returns and refunds | Replenishment; daily close | Any flow drawn in the builder |
 | Warehouse | Fleet-level simulation (2D grid) | Fleet simulation at the scale target | Physical-level simulation (ROS 2, Gazebo, Open-RMF) |
-| Screens | Storefront, approvals inbox, order timeline; the Durable Agents dev viewer | Overview, agents, warehouse map, policies | Workflow builder |
+| Screens | Storefront, approvals inbox, order timeline; the Kin dev viewer | Overview, agents, warehouse map, policies | Workflow builder |
 | Contracts | None published yet | Graph spec | Tool SDK, MCP server, domain events, robot interface; contribution templates |
 | Evals | Scenario runner, with scenarios for the two agents | Scenarios for all six agents, run in CI | Eval scenario template |
 | Runs on | One laptop, Docker Compose | Laptop and Kubernetes | Laptop and Kubernetes |
 | Demo scenarios | 2 Kill a node, 3 Robot failure, 5 Refund above limit, 7 Model swap, 8 Audit an order | 1 Normal day, 4 Supplier delay | 6 External agent |
-| Durable Agents | Version 1 | Version 1.1 | Version 1.2 |
+| Kin | Version 1 | Version 1.1 | Version 1.2 |
 
 **Why this order**
 
-- Milestone 1 uses every core part of Durable Agents in a small store, so the library's API is settled before four more agents and two more domains are built on it.
+- Milestone 1 uses every core part of Kin in a small store, so the library's API is settled before four more agents and two more domains are built on it.
 - Milestone 2 completes the business. "Normal day" needs Finance to reconcile the ledger, and "supplier delay" needs Procurement, so both land here.
 - Milestone 3 publishes the contracts. They are frozen only after two milestones of use, because a published contract is costly to change.
 

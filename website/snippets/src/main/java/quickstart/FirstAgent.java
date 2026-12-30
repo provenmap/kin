@@ -1,10 +1,10 @@
 package quickstart;
 
-import com.provenmap.durableagents.DurableAgents;
-import com.provenmap.durableagents.agent.AgentDefinition;
-import com.provenmap.durableagents.agent.TurnResult;
-import com.provenmap.durableagents.postgres.DevPostgres;
-import com.provenmap.durableagents.tool.ToolRegistry;
+import com.provenmap.kin.Kin;
+import com.provenmap.kin.agent.AgentDefinition;
+import com.provenmap.kin.agent.TurnResult;
+import com.provenmap.kin.postgres.DevPostgres;
+import com.provenmap.kin.tool.ToolRegistry;
 
 import java.nio.file.Path;
 
@@ -20,7 +20,7 @@ public class FirstAgent {
         try (DevPostgres postgres = DevPostgres.start(dataDir, port);
 
              // 2. The runtime on that database, with one agent and its tools.
-             DurableAgents runtime = DurableAgents.on(postgres)
+             Kin runtime = Kin.on(postgres)
                      .modelGateway(ScriptedModel.gateway())
                      .tools(new ToolRegistry().registerAnnotated(new OrderTools()))
                      .agent(AgentDefinition.builder("assistant", "1")

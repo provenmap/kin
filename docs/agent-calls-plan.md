@@ -1,6 +1,6 @@
 # Agents calling agents: plan
 
-Status: phases 0–3 built 2026-12-19 in `durable-agents-core` (`AgentCall`, `CallContext`, `ReplyTarget.ToSession`, the agent-call paths in `AgentSessionEntity`), tested in AgentCallTest (13 tests) and SerializationTest. Phase 4 (viewer) was built as viewer phase 4, 2026-12-20: the call tree and waterfall in the Sessions view and the step drawer; agent calls and hand-offs were already edges on the work map. Differences from this plan:
+Status: phases 0–3 built 2026-12-19 in `kin-core` (`AgentCall`, `CallContext`, `ReplyTarget.ToSession`, the agent-call paths in `AgentSessionEntity`), tested in AgentCallTest (13 tests) and SerializationTest. Phase 4 (viewer) was built as viewer phase 4, 2026-12-20: the call tree and waterfall in the Sessions view and the step drawer; agent calls and hand-offs were already edges on the work map. Differences from this plan:
 
 - Context is `NONE`, `LAST(n)` or `TRANSCRIPT`. A `SUMMARY` context, which needs its own model call, is not built.
 - Delegated cost always counts against the caller's per-session budget; there is no per-grant switch to turn that off.
@@ -15,10 +15,10 @@ Every call is a real turn of the other agent, in its own session, with its own h
 
 ## What exists today
 
-- An agent calls only the tools granted to it ([AgentDefinition.java](../durable-agents/core/src/main/java/com/provenmap/durableagents/agent/AgentDefinition.java)). There is no grant for an agent.
-- A turn's result goes to one of three places: nowhere, an actor, or a workflow step ([ReplyTarget.java](../durable-agents/core/src/main/java/com/provenmap/durableagents/agent/ReplyTarget.java)). The target is persisted in the active turn, so a workflow gets its result even after a crash.
-- A session never re-runs a finished turn. A repeated `StartTurn` with the same turn id is answered from the record. A repeat while the turn is still running is ignored ([AgentSessionEntity.java:217-235](../durable-agents/core/src/main/java/com/provenmap/durableagents/agent/internal/AgentSessionEntity.java#L217-L235)).
-- A turn runs its tool calls one at a time. The `TOOLS` phase drives the first unfinished call and returns ([AgentSessionEntity.java:446-451](../durable-agents/core/src/main/java/com/provenmap/durableagents/agent/internal/AgentSessionEntity.java#L446-L451)).
+- An agent calls only the tools granted to it ([AgentDefinition.java](../kin/core/src/main/java/com/provenmap/kin/agent/AgentDefinition.java)). There is no grant for an agent.
+- A turn's result goes to one of three places: nowhere, an actor, or a workflow step ([ReplyTarget.java](../kin/core/src/main/java/com/provenmap/kin/agent/ReplyTarget.java)). The target is persisted in the active turn, so a workflow gets its result even after a crash.
+- A session never re-runs a finished turn. A repeated `StartTurn` with the same turn id is answered from the record. A repeat while the turn is still running is ignored ([AgentSessionEntity.java:217-235](../kin/core/src/main/java/com/provenmap/kin/agent/internal/AgentSessionEntity.java#L217-L235)).
+- A turn runs its tool calls one at a time. The `TOOLS` phase drives the first unfinished call and returns ([AgentSessionEntity.java:446-451](../kin/core/src/main/java/com/provenmap/kin/agent/internal/AgentSessionEntity.java#L446-L451)).
 - There is no way to cancel a running turn.
 - A tool written by hand can call `runtime.agents().ask(...)` today. If the caller's node fails while the other turn is running, the retry hangs until it times out. The other turn also isn't linked to the caller anywhere.
 
@@ -108,7 +108,7 @@ All limits are set on the grant, with defaults on the runtime:
 
 ### The caller's side
 
-In [AgentSessionEntity.java](../durable-agents/core/src/main/java/com/provenmap/durableagents/agent/internal/AgentSessionEntity.java):
+In [AgentSessionEntity.java](../kin/core/src/main/java/com/provenmap/kin/agent/internal/AgentSessionEntity.java):
 
 1. **Building the request.** `buildRequest` (around line 1141) adds one tool spec per agent grant, built from the called agent's definition. For a capability grant, it builds one spec with an `agent` enum.
 2. **Checking a call.** `handleToolRequest` (around line 804) checks the grant and the arguments as now, then applies the approval rule. A `CALL` or `START` then persists `AgentCallStarted` and sends `StartTurn` with a `ToSession` reply target. The called turn's id is derived from the caller's entity, turn and tool call ids, so it is the same on every retry.
@@ -119,7 +119,7 @@ In [AgentSessionEntity.java](../durable-agents/core/src/main/java/com/provenmap/
 
 ### The called agent's side
 
-- `deliverResult` ([AgentSessionEntity.java:1066](../durable-agents/core/src/main/java/com/provenmap/durableagents/agent/internal/AgentSessionEntity.java#L1066)) gains a `ToSession` branch that sends `AgentCallFinished` through sharding.
+- `deliverResult` ([AgentSessionEntity.java:1066](../kin/core/src/main/java/com/provenmap/kin/agent/internal/AgentSessionEntity.java#L1066)) gains a `ToSession` branch that sends `AgentCallFinished` through sharding.
 - The budget check before each model call also checks the `CallContext` caps.
 - `CancelTurn` ends the active turn with `TurnCancelled` and cancels the turn's own open calls.
 

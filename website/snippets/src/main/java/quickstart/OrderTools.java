@@ -1,8 +1,8 @@
 package quickstart;
 
-import com.provenmap.durableagents.json.Description;
-import com.provenmap.durableagents.tool.AgentTool;
-import com.provenmap.durableagents.tool.ToolInvocation;
+import com.provenmap.kin.json.Description;
+import com.provenmap.kin.tool.AgentTool;
+import com.provenmap.kin.tool.ToolInvocation;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;

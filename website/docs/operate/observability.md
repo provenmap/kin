@@ -9,9 +9,9 @@ The library emits OpenTelemetry traces and metrics. It uses the global OpenTelem
 
 | Span | Attributes |
 | --- | --- |
-| `model_call <agent>` | `durable_agents.agent`, `durable_agents.session`, `gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` |
-| `tool_call <tool>` | `durable_agents.agent`, `durable_agents.tool` |
-| `workflow_step <node>` | `durable_agents.workflow`, `durable_agents.workflow.instance`, `durable_agents.workflow.node`, `durable_agents.outcome` |
+| `model_call <agent>` | `kin.agent`, `kin.session`, `gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` |
+| `tool_call <tool>` | `kin.agent`, `kin.tool` |
+| `workflow_step <node>` | `kin.workflow`, `kin.workflow.instance`, `kin.workflow.node`, `kin.outcome` |
 
 Session and instance ids appear in spans, so keep [personal data out of ids](../concepts/personal-data.md).
 
@@ -19,15 +19,15 @@ Session and instance ids appear in spans, so keep [personal data out of ids](../
 
 | Metric | Type | Unit |
 | --- | --- | --- |
-| `durable_agents.model.tokens` | Counter | tokens |
-| `durable_agents.model.cost` | Counter | your price table's currency |
-| `durable_agents.model.duration` | Histogram | ms |
-| `durable_agents.tool.duration` | Histogram | ms |
-| `durable_agents.workflow.step.duration` | Histogram | ms |
+| `kin.model.tokens` | Counter | tokens |
+| `kin.model.cost` | Counter | your price table's currency |
+| `kin.model.duration` | Histogram | ms |
+| `kin.tool.duration` | Histogram | ms |
+| `kin.workflow.step.duration` | Histogram | ms |
 
 ## Callbacks
 
-`DurableAgentsListener` is called on the node where the work happened, after it is recorded:
+`KinListener` is called on the node where the work happened, after it is recorded:
 
 | Method | Called when |
 | --- | --- |

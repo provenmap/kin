@@ -7,9 +7,9 @@ Write tools in any language that has gRPC, and offer them to agents and workflow
 
 ## Implement the service
 
-The contract is `durableagents/tool/v1/tool_service.proto`, in `durable-agents-grpc`. It has two calls:
+The contract is `kin/tool/v1/tool_service.proto`, in `kin-grpc`. It has two calls:
 
-```protobuf file="../../durable-agents/grpc/src/main/proto/durableagents/tool/v1/tool_service.proto"
+```protobuf file="../../kin/grpc/src/main/proto/kin/tool/v1/tool_service.proto"
 ```
 
 Arguments and results are JSON text. A call with an idempotency key you have already handled must not repeat the effect. Fields may still change before the contract is frozen.

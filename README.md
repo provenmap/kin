@@ -1,13 +1,13 @@
-# Durable Agents for Java
+# Kin
 
-*Built on Apache Pekko.*
+*Durable agents for Java, built on Apache Pekko.*
 
 A Java 21 library that runs LLM agents and workflows. Every model call, tool call and workflow step is recorded in your Postgres before the next one starts, so work carries on after a crash and every decision can be replayed. It runs inside your application; there is no separate workflow server.
 
 Add the library, point it at Postgres and run an agent:
 
 ```java
-try (DurableAgents runtime = DurableAgents.on(Postgres.at(url, user, password))
+try (Kin runtime = Kin.on(Postgres.at(url, user, password))
         .modelGateway(models)                                         // LangChain4j, or your own
         .tools(new ToolRegistry().registerAnnotated(new OrderTools()))   // methods marked @AgentTool
         .agent(AgentDefinition.builder("support", "1")
@@ -24,8 +24,8 @@ try (DurableAgents runtime = DurableAgents.on(Postgres.at(url, user, password))
 ## With Spring Boot
 
 ```kotlin
-implementation("com.provenmap.durableagents:durable-agents-spring-boot-starter:0.1.0-SNAPSHOT")
-implementation("com.provenmap.durableagents:durable-agents-langchain4j:0.1.0-SNAPSHOT")   // optional
+implementation("com.provenmap.kin:kin-spring-boot-starter:0.1.0-SNAPSHOT")
+implementation("com.provenmap.kin:kin-langchain4j:0.1.0-SNAPSHOT")   // optional
 ```
 
 ```java
@@ -48,9 +48,9 @@ class SupportAgent {
 }
 ```
 
-Inject `DurableAgents` anywhere to call an agent. The database comes from `spring.datasource.*`. It needs Spring Boot 4.2. See [Use it with Spring Boot](website/docs/get-started/spring-boot.md).
+Inject `Kin` anywhere to call an agent. The database comes from `spring.datasource.*`. It needs Spring Boot 4.2. See [Use it with Spring Boot](website/docs/get-started/spring-boot.md).
 
-**One instance runs on a database at a time**, unless clustering is on. A second instance waits for the first to stop, then fails; when deploying, stop the old instance first (on Kubernetes, `strategy: Recreate`). To run several, set `durable-agents.cluster.enabled=true`: the instances find each other through Postgres.
+**One instance runs on a database at a time**, unless clustering is on. A second instance waits for the first to stop, then fails; when deploying, stop the old instance first (on Kubernetes, `strategy: Recreate`). To run several, set `kin.cluster.enabled=true`: the instances find each other through Postgres.
 
 The version is `0.1.0-SNAPSHOT`: the API may still change, and the modules are not on Maven Central yet.
 
@@ -67,7 +67,7 @@ Then open http://127.0.0.1:8090/. It needs no API key and no database. Ctrl+C st
 
 ## How it works
 
-Agents and workflows are event-sourced, sharded [Apache Pekko](https://pekko.apache.org/) entities. The library creates and stops its own actor system, so an application needs no Pekko code or settings. Teams that already run Pekko pass their actor system with `DurableAgents.builder(system)` and keep their cluster. The journal format is the same either way.
+Agents and workflows are event-sourced, sharded [Apache Pekko](https://pekko.apache.org/) entities. The library creates and stops its own actor system, so an application needs no Pekko code or settings. Teams that already run Pekko pass their actor system with `Kin.builder(system)` and keep their cluster. The journal format is the same either way.
 
 ## Documentation
 

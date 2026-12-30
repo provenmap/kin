@@ -152,7 +152,7 @@ People get the same treatment: a `PersonDirectory` interface reads capabilities 
 Registration stays in the builder:
 
 ```java
-DurableAgents.builder(system)
+Kin.builder(system)
         .robotType(new PickerRobot(), new VendorFleetConnector(fleetUrl))
         .personDirectory(new CompanyDirectory(...))
         .start();

@@ -24,15 +24,15 @@ repositories {
 }
 
 dependencies {
-    implementation("com.provenmap.durableagents:durable-agents-core:0.1.0-SNAPSHOT")
-    implementation("com.provenmap.durableagents:durable-agents-postgres:0.1.0-SNAPSHOT")
-    implementation("com.provenmap.durableagents:durable-agents-langchain4j:0.1.0-SNAPSHOT")
+    implementation("com.provenmap.kin:kin-core:0.1.0-SNAPSHOT")
+    implementation("com.provenmap.kin:kin-postgres:0.1.0-SNAPSHOT")
+    implementation("com.provenmap.kin:kin-langchain4j:0.1.0-SNAPSHOT")
 }
 ```
 
 `core` and `postgres` are what the first agent needs. [Modules](../reference/modules.md) lists the rest. Each brings its own dependencies through its POM.
 
-A Spring Boot application adds `durable-agents-spring-boot-starter` instead of `core` and `postgres`: see [Use it with Spring Boot](spring-boot.md).
+A Spring Boot application adds `kin-spring-boot-starter` instead of `core` and `postgres`: see [Use it with Spring Boot](spring-boot.md).
 
 You need no Pekko settings. If your application already runs Pekko, see [Already using Pekko](already-using-pekko.md).
 

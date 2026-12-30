@@ -15,9 +15,9 @@ A second instance on the same database waits for the first to stop, then fails t
 
 ```kotlin title="build.gradle.kts"
 dependencies {
-    implementation("com.provenmap.durableagents:durable-agents-spring-boot-starter:0.1.0-SNAPSHOT")
+    implementation("com.provenmap.kin:kin-spring-boot-starter:0.1.0-SNAPSHOT")
     // To call models through LangChain4j. Leave these out if you define your own ModelGateway bean.
-    implementation("com.provenmap.durableagents:durable-agents-langchain4j:0.1.0-SNAPSHOT")
+    implementation("com.provenmap.kin:kin-langchain4j:0.1.0-SNAPSHOT")
     runtimeOnly("dev.langchain4j:langchain4j-ollama:1.25.0")
 }
 
@@ -38,11 +38,11 @@ spring.datasource.password=...
 
 The runtime reads the same address. It also works with Spring Boot's Testcontainers and Docker Compose support, because it takes the address from `JdbcConnectionDetails`.
 
-The library keeps its tables in a schema of its own, `durable_agents`, and creates them at start. Your tables and your migration tool's history are not touched. It opens its own connections, at most 10, in addition to your pool.
+The library keeps its tables in a schema of its own, `kin`, and creates them at start. Your tables and your migration tool's history are not touched. It opens its own connections, at most 10, in addition to your pool.
 
 ## 3. Write tools on beans
 
-```java title="OrderTools.java" file="../../durable-agents/spring-boot-sample/src/main/java/com/provenmap/durableagents/sample/OrderTools.java"
+```java title="OrderTools.java" file="../../kin/spring-boot-sample/src/main/java/com/provenmap/kin/sample/OrderTools.java"
 ```
 
 Every public `@AgentTool` method on a singleton bean becomes a tool. `@Transactional` and security annotations still apply: the starter reads the annotation from your class and calls the method through Spring's proxy.
@@ -51,22 +51,22 @@ If a bean is proxied by an interface and the tool method is not on that interfac
 
 ## 4. Define an agent
 
-```java title="SupportAgent.java" file="../../durable-agents/spring-boot-sample/src/main/java/com/provenmap/durableagents/sample/SupportAgent.java"
+```java title="SupportAgent.java" file="../../kin/spring-boot-sample/src/main/java/com/provenmap/kin/sample/SupportAgent.java"
 ```
 
 An agent can use only the tools it lists. The `scriptedModel` bean stands in for a model so that the sample needs no API key; leave it out and the starter finds models by name, such as `ollama:llama3.2` or `openai:gpt-4o-mini`.
 
 ## 5. Call it
 
-```java title="SupportController.java" file="../../durable-agents/spring-boot-sample/src/main/java/com/provenmap/durableagents/sample/SupportController.java"
+```java title="SupportController.java" file="../../kin/spring-boot-sample/src/main/java/com/provenmap/kin/sample/SupportController.java"
 ```
 
-Inject `DurableAgents` anywhere. A tool may depend on a service that depends on `DurableAgents`.
+Inject `Kin` anywhere. A tool may depend on a service that depends on `Kin`.
 
-The sample is in `durable-agents/spring-boot-sample`. Run it against a local Postgres:
+The sample is in `kin/spring-boot-sample`. Run it against a local Postgres:
 
 ```bash
-./gradlew :durable-agents-spring-boot-sample:bootRun
+./gradlew :kin-spring-boot-sample:bootRun
 curl -d "Where is order R-1042?" localhost:8080/support/customer-7
 ```
 
@@ -80,32 +80,32 @@ Stop it, start it again, and ask `Which order did I ask about?`. The session was
 | Public `@AgentTool` methods on singleton beans | Tools |
 | `ToolRegistry` bean | Tools registered by hand. Tools from beans are added to it |
 | `AgentDefinition`, `Skill`, `AgentProfile`, `Trigger`, `EventSource`, `RuntimeExtension` beans | Registered as they are |
-| `ModelGateway`, `PriceTable`, `PersonDirectory`, `DurableAgentsListener`, `OpenTelemetry` bean | Used if there is one |
-| `DurableAgentsCustomizer` bean | A callback with the runtime's builder, for everything else |
+| `ModelGateway`, `PriceTable`, `PersonDirectory`, `KinListener`, `OpenTelemetry` bean | Used if there is one |
+| `KinCustomizer` bean | A callback with the runtime's builder, for everything else |
 | `Storage` bean | Replaces the database from `spring.datasource.*` |
 
-Without a `ModelGateway` bean and without `durable-agents-langchain4j`, startup fails and says what to add.
+Without a `ModelGateway` bean and without `kin-langchain4j`, startup fails and says what to add.
 
-If the application defines its own `DurableAgents` bean, the starter does nothing.
+If the application defines its own `Kin` bean, the starter does nothing.
 
-These beans are created before the tool beans, so a trigger, listener or customizer must not need a tool bean or `DurableAgents` in its constructor. Use `ObjectProvider<DurableAgents>` or `@Lazy` there.
+These beans are created before the tool beans, so a trigger, listener or customizer must not need a tool bean or `Kin` in its constructor. Use `ObjectProvider<Kin>` or `@Lazy` there.
 
 ## Settings
 
 | Property | Default | |
 | --- | --- | --- |
-| `durable-agents.enabled` | `true` | |
-| `durable-agents.schema` | `durable_agents` | The Postgres schema of the library's tables |
-| `durable-agents.create-tables` | `true` | Turn it off when a migration tool applies `DurableAgentsSchema.sql("durable_agents")` |
-| `durable-agents.pool.max-size` | `10` | Connections, in addition to the application's own pool |
-| `durable-agents.wait-for-other-instance` | `60s` | How long startup waits for another instance to stop |
-| `durable-agents.ollama.base-url` | `http://localhost:11434` | For models named `ollama:<model>` |
-| `durable-agents.openai.api-key` | None | For models named `openai:<model>` |
-| `durable-agents.cluster.enabled` | `false` | [Several instances](#several-instances) |
-| `durable-agents.cluster.port` | `7355` | The port instances talk to each other on |
-| `durable-agents.cluster.hostname` | This machine's address | The address other instances reach this one at |
+| `kin.enabled` | `true` | |
+| `kin.schema` | `kin` | The Postgres schema of the library's tables |
+| `kin.create-tables` | `true` | Turn it off when a migration tool applies `KinSchema.sql("kin")` |
+| `kin.pool.max-size` | `10` | Connections, in addition to the application's own pool |
+| `kin.wait-for-other-instance` | `60s` | How long startup waits for another instance to stop |
+| `kin.ollama.base-url` | `http://localhost:11434` | For models named `ollama:<model>` |
+| `kin.openai.api-key` | None | For models named `openai:<model>` |
+| `kin.cluster.enabled` | `false` | [Several instances](#several-instances) |
+| `kin.cluster.port` | `7355` | The port instances talk to each other on |
+| `kin.cluster.hostname` | This machine's address | The address other instances reach this one at |
 
-Library settings such as `durable-agents.ask-timeout` are not Spring properties. Set them in an `application.conf`, or with `builder.setting(...)` in a `DurableAgentsCustomizer`. See [Configuration](../reference/configuration.md).
+Library settings such as `kin.ask-timeout` are not Spring properties. Set them in an `application.conf`, or with `builder.setting(...)` in a `KinCustomizer`. See [Configuration](../reference/configuration.md).
 
 ## Start and stop
 
@@ -115,11 +115,11 @@ It stops after the web server has finished its open requests (`server.shutdown=g
 
 ## Health
 
-With Actuator present, the health check `durableAgents` is up while the runtime runs and holds its lease on the database, or its place in the cluster. If the runtime stops itself, for instance because it could not reach the database for 20 seconds, the check goes down so that the platform restarts the application.
+With Actuator present, the health check `kin` is up while the runtime runs and holds its lease on the database, or its place in the cluster. If the runtime stops itself, for instance because it could not reach the database for 20 seconds, the check goes down so that the platform restarts the application.
 
 ## One instance
 
-Without clustering, one instance runs on a database. The instance holds a lease in table `durable_agents_owner`: 30 seconds, renewed every 5, timed by the database's clock.
+Without clustering, one instance runs on a database. The instance holds a lease in table `kin_owner`: 30 seconds, renewed every 5, timed by the database's clock.
 
 | Event | What happens |
 | --- | --- |
@@ -133,11 +133,11 @@ Without clustering, one instance runs on a database. The instance holds a lease 
 ## Several instances
 
 ```properties title="application.properties"
-durable-agents.cluster.enabled=true
-durable-agents.cluster.port=7355
+kin.cluster.enabled=true
+kin.cluster.port=7355
 ```
 
-Each instance writes its address and a heartbeat to table `durable_agents_node` and finds the others there. Nothing but Postgres is needed. Sessions and workflows are spread over the instances; when one stops, its work carries on on the others.
+Each instance writes its address and a heartbeat to table `kin_node` and finds the others there. Nothing but Postgres is needed. Sessions and workflows are spread over the instances; when one stops, its work carries on on the others.
 
 - Every instance must be able to reach every other on the cluster port. On a host that does not allow this, run one instance.
 - The port must not be reachable from outside. Encryption between instances is a Pekko setting; see [Clustering](../operate/clustering.md).
@@ -149,7 +149,7 @@ Each instance writes its address and a heartbeat to table `durable_agents_node` 
 
 Spring keeps test contexts open between test classes. With one instance at a time, a second context on the same database waits for the lease and then fails.
 
-- Give each context its own database, or its own `durable-agents.schema`.
-- Or set `durable-agents.enabled=false` in tests that do not need agents.
+- Give each context its own database, or its own `kin.schema`.
+- Or set `kin.enabled=false` in tests that do not need agents.
 
 To test agents without a model, define a `ModelGateway` bean with `ScriptedModelGateway`, as the sample does. See [Testing](../guides/testing.mdx).

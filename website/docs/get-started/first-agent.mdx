@@ -47,7 +47,7 @@ This class answers from code. You will replace it with a real model at the end.
 ```java title="FirstAgent.java" file="src/main/java/quickstart/FirstAgent.java"
 ```
 
-`DurableAgents.on(postgres)` creates the library's tables in the schema `durable_agents` and starts the runtime. Closing the runtime stops it. With a database of your own, pass `Postgres.at("jdbc:postgresql://host:5432/database", user, password)` instead.
+`Kin.on(postgres)` creates the library's tables in the schema `kin` and starts the runtime. Closing the runtime stops it. With a database of your own, pass `Postgres.at("jdbc:postgresql://host:5432/database", user, password)` instead.
 
 `"assistant"` is the agent and `"customer-7"` is the session. The runtime keeps one entity for each pair.
 
@@ -80,7 +80,7 @@ The session was rebuilt from its events in Postgres. The first run's model and t
 
 ## 5. Use a real model
 
-Add `durable-agents-langchain4j` and the LangChain4j module for your provider, then swap the gateway:
+Add `kin-langchain4j` and the LangChain4j module for your provider, then swap the gateway:
 
 ```java file="src/test/java/guides/Setups.java#model-resolver"
 ```

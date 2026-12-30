@@ -10,7 +10,7 @@ const repo = process.env.DOCS_REPO ? `https://github.com/${process.env.DOCS_REPO
 
 /** @type {import('@docusaurus/types').Config} */
 export default {
-  title: 'Durable Agents',
+  title: 'Kin',
   tagline: 'Durable LLM agents and workflows for Java, built on Apache Pekko',
   favicon: 'img/favicon.svg',
   url,
@@ -49,7 +49,7 @@ export default {
       image: 'img/social-card.png', // made from social-card.html
       colorMode: {respectPrefersColorScheme: true},
       navbar: {
-        title: 'Durable Agents',
+        title: 'Kin',
         logo: {alt: '', src: 'img/favicon.svg'},
         items: [
           {type: 'docSidebar', sidebarId: 'docs', label: 'Docs', position: 'left'},
@@ -60,7 +60,7 @@ export default {
       docs: {sidebar: {hideable: true}},
       footer: {
         copyright:
-          'Durable Agents is licensed under Apache 2.0. Apache Pekko, Pekko and Apache are trademarks of the Apache Software Foundation, which does not endorse this project.',
+          'Kin is licensed under Apache 2.0. Apache Pekko, Pekko and Apache are trademarks of the Apache Software Foundation, which does not endorse this project.',
       },
       prism: {
         theme: themes.github,

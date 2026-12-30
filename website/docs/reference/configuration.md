@@ -7,18 +7,18 @@ description: "The settings in reference.conf, and the options of the runtime's b
 
 Set these in your `application.conf`. The defaults come from the library's `reference.conf`:
 
-```properties file="../../durable-agents/core/src/main/resources/reference.conf"
+```properties file="../../kin/core/src/main/resources/reference.conf"
 ```
 
 `query-plugin-id` must match your journal. `PostgresConfig` and `Postgres.at(...)` set it.
 
-With the simple start, `DurableAgents.on(storage)`, an `application.conf` is optional. From strongest to weakest, a setting comes from: the storage and the cluster provider, `.setting(path, value)` on the builder, system properties, your `application.conf`, the library's defaults for a simple start, and each library's `reference.conf`.
+With the simple start, `Kin.on(storage)`, an `application.conf` is optional. From strongest to weakest, a setting comes from: the storage and the cluster provider, `.setting(path, value)` on the builder, system properties, your `application.conf`, the library's defaults for a simple start, and each library's `reference.conf`.
 
 A Spring Boot application has [properties of its own](../get-started/spring-boot.md#settings).
 
 ## The runtime's builder
 
-`DurableAgents.on(storage)` and `DurableAgents.builder(system)` must have a model gateway. Everything else is optional. `start()` builds and starts the runtime; `build()` returns it without starting it, and `runtime.start()` starts it later.
+`Kin.on(storage)` and `Kin.builder(system)` must have a model gateway. Everything else is optional. `start()` builds and starts the runtime; `build()` returns it without starting it, and `runtime.start()` starts it later.
 
 | Method | Default | Sets |
 | --- | --- | --- |

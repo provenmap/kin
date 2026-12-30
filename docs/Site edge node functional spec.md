@@ -20,7 +20,7 @@ The site edge node runs each warehouse's robots on site. It makes routine decisi
 **Assumptions**
 
 - One edge node per warehouse site; the core may manage many sites.
-- The edge node uses the same runtime as the core (Java on Apache Pekko) and runs its workflows and local agents on the shared Durable Agents library, so events, workflows and tooling are the same on both sides.
+- The edge node uses the same runtime as the core (Java on Apache Pekko) and runs its workflows and local agents on the shared Kin library, so events, workflows and tooling are the same on both sides.
 - Robots are simulated in the first version (Gazebo and Open-RMF). The design does not depend on simulation.
 - The local model runs on the edge node's own hardware, with no cloud call.
 

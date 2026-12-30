@@ -1,6 +1,6 @@
 # Plan node: workflows an agent plans at run time
 
-Status: built, 2026-12-15, in `durable-agents-core` (`PlanCompiler`, `PlanDiff`, the plan node in the workflow engine), tested in PlanNodeTest and used by the example's `resolve` step. Differences from this proposal:
+Status: built, 2026-12-15, in `kin-core` (`PlanCompiler`, `PlanDiff`, the plan node in the workflow engine), tested in PlanNodeTest and used by the example's `resolve` step. Differences from this proposal:
 
 - On a re-plan, the failed plan's own compensation runs first; the planner is then told which steps had finished.
 - The dev viewer shows a plan as its child instance, one click from the plan node, not drawn beneath the node.

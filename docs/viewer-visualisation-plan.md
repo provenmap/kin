@@ -40,7 +40,7 @@ Phase 5, as built:
 - **README demo script:** "A five-minute demo" walks the five points in order, using the scenario panel.
 - Not done: the recorded walkthrough. It needs a person at the screen; the README script is what to record.
 
-The dev viewer is how people first see Durable Agents. This plan makes it show the whole system at once, show work moving between agents, people and robots, and make a node failure visible. It also covers the features in [agent-calls-plan.md](agent-calls-plan.md): calls between agents, hand-offs and call trees.
+The dev viewer is how people first see Kin. This plan makes it show the whole system at once, show work moving between agents, people and robots, and make a node failure visible. It also covers the features in [agent-calls-plan.md](agent-calls-plan.md): calls between agents, hand-offs and call trees.
 
 The viewer stays read-only outside demo mode. Controlling agents belongs to the console in [governance-console-plan.md](governance-console-plan.md).
 
@@ -54,7 +54,7 @@ The viewer stays read-only outside demo mode. Controlling agents belongs to the 
 
 ## What is weak today
 
-The viewer ([index.html](../durable-agents/viewer/src/main/resources/com/provenmap/durableagents/viewer/index.html), [app.js](../durable-agents/viewer/src/main/resources/com/provenmap/durableagents/viewer/app.js)) has five tabs: Workflows, Cluster, Sessions, Participants and Replay.
+The viewer ([index.html](../kin/viewer/src/main/resources/com/provenmap/kin/viewer/index.html), [app.js](../kin/viewer/src/main/resources/com/provenmap/kin/viewer/app.js)) has five tabs: Workflows, Cluster, Sessions, Participants and Replay.
 
 - **No page shows the whole system.** The first screen is an empty list of workflow instances.
 - **Scale is invisible.** The Cluster tab lists entity ids per node as text, so 200 sessions are a wall of ids.
@@ -171,7 +171,7 @@ A side panel with scripted buttons and a caption that explains what to watch for
 
 ## Server work
 
-In [DevViewer.java](../durable-agents/viewer/src/main/java/com/provenmap/durableagents/viewer/DevViewer.java) and [ActivityHub.java](../durable-agents/viewer/src/main/java/com/provenmap/durableagents/viewer/ActivityHub.java):
+In [DevViewer.java](../kin/viewer/src/main/java/com/provenmap/kin/viewer/DevViewer.java) and [ActivityHub.java](../kin/viewer/src/main/java/com/provenmap/kin/viewer/ActivityHub.java):
 
 | Endpoint | Returns | Source |
 |---|---|---|
@@ -184,7 +184,7 @@ In [DevViewer.java](../durable-agents/viewer/src/main/java/com/provenmap/durable
 
 - **Activity events carry the work map's edges.** Events that move work gain a `from` and a `to` participant: task assigned, step started, tool call started, agent call started and hand-off. The session and workflow entities already publish most of these events. They gain the two fields.
 - **The live stream is batched.** At high traffic, the hub sends updates in batches every 250 ms, and the floor reads counters rather than every event.
-- **Instance lists come from the hub.** They no longer come from scanning the journal's first 2,000 ids ([DevViewer.java:197-204](../durable-agents/viewer/src/main/java/com/provenmap/durableagents/viewer/DevViewer.java#L197-L204)). The hub already learns about entities from the activity stream. The scan stays only to fill the hub at startup.
+- **Instance lists come from the hub.** They no longer come from scanning the journal's first 2,000 ids ([DevViewer.java:197-204](../kin/viewer/src/main/java/com/provenmap/kin/viewer/DevViewer.java#L197-L204)). The hub already learns about entities from the activity stream. The scan stays only to fill the hub at startup.
 
 ## Front end
 

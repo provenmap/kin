@@ -1,36 +1,36 @@
 package guides;
 
-import com.provenmap.durableagents.DurableAgents;
-import com.provenmap.durableagents.agent.AgentCall;
-import com.provenmap.durableagents.agent.AgentDefinition;
-import com.provenmap.durableagents.agent.AskOptions;
-import com.provenmap.durableagents.agent.Budget;
-import com.provenmap.durableagents.agent.Guardrail;
-import com.provenmap.durableagents.agent.MemoryPolicy;
-import com.provenmap.durableagents.agent.RetryPolicy;
-import com.provenmap.durableagents.agent.TurnResult;
-import com.provenmap.durableagents.approval.ApprovalRule;
-import com.provenmap.durableagents.approval.Decision;
-import com.provenmap.durableagents.hook.HookDecision;
-import com.provenmap.durableagents.hook.Hooks;
-import com.provenmap.durableagents.inbox.PendingTask;
-import com.provenmap.durableagents.json.Description;
-import com.provenmap.durableagents.json.Json;
-import com.provenmap.durableagents.model.ModelRequest;
-import com.provenmap.durableagents.model.ModelResponse;
-import com.provenmap.durableagents.model.PriceTable;
-import com.provenmap.durableagents.model.ScriptedModelGateway;
-import com.provenmap.durableagents.replay.ReplayOptions;
-import com.provenmap.durableagents.replay.ReplayReport;
-import com.provenmap.durableagents.skill.AgentProfile;
-import com.provenmap.durableagents.skill.Skill;
-import com.provenmap.durableagents.skill.SkillFolder;
-import com.provenmap.durableagents.skill.SkillRef;
-import com.provenmap.durableagents.skill.SkillTestKit;
-import com.provenmap.durableagents.tool.AgentTool;
-import com.provenmap.durableagents.tool.ToolException;
-import com.provenmap.durableagents.tool.ToolInvocation;
-import com.provenmap.durableagents.tool.ToolRegistry;
+import com.provenmap.kin.Kin;
+import com.provenmap.kin.agent.AgentCall;
+import com.provenmap.kin.agent.AgentDefinition;
+import com.provenmap.kin.agent.AskOptions;
+import com.provenmap.kin.agent.Budget;
+import com.provenmap.kin.agent.Guardrail;
+import com.provenmap.kin.agent.MemoryPolicy;
+import com.provenmap.kin.agent.RetryPolicy;
+import com.provenmap.kin.agent.TurnResult;
+import com.provenmap.kin.approval.ApprovalRule;
+import com.provenmap.kin.approval.Decision;
+import com.provenmap.kin.hook.HookDecision;
+import com.provenmap.kin.hook.Hooks;
+import com.provenmap.kin.inbox.PendingTask;
+import com.provenmap.kin.json.Description;
+import com.provenmap.kin.json.Json;
+import com.provenmap.kin.model.ModelRequest;
+import com.provenmap.kin.model.ModelResponse;
+import com.provenmap.kin.model.PriceTable;
+import com.provenmap.kin.model.ScriptedModelGateway;
+import com.provenmap.kin.replay.ReplayOptions;
+import com.provenmap.kin.replay.ReplayReport;
+import com.provenmap.kin.skill.AgentProfile;
+import com.provenmap.kin.skill.Skill;
+import com.provenmap.kin.skill.SkillFolder;
+import com.provenmap.kin.skill.SkillRef;
+import com.provenmap.kin.skill.SkillTestKit;
+import com.provenmap.kin.tool.AgentTool;
+import com.provenmap.kin.tool.ToolException;
+import com.provenmap.kin.tool.ToolInvocation;
+import com.provenmap.kin.tool.ToolRegistry;
 import org.apache.pekko.actor.testkit.typed.javadsl.ActorTestKit;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -45,11 +45,11 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import static com.provenmap.durableagents.model.ScriptedModelGateway.callTool;
-import static com.provenmap.durableagents.model.ScriptedModelGateway.hasToolResult;
-import static com.provenmap.durableagents.model.ScriptedModelGateway.lastUserText;
-import static com.provenmap.durableagents.model.ScriptedModelGateway.reply;
-import static com.provenmap.durableagents.model.ScriptedModelGateway.toolResult;
+import static com.provenmap.kin.model.ScriptedModelGateway.callTool;
+import static com.provenmap.kin.model.ScriptedModelGateway.hasToolResult;
+import static com.provenmap.kin.model.ScriptedModelGateway.lastUserText;
+import static com.provenmap.kin.model.ScriptedModelGateway.reply;
+import static com.provenmap.kin.model.ScriptedModelGateway.toolResult;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** Snippets for the agent guides. Each one is shown on the site and run here. */
@@ -101,7 +101,7 @@ class AgentGuideTest {
     }
 
     static ActorTestKit kit;
-    static DurableAgents runtime;
+    static Kin runtime;
 
     @BeforeAll
     static void start() {
@@ -175,7 +175,7 @@ class AgentGuideTest {
                 .build();
         // docs:end:skill
 
-        runtime = DurableAgents.builder(kit.system())
+        runtime = Kin.builder(kit.system())
                 .singleNode()
                 .modelGateway(new ScriptedModelGateway(AgentGuideTest::model))
                 .prices(PriceTable.free().price("text", "0.15", "0.60"))

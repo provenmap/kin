@@ -44,7 +44,7 @@ Followed in the example on 2026-12-24: with the limit raised from 50 to 150, a r
 
 ## 4. Rename the package
 
-Done on 2026-12-24. The Maven group and the Java packages are `com.provenmap.durableagents`, under a domain ProvenMap owns. The artifact names are still `durable-agents-*`.
+Done on 2026-12-24. The Maven group and the Java packages are `com.provenmap.kin`, under a domain ProvenMap owns. The artifact names are still `kin-*`.
 
 - [x] Change the group, the module names, the packages and their folders, and the paths in configuration files and pages.
 - [x] Run all tests, `apiDocs` and the site build: 171 tests passed.
@@ -59,7 +59,7 @@ Each step here is visible to others or hard to undo, so each needs a yes first. 
 - [ ] Create the GitHub repository and push. Check that the docs workflow builds; the deploy step is skipped until the next item.
 - [ ] Set Pages to deploy from GitHub Actions, set the repository variable `PUBLISH_DOCS` to `true`, and run the workflow.
 - [ ] Map the library with ProvenMap, publish its architecture board, and link to the board from the README and the site. Say there that ProvenMap makes the library.
-- [ ] On the live site, check the links, search, images, the Java API pages and "Edit this page". The site may be served under a path such as `/pekko-agents/`, which local builds do not test.
+- [ ] On the live site, check the links, search, images, the Java API pages and "Edit this page". The site may be served under a path such as `/kin/`, which local builds do not test.
 
 **Done when** the site loads at its public address and a change merged to `main` appears there.
 

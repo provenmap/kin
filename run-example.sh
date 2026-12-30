@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs the Durable Agents example: ./run-example.sh            one node
-#                                       ./run-example.sh --cluster 3   three nodes, with "stop node" in the viewer
-#                                       ./run-example.sh --help
+# Runs the Kin example: ./run-example.sh               one node
+#                       ./run-example.sh --cluster 3   three nodes, with "stop node" in the viewer
+#                       ./run-example.sh --help
 set -euo pipefail
 cd "$(dirname "$0")"
 if [[ -z "${JAVA_HOME:-}" ]]; then
@@ -16,7 +16,7 @@ if [[ -z "${JAVA_HOME:-}" ]] && ! command -v java >/dev/null; then
 fi
 # Gradle refuses an empty --args, so pass it only when there are arguments.
 if [[ $# -gt 0 ]]; then
-  exec ./gradlew --quiet :durable-agents-example:run --args="$*"
+  exec ./gradlew --quiet :kin-example:run --args="$*"
 else
-  exec ./gradlew --quiet :durable-agents-example:run
+  exec ./gradlew --quiet :kin-example:run
 fi

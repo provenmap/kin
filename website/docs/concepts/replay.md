@@ -12,11 +12,11 @@ Replay takes a recorded session or workflow and asks what another model or promp
 
 A run replay of a workflow also checks whether the decision after an agent step would take a different path.
 
-The [report](pathname:///api/com/provenmap/durableagents/replay/ReplayReport.html) lists each step with the recorded and new output, whether they match, and the token and cost difference.
+The [report](pathname:///api/com/provenmap/kin/replay/ReplayReport.html) lists each step with the recorded and new output, whether they match, and the token and cost difference.
 
 ## Replay is not an eval
 
-Replay stops where the runs part, because it has no real system to act on. To score a new model over a whole run, start real runs against a test system with `Overrides`, which name a model, prompt version or agent version for that run only, and read the outcome with a `DurableAgentsListener`.
+Replay stops where the runs part, because it has no real system to act on. To score a new model over a whole run, start real runs against a test system with `Overrides`, which name a model, prompt version or agent version for that run only, and read the outcome with a `KinListener`.
 
 ## What cannot be replayed
 

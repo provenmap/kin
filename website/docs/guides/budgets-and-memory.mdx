@@ -22,7 +22,7 @@ The size of a reply is unknown before the call, so each call's maximum reply is 
 - A call with room for fewer than 32 reply tokens is refused, and the turn fails with `BUDGET`.
 - Budgeted calls ask for at most 4,096 reply tokens unless `perCall` sets fewer.
 
-Running out raises a control event, which reaches your `DurableAgentsListener.onControlEvent`.
+Running out raises a control event, which reaches your `KinListener.onControlEvent`.
 
 ## Memory
 

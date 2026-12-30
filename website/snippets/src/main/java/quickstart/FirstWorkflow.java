@@ -1,15 +1,15 @@
 package quickstart;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.provenmap.durableagents.DurableAgents;
-import com.provenmap.durableagents.agent.AgentDefinition;
-import com.provenmap.durableagents.approval.Decision;
-import com.provenmap.durableagents.inbox.PendingTask;
-import com.provenmap.durableagents.json.Json;
-import com.provenmap.durableagents.postgres.DevPostgres;
-import com.provenmap.durableagents.tool.ToolRegistry;
-import com.provenmap.durableagents.workflow.PublishResult;
-import com.provenmap.durableagents.workflow.StartOptions;
+import com.provenmap.kin.Kin;
+import com.provenmap.kin.agent.AgentDefinition;
+import com.provenmap.kin.approval.Decision;
+import com.provenmap.kin.inbox.PendingTask;
+import com.provenmap.kin.json.Json;
+import com.provenmap.kin.postgres.DevPostgres;
+import com.provenmap.kin.tool.ToolRegistry;
+import com.provenmap.kin.workflow.PublishResult;
+import com.provenmap.kin.workflow.StartOptions;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -32,14 +32,14 @@ public class FirstWorkflow {
 
     static String run(Path dataDir, int port, String... args) throws IOException {
         try (DevPostgres postgres = DevPostgres.start(dataDir, port);
-             DurableAgents runtime = runtime(postgres)) {
+             Kin runtime = runtime(postgres)) {
             return command(runtime, args);
         }
     }
 
     // docs:start:runtime
-    static DurableAgents runtime(DevPostgres postgres) {
-        return DurableAgents.on(postgres)
+    static Kin runtime(DevPostgres postgres) {
+        return Kin.on(postgres)
                 .modelGateway(ScriptedModel.gateway())
                 .tools(new ToolRegistry().registerAnnotated(new OrderTools()))
                 .agent(AgentDefinition.builder("classifier", "1")
@@ -52,7 +52,7 @@ public class FirstWorkflow {
     // docs:end:runtime
 
     // docs:start:commands
-    static String command(DurableAgents runtime, String... args) throws IOException {
+    static String command(Kin runtime, String... args) throws IOException {
         switch (args[0]) {
             case "start" -> {
                 PublishResult published = join(runtime.workflows().publish(spec(), "me"));
@@ -78,7 +78,7 @@ public class FirstWorkflow {
         }
     }
 
-    static String status(DurableAgents runtime, String instanceId) {
+    static String status(Kin runtime, String instanceId) {
         var details = join(runtime.workflows().details(instanceId));
         String at = details.status().active().stream().map(p -> p.nodeId()).toList().toString();
         return details.status().finished() ? details.status().status() + " " + details.result()
@@ -87,7 +87,7 @@ public class FirstWorkflow {
     // docs:end:commands
 
     /** Waits until the instance finishes or stops at the review. */
-    static void awaitQuiet(DurableAgents runtime, String instanceId) {
+    static void awaitQuiet(Kin runtime, String instanceId) {
         for (int i = 0; i < 150; i++) {
             var s = join(runtime.workflows().status(instanceId));
             if (s.finished() || s.active().stream().anyMatch(p -> p.nodeId().equals("review"))) return;

@@ -3,12 +3,12 @@ title: Postgres
 description: "Keep the journal, snapshots and payloads in one Postgres database: connection settings, tables and backups."
 ---
 
-`durable-agents-postgres` keeps the journal, snapshots and payloads in one Postgres database, through `pekko-persistence-r2dbc`.
+`kin-postgres` keeps the journal, snapshots and payloads in one Postgres database, through `pekko-persistence-r2dbc`.
 
 ## The simple start
 
 ```java
-try (DurableAgents runtime = DurableAgents.on(Postgres.at("jdbc:postgresql://db.internal:5432/shop", user, password))
+try (Kin runtime = Kin.on(Postgres.at("jdbc:postgresql://db.internal:5432/shop", user, password))
         .modelGateway(models)
         .agent(support)
         .start()) {
@@ -25,19 +25,19 @@ try (DurableAgents runtime = DurableAgents.on(Postgres.at("jdbc:postgresql://db.
 
 | Option | Default | |
 | --- | --- | --- |
-| `.schema(name)` | `durable_agents` | The schema of the library's tables. Empty puts them on the search path |
-| `.createTables(false)` | Created at start | For a migration tool: apply `DurableAgentsSchema.sql("durable_agents")` |
+| `.schema(name)` | `kin` | The schema of the library's tables. Empty puts them on the search path |
+| `.createTables(false)` | Created at start | For a migration tool: apply `KinSchema.sql("kin")` |
 | `.poolMaxSize(n)` | 10 | The library's own connections |
 
 In a Spring Boot application the [starter](../get-started/spring-boot.md) does this from `spring.datasource.*`.
 
 ### Its own schema
 
-The tables are in the schema `durable_agents`, for two reasons. `snapshot` and `event_journal` are ordinary names that could clash with your tables. And Flyway refuses to start on a schema that has tables but no Flyway history, so tables in `public` could break your first migration.
+The tables are in the schema `kin`, for two reasons. `snapshot` and `event_journal` are ordinary names that could clash with your tables. And Flyway refuses to start on a schema that has tables but no Flyway history, so tables in `public` could break your first migration.
 
 ### One instance at a time
 
-One instance runs on a database, unless [clustering](clustering.md) is on. The instance holds a 30-second lease in `durable_agents_owner`, renewed every 5 seconds and timed by the database's clock.
+One instance runs on a database, unless [clustering](clustering.md) is on. The instance holds a 30-second lease in `kin_owner`, renewed every 5 seconds and timed by the database's clock.
 
 - A second instance waits up to 60 seconds (`.waitForOtherInstance(...)`), then fails and names the holder.
 - A normal stop releases the lease at once. After a kill, the next instance starts within 30 seconds.
@@ -58,15 +58,15 @@ A process frozen for longer than the lease can wake while another instance runs.
 
 | Variable | Default |
 | --- | --- |
-| `DURABLE_AGENTS_DB_HOST` | `localhost` |
-| `DURABLE_AGENTS_DB_PORT` | `5432` |
-| `DURABLE_AGENTS_DB_NAME` | `postgres` |
-| `DURABLE_AGENTS_DB_USER` | `postgres` |
-| `DURABLE_AGENTS_DB_PASSWORD` | `postgres` |
+| `KIN_DB_HOST` | `localhost` |
+| `KIN_DB_PORT` | `5432` |
+| `KIN_DB_NAME` | `postgres` |
+| `KIN_DB_USER` | `postgres` |
+| `KIN_DB_PASSWORD` | `postgres` |
 
 To read them from somewhere else, call `PostgresConfig.forDatabase(host, port, database, user, password)`. Set pool size and TLS with the plugin's own settings, under `pekko.persistence.r2dbc.connection-factory`.
 
-`DurableAgentsSchema.create(...)` creates what is missing and is safe on every start. If your team runs migrations with a tool, take the script from `DurableAgentsSchema.sql()` and give the application a user that cannot change tables.
+`KinSchema.create(...)` creates what is missing and is safe on every start. If your team runs migrations with a tool, take the script from `KinSchema.sql()` and give the application a user that cannot change tables.
 
 ## Tables
 
@@ -75,9 +75,9 @@ To read them from somewhere else, call `PostgresConfig.forDatabase(host, port, d
 | `event_journal` | Events. Append-only |
 | `snapshot` | Snapshots, so that long sessions recover quickly |
 | `durable_state` | Used by the R2DBC plugin |
-| `durable_agents_payload` | Text: prompts, replies, tool inputs and outputs. Erased by data subject |
-| `durable_agents_owner` | The simple start's lease: one row, naming the instance that runs |
-| `durable_agents_node` | The simple start with clustering: one row for each running instance |
+| `kin_payload` | Text: prompts, replies, tool inputs and outputs. Erased by data subject |
+| `kin_owner` | The simple start's lease: one row, naming the instance that runs |
+| `kin_node` | The simple start with clustering: one row for each running instance |
 
 ## Back up both parts together
 
@@ -91,4 +91,4 @@ The journal can be any Pekko Persistence plugin that supports the queries you us
 
 ## For development
 
-`DevPostgres.startTemporary()` starts an embedded Postgres on a free port. Pass it to `DurableAgents.on(...)` as it is. `DevPostgres.start(dataDir, port)` keeps its data between runs. It needs `io.zonky.test:embedded-postgres` and the Postgres JDBC driver at run time.
+`DevPostgres.startTemporary()` starts an embedded Postgres on a free port. Pass it to `Kin.on(...)` as it is. `DevPostgres.start(dataDir, port)` keeps its data between runs. It needs `io.zonky.test:embedded-postgres` and the Postgres JDBC driver at run time.

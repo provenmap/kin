@@ -1,21 +1,21 @@
 package quickstart;
 
-import com.provenmap.durableagents.json.Json;
-import com.provenmap.durableagents.model.ModelGateway;
-import com.provenmap.durableagents.model.ModelRequest;
-import com.provenmap.durableagents.model.ModelResponse;
-import com.provenmap.durableagents.model.Role;
-import com.provenmap.durableagents.model.ScriptedModelGateway;
+import com.provenmap.kin.json.Json;
+import com.provenmap.kin.model.ModelGateway;
+import com.provenmap.kin.model.ModelRequest;
+import com.provenmap.kin.model.ModelResponse;
+import com.provenmap.kin.model.Role;
+import com.provenmap.kin.model.ScriptedModelGateway;
 
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import static com.provenmap.durableagents.model.ScriptedModelGateway.callTool;
-import static com.provenmap.durableagents.model.ScriptedModelGateway.hasToolResult;
-import static com.provenmap.durableagents.model.ScriptedModelGateway.lastUserText;
-import static com.provenmap.durableagents.model.ScriptedModelGateway.reply;
-import static com.provenmap.durableagents.model.ScriptedModelGateway.toolResult;
+import static com.provenmap.kin.model.ScriptedModelGateway.callTool;
+import static com.provenmap.kin.model.ScriptedModelGateway.hasToolResult;
+import static com.provenmap.kin.model.ScriptedModelGateway.lastUserText;
+import static com.provenmap.kin.model.ScriptedModelGateway.reply;
+import static com.provenmap.kin.model.ScriptedModelGateway.toolResult;
 
 /** Stands in for a real model: it answers from code, so the tutorial needs no API key. */
 final class ScriptedModel {

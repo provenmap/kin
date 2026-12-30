@@ -23,10 +23,10 @@ Import `pekko-bom` so that every Pekko module resolves to one version. The libra
 
 ## What is different from the simple start
 
-| | `DurableAgents.on(storage)` | `DurableAgents.builder(system)` |
+| | `Kin.on(storage)` | `Kin.builder(system)` |
 | --- | --- | --- |
 | Actor system | Created and stopped by the library | Yours |
-| Tables | In schema `durable_agents`, created at start | Where your settings point; call `DurableAgentsSchema.create(...)` |
+| Tables | In schema `kin`, created at start | Where your settings point; call `KinSchema.create(...)` |
 | Payload store | Postgres | In memory unless you set `payloadStore(...)` |
 | A second instance on the same database | Waits, then fails | **Not prevented** |
 | Several instances | `.cluster(hostname, port)`: found through Postgres | Seed nodes or Pekko Management |

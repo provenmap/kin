@@ -1,22 +1,22 @@
 package guides;
 
-import com.provenmap.durableagents.DurableAgents;
-import com.provenmap.durableagents.approval.Decision;
-import com.provenmap.durableagents.inbox.PendingTask;
-import com.provenmap.durableagents.json.Json;
-import com.provenmap.durableagents.model.ScriptedModelGateway;
-import com.provenmap.durableagents.participant.AssignmentPolicy;
-import com.provenmap.durableagents.participant.Capability;
-import com.provenmap.durableagents.participant.ParticipantId;
-import com.provenmap.durableagents.participant.Person;
-import com.provenmap.durableagents.participant.Presence;
-import com.provenmap.durableagents.participant.StaticPersonDirectory;
-import com.provenmap.durableagents.robot.RobotInfo;
-import com.provenmap.durableagents.robot.SimulatedFleet;
-import com.provenmap.durableagents.trigger.Trigger;
-import com.provenmap.durableagents.workflow.ExternalTask;
-import com.provenmap.durableagents.workflow.WorkflowResult;
-import com.provenmap.durableagents.workflow.WorkflowStatus;
+import com.provenmap.kin.Kin;
+import com.provenmap.kin.approval.Decision;
+import com.provenmap.kin.inbox.PendingTask;
+import com.provenmap.kin.json.Json;
+import com.provenmap.kin.model.ScriptedModelGateway;
+import com.provenmap.kin.participant.AssignmentPolicy;
+import com.provenmap.kin.participant.Capability;
+import com.provenmap.kin.participant.ParticipantId;
+import com.provenmap.kin.participant.Person;
+import com.provenmap.kin.participant.Presence;
+import com.provenmap.kin.participant.StaticPersonDirectory;
+import com.provenmap.kin.robot.RobotInfo;
+import com.provenmap.kin.robot.SimulatedFleet;
+import com.provenmap.kin.trigger.Trigger;
+import com.provenmap.kin.workflow.ExternalTask;
+import com.provenmap.kin.workflow.WorkflowResult;
+import com.provenmap.kin.workflow.WorkflowStatus;
 import org.apache.pekko.actor.testkit.typed.javadsl.ActorTestKit;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -36,7 +36,7 @@ class WorkGuideTest {
 
     static final List<ExternalTask> sent = new CopyOnWriteArrayList<>();
     static ActorTestKit kit;
-    static DurableAgents runtime;
+    static Kin runtime;
 
     @BeforeAll
     static void start() throws Exception {
@@ -50,7 +50,7 @@ class WorkGuideTest {
         // docs:end:people
 
         // docs:start:participants
-        runtime = DurableAgents.builder(kit.system())
+        runtime = Kin.builder(kit.system())
                 .singleNode()
                 .modelGateway(new ScriptedModelGateway(r -> ScriptedModelGateway.reply(r, "ok")))
                 .people(people)
@@ -137,7 +137,7 @@ class WorkGuideTest {
 
     @Test
     void aRobotTakesATask() throws Exception {
-        await(runtime.workflows().start("shelve", "shelve-1", Json.object(), com.provenmap.durableagents.workflow.StartOptions.defaults()));
+        await(runtime.workflows().start("shelve", "shelve-1", Json.object(), com.provenmap.kin.workflow.StartOptions.defaults()));
         assertThat(await(runtime.workflows().awaitResult("shelve-1", Duration.ofSeconds(10))).status())
                 .isEqualTo(WorkflowStatus.Status.COMPLETED);
     }
@@ -145,7 +145,7 @@ class WorkGuideTest {
     @Test
     void anOutsideSystemReportsBack() throws Exception {
         await(runtime.workflows().start("pickup", "pickup-1", Json.object().put("orderId", "R-7"),
-                com.provenmap.durableagents.workflow.StartOptions.defaults()));
+                com.provenmap.kin.workflow.StartOptions.defaults()));
         for (int i = 0; i < 100 && sent.isEmpty(); i++) Thread.sleep(50);
         String taskId = sent.get(0).taskId();
         // docs:start:external-done

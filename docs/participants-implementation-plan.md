@@ -1,6 +1,6 @@
 # Participants: implementation plan
 
-Status: built, 2026-12-15. All four phases are in `durable-agents-core`, with tests in DirectoryTest, TaskNodeTest, TriggerTest, RobotTest and SerializationTest, and the example uses each part. Differences from this plan:
+Status: built, 2026-12-15. All four phases are in `kin-core`, with tests in DirectoryTest, TaskNodeTest, TriggerTest, RobotTest and SerializationTest, and the example uses each part. Differences from this plan:
 
 - No `PersonEntity`. `TaskEntity` (one per task) holds the offer, acceptance and delegate; presence and workload live in Distributed Data (`PresenceStore`); registrations live in `DirectoryEntity`.
 - Workload counts are approximate after a full cluster restart, because Distributed Data is not durable here.
@@ -10,7 +10,7 @@ Status: built, 2026-12-15. All four phases are in `durable-agents-core`, with te
 - Inbox lists lag one message behind a task opening or closing.
 - `AssignmentPolicy` has `AS_DECLARED`, `NO_AGENTS` and `PEOPLE_ONLY`. `PEOPLE_ONLY` also keeps robots out.
 
-This plan builds the Participants section of the library spec ([Durable Agents for Apache Pekko functional spec.md](Durable%20Agents%20for%20Apache%20Pekko%20functional%20spec.md)). The reasoning behind it is in [abstract-agents.md](abstract-agents.md). It is written against the code in `durable-agents/` as it stands on 2026-12-15.
+This plan builds the Participants section of the library spec ([Kin functional spec.md](Kin%20functional%20spec.md)). The reasoning behind it is in [abstract-agents.md](abstract-agents.md). It is written against the code in `kin/` as it stands on 2026-12-15.
 
 ## Decisions to confirm before starting
 
@@ -52,7 +52,7 @@ These come from the durability rules and the generics note in the proposal.
 
 **Build**
 
-1. Package `com.provenmap.durableagents.participant` with:
+1. Package `com.provenmap.kin.participant` with:
    - `ParticipantId(Kind kind, String id)`, written as `person:p-381`, `robot:R-12`, `agent:returns-classifier`
    - `Kind` (`AGENT`, `ROBOT`, `PERSON`)
    - `Capability(String name, JsonNode limits)`, for example `approve-refund` with `{"maxAmount": 500}`
@@ -60,7 +60,7 @@ These come from the durability rules and the generics note in the proposal.
 2. `DirectoryEntity`: one sharded entity per kind, holding each participant's registration (capabilities, location, active or retired). Registrations are event-sourced.
 3. Presence and current workload are kept in Pekko Distributed Data (an `LWWMap` keyed by participant id), not in the journal, because they change often and are rebuilt from the participants themselves after a restart.
 4. Split `TaskInboxEntity`: entity id `role|<role>` or `person|<id>`. `Services.openTask`, `closeTask` and `escalateTask` route by the task's target. `Tasks.pending(role)` keeps its signature. `Tasks.pendingFor(ParticipantId)` is new.
-5. A `Directory` API on `DurableAgents`: `register`, `retire`, `find(capability, kinds)`, `presence(id)`.
+5. A `Directory` API on `Kin`: `register`, `retire`, `find(capability, kinds)`, `presence(id)`.
 
 There is no migration for existing inbox journals: the only ones are in development databases, which the example recreates on every run.
 

@@ -3,11 +3,11 @@ title: How it works
 description: "How sessions and workflow instances become Pekko entities, spread over a cluster and rebuilt from their recorded events."
 ---
 
-Durable Agents adds behaviour to Pekko modules you may already use. Sessions and workflow instances are entities: small, single-threaded units that Pekko spreads over the cluster and rebuilds from their recorded events.
+Kin adds behaviour to Pekko modules you may already use. Sessions and workflow instances are entities: small, single-threaded units that Pekko spreads over the cluster and rebuilds from their recorded events.
 
 ```mermaid
 flowchart TB
-  app[Your application] --> rt[Durable Agents runtime]
+  app[Your application] --> rt[Kin runtime]
   subgraph jvm[Your JVMs]
     app
     rt --> sessions[Agent sessions]
@@ -33,7 +33,7 @@ flowchart TB
 | Journal | The recorded events, through Pekko Persistence | |
 | Payload store | Prompts, replies, tool inputs and outputs, [kept apart from the events](personal-data.md) | |
 
-You reach all of them through one `DurableAgents` object:
+You reach all of them through one `Kin` object:
 
 | Call | For |
 | --- | --- |
@@ -58,7 +58,7 @@ No thread is held while the entity waits for a model, a tool or a person.
 
 | Mode | Needs | How |
 | --- | --- | --- |
-| Single node | One JVM, one database | `DurableAgents.on(storage)`, or `.singleNode()` on `builder(system)`; the node forms a cluster of one |
+| Single node | One JVM, one database | `Kin.on(storage)`, or `.singleNode()` on `builder(system)`; the node forms a cluster of one |
 | Cluster | Pekko Cluster and a shared database | Your usual Pekko Cluster set-up. See [Clustering](../operate/clustering.md) |
 
 Application code is the same in both. Agents, tools, skills and triggers are defined in code, so **every node must register the same ones**. Workflow specs are data: publish one from any node and all of them see it.

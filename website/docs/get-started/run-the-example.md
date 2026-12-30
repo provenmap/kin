@@ -49,8 +49,8 @@ This starts three JVMs in one cluster, with traffic of its own. On the **Floor**
 ## Use a real model
 
 ```bash
-DURABLE_AGENTS_MODEL=ollama:llama3.2 ./run-example.sh
-DURABLE_AGENTS_MODEL=openai:gpt-4o-mini OPENAI_API_KEY=... ./run-example.sh
+KIN_MODEL=ollama:llama3.2 ./run-example.sh
+KIN_MODEL=openai:gpt-4o-mini OPENAI_API_KEY=... ./run-example.sh
 ```
 
 Ollama is expected at `http://localhost:11434`; set `OLLAMA_URL` to change it. A small local model may not return valid JSON for the classifier every time. The agent then asks again with the schema error, and after its retries the step fails.
@@ -70,4 +70,4 @@ Ollama is expected at `http://localhost:11434`; set `OLLAMA_URL` to change it. A
 
 The [governance console](../operate/console.mdx) also runs, at http://127.0.0.1:8092/. Sign in as `ana`, `pia`, `olu`, `finn` or `vic`, all with the password `dev`.
 
-The source is in `durable-agents/example`. `Main.java` shows a full setup, including cluster configuration.
+The source is in `kin/example`. `Main.java` shows a full setup, including cluster configuration.

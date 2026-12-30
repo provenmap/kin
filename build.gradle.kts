@@ -3,7 +3,7 @@ plugins {
 }
 
 allprojects {
-    group = "com.provenmap.durableagents"
+    group = "com.provenmap.kin"
     version = "0.1.0-SNAPSHOT"
 }
 
@@ -29,7 +29,7 @@ subprojects {
             attributes(
                 "Implementation-Title" to project.name,
                 "Implementation-Version" to project.version,
-                "Automatic-Module-Name" to "com.provenmap.durableagents." + project.name.removePrefix("durable-agents-").replace('-', '.'),
+                "Automatic-Module-Name" to "com.provenmap.kin." + project.name.removePrefix("kin-").replace('-', '.'),
             )
         }
     }
@@ -56,7 +56,7 @@ subprojects {
 // Library modules are published as Maven artifacts; the example, the Spring Boot sample and the documentation's snippets are not.
 // ./gradlew publishToMavenLocal installs them in ~/.m2/repository for other projects on this machine.
 // Publishing to Maven Central also needs signing, a project URL, source control and developers in the POM.
-val notPublished = setOf("durable-agents-example", "durable-agents-spring-boot-sample", "docs-snippets")
+val notPublished = setOf("kin-example", "kin-spring-boot-sample", "docs-snippets")
 val libraryModules = subprojects.filter { it.name !in notPublished }
 configure(libraryModules) {
     apply(plugin = "maven-publish")
@@ -105,18 +105,18 @@ tasks.register<Javadoc>("apiDocs") {
     val mains = libraryModules.map { it.extensions.getByType<SourceSetContainer>()["main"] }
     mains.forEach { main ->
         source(main.allJava.matching {
-            exclude("**/internal/**", "com/provenmap/durableagents/grpc/v1/**")
+            exclude("**/internal/**", "com/provenmap/kin/grpc/v1/**")
         })
         classpath += main.output + main.compileClasspath
     }
     setDestinationDir(file("website/static/api"))
-    javadocTool.set(project(":durable-agents-core").extensions.getByType<JavaToolchainService>().javadocToolFor {
+    javadocTool.set(project(":kin-core").extensions.getByType<JavaToolchainService>().javadocToolFor {
         languageVersion.set(JavaLanguageVersion.of(21))
     })
     (options as StandardJavadocDocletOptions).apply {
         encoding = "UTF-8"
-        windowTitle = "Durable Agents API"
-        docTitle = "Durable Agents for Java, version ${project.version}"
+        windowTitle = "Kin API"
+        docTitle = "Kin, version ${project.version}"
         noTimestamp(true)
         addStringOption("Xdoclint:none", "-quiet")
     }

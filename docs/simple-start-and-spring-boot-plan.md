@@ -9,14 +9,14 @@ This plan adds two things:
 1. **A simple start.** The library creates and closes its own actor system.
 2. **A Spring Boot starter.** It uses the application's database, finds `@AgentTool` methods on beans, and starts and stops with the application.
 
-Teams that already run Pekko keep `DurableAgents.builder(system)`. The journal format and the way agents and workflows run do not change.
+Teams that already run Pekko keep `Kin.builder(system)`. The journal format and the way agents and workflows run do not change.
 
 ## What it looks like
 
 ### Plain Java
 
 ```java
-try (DurableAgents runtime = DurableAgents.on(Postgres.at(url, user, password))      // new
+try (Kin runtime = Kin.on(Postgres.at(url, user, password))      // new
         .modelGateway(models)
         .tools(new ToolRegistry().registerAnnotated(new OrderTools()))
         .agent(support)
@@ -30,8 +30,8 @@ try (DurableAgents runtime = DurableAgents.on(Postgres.at(url, user, password)) 
 ### Spring Boot
 
 ```kotlin
-implementation("com.provenmap.durableagents:durable-agents-spring-boot-starter:<version>")   // new
-implementation("com.provenmap.durableagents:durable-agents-langchain4j:<version>")           // optional
+implementation("com.provenmap.kin:kin-spring-boot-starter:<version>")   // new
+implementation("com.provenmap.kin:kin-langchain4j:<version>")           // optional
 ```
 
 ```java
@@ -54,7 +54,7 @@ class SupportAgent {
 }
 ```
 
-Inject `DurableAgents` anywhere to call an agent. The database comes from `spring.datasource.*`.
+Inject `Kin` anywhere to call an agent. The database comes from `spring.datasource.*`.
 
 ## What we tried
 
@@ -82,31 +82,31 @@ The journal was not corrupted: its primary key refused the second writer. But a 
 
 ### Storage
 
-`Storage` (**new**, in core) holds what a database module has to provide: settings, tables, the payload store and the single-instance guard. `Postgres.at(...)` (**new**, in `durable-agents-postgres`) implements it, so core still does not depend on Postgres.
+`Storage` (**new**, in core) holds what a database module has to provide: settings, tables, the payload store and the single-instance guard. `Postgres.at(...)` (**new**, in `kin-postgres`) implements it, so core still does not depend on Postgres.
 
 `Postgres.at` accepts `jdbc:postgresql://` and `r2dbc:postgresql://` addresses. It carries over `sslmode`, `sslrootcert` and `currentSchema`. It refuses an address with several hosts, and logs a warning naming any other parameter it does not use. It never logs the password.
 
 ### Its own schema
 
-The simple start keeps its tables in a Postgres schema called `durable_agents`. Two reasons:
+The simple start keeps its tables in a Postgres schema called `kin`. Two reasons:
 
 - `snapshot` and `event_journal` are ordinary names that could clash with an application's tables.
 - Flyway refuses to start on a schema that already has tables but no Flyway history. Tables in `public` could break an application's first migration.
 
-The Pekko plugin already has a schema setting. The payload store and `DurableAgentsSchema` use unqualified names and need one. `builder(system)` keeps today's behaviour, so existing installations are not moved.
+The Pekko plugin already has a schema setting. The payload store and `KinSchema` use unqualified names and need one. `builder(system)` keeps today's behaviour, so existing installations are not moved.
 
 ### Build, then start
 
 `start()` does everything at once today. It is split in two:
 
-- `build()` (**new**) returns the `DurableAgents` object. No session or workflow runs yet, and calling an agent fails with "not started".
+- `build()` (**new**) returns the `Kin` object. No session or workflow runs yet, and calling an agent fails with "not started".
 - `start()` takes the guard, creates missing tables, joins the cluster and starts work. On the builder, `start()` still does both.
 
-Spring needs the split. A service can inject `DurableAgents`, and a tool can inject that service. Work left over from the last run must also wait until every bean exists and migrations have run.
+Spring needs the split. A service can inject `Kin`, and a tool can inject that service. Work left over from the last run must also wait until every bean exists and migrations have run.
 
 ### Closing
 
-`DurableAgents` becomes `AutoCloseable`. If the library created the actor system, `close()` stops it and releases the guard. If the application created it, `close()` leaves it running.
+`Kin` becomes `AutoCloseable`. If the library created the actor system, `close()` stops it and releases the guard. If the application created it, `close()` leaves it running.
 
 ### Settings
 
@@ -114,7 +114,7 @@ An `application.conf` still works and overrides the library's defaults. The stor
 
 ## Design: one instance at a time
 
-The simple start runs as a cluster of one, with a guard in the database (**new**, table `durable_agents_owner`).
+The simple start runs as a cluster of one, with a guard in the database (**new**, table `kin_owner`).
 
 1. Starting takes a 30-second lease, timed by the database's clock, and renews it every 5 seconds.
 2. If another instance holds the lease, the new one waits up to 60 seconds. Then it fails, naming the holder and explaining the choices: stop the other instance, or turn clustering on.
@@ -130,11 +130,11 @@ The simple start runs as a cluster of one, with a guard in the database (**new**
 This uses the library's existing clustering. Only finding the other nodes is new, and it needs nothing beyond Postgres.
 
 ```properties
-durable-agents.cluster.enabled=true
-durable-agents.cluster.port=7355
+kin.cluster.enabled=true
+kin.cluster.port=7355
 ```
 
-Each node writes its address and a heartbeat to `durable_agents_node` (**new**). When a node starts, it takes a database lock and looks for live nodes. If there are some it joins them; if not, it forms the cluster. The lock means two nodes starting together cannot form two clusters.
+Each node writes its address and a heartbeat to `kin_node` (**new**). When a node starts, it takes a database lock and looks for live nodes. If there are some it joins them; if not, it forms the cluster. The lock means two nodes starting together cannot form two clusters.
 
 - Nodes must be able to reach each other on the port. Hosts that do not allow this can only run one instance.
 - The port must not be reachable from outside. Encryption between nodes stays a Pekko setting.
@@ -143,7 +143,7 @@ Each node writes its address and a heartbeat to `durable_agents_node` (**new**).
 
 ## Design: the Spring Boot starter
 
-One new module, `durable-agents-spring-boot-starter`. It depends on core and Postgres.
+One new module, `kin-spring-boot-starter`. It depends on core and Postgres.
 
 ### What it picks up
 
@@ -152,25 +152,25 @@ One new module, `durable-agents-spring-boot-starter`. It depends on core and Pos
 | `JdbcConnectionDetails` | The database. This also covers Testcontainers and Docker Compose support in Spring Boot |
 | Public `@AgentTool` methods on beans | Tools. An agent can still use only the tools it lists |
 | `AgentDefinition`, `Skill`, `AgentProfile`, `Trigger`, `EventSource`, `RuntimeExtension` beans | Registered as they are |
-| `ModelGateway`, `PriceTable`, `PersonDirectory`, `DurableAgentsListener`, `OpenTelemetry` bean | Used if there is one |
-| `DurableAgentsCustomizer` bean (**new**) | A callback with the builder, for everything else |
+| `ModelGateway`, `PriceTable`, `PersonDirectory`, `KinListener`, `OpenTelemetry` bean | Used if there is one |
+| `KinCustomizer` bean (**new**) | A callback with the builder, for everything else |
 
-Without a `ModelGateway` bean, and with `durable-agents-langchain4j` present, models are found by name through the existing `Models.byPrefix`. With neither, startup fails and says what to add.
+Without a `ModelGateway` bean, and with `kin-langchain4j` present, models are found by name through the existing `Models.byPrefix`. With neither, startup fails and says what to add.
 
-If the application defines its own `DurableAgents` bean, the starter does nothing.
+If the application defines its own `Kin` bean, the starter does nothing.
 
 ### Settings
 
 | Property | Default |
 | --- | --- |
-| `durable-agents.enabled` | `true` |
-| `durable-agents.schema` | `durable_agents` |
-| `durable-agents.create-tables` | `true`. Turn it off when a migration tool applies `DurableAgentsSchema.sql()` |
-| `durable-agents.pool.max-size` | `10`. These connections are in addition to the application's own pool |
-| `durable-agents.wait-for-other-instance` | `60s` |
-| `durable-agents.ollama.base-url` | `http://localhost:11434` |
-| `durable-agents.openai.api-key` | None |
-| `durable-agents.cluster.*` | Off |
+| `kin.enabled` | `true` |
+| `kin.schema` | `kin` |
+| `kin.create-tables` | `true`. Turn it off when a migration tool applies `KinSchema.sql()` |
+| `kin.pool.max-size` | `10`. These connections are in addition to the application's own pool |
+| `kin.wait-for-other-instance` | `60s` |
+| `kin.ollama.base-url` | `http://localhost:11434` |
+| `kin.openai.api-key` | None |
+| `kin.cluster.*` | Off |
 
 ### Tools behind proxies
 
@@ -203,17 +203,17 @@ Spring Boot 4.2, on Java 21. Spring Boot 3.5's free support ended on 2026-06-30,
 | | Contents | Done when |
 | --- | --- | --- |
 | **1. Simple start** | `Storage`, `Postgres.at`, schema, `build()`, `close()`, the guard, read-only fix | The quickstart has no Pekko import. The two-application trials above become tests: the second instance waits, then takes over with no lost answer |
-| **2. Spring Boot starter** | The module, tool scanning, lifecycle, health, a sample application | The sample runs from its packaged jar. Tests cover a `@Transactional` tool, a tool that injects `DurableAgents`, Flyway on an empty database, and stopping during a request |
-| **3. Several instances** | `durable_agents_node`, cluster settings, waiting for calls at shutdown | Three copies of the sample form one cluster when started together. One is killed mid-task and its work carries on. A rolling deploy loses no answers |
+| **2. Spring Boot starter** | The module, tool scanning, lifecycle, health, a sample application | The sample runs from its packaged jar. Tests cover a `@Transactional` tool, a tool that injects `Kin`, Flyway on an empty database, and stopping during a request |
+| **3. Several instances** | `kin_node`, cluster settings, waiting for calls at shutdown | Three copies of the sample form one cluster when started together. One is killed mid-task and its work carries on. A rolling deploy loses no answers |
 
 Milestones 1 and 2 are needed for launch. The launch video of a stopped node can use the existing example, so it does not wait for milestone 3.
 
 ## Documentation changes
 
 - The README opens with the simple start and Spring Boot. Pekko moves to "How it works" and "Already using Pekko".
-- The title changes from "Durable Agents for Apache Pekko" to "Durable Agents for Java", with "built on Apache Pekko" below it. The Apache trademark notice stays.
+- The title is "Kin", with "Durable agents for Java, built on Apache Pekko" below it. The Apache trademark notice stays.
 - New page: "Use it with Spring Boot", including the deploy rule and a testing section.
-- The testing section must cover one trap: Spring keeps test contexts open between test classes, so a second context on the same database would wait for the guard. Use one database per context, or set `durable-agents.enabled=false` in tests that do not need agents.
+- The testing section must cover one trap: Spring keeps test contexts open between test classes, so a second context on the same database would wait for the guard. Use one database per context, or set `kin.enabled=false` in tests that do not need agents.
 
 ## Not in this plan
 
@@ -231,7 +231,7 @@ Milestones 1 and 2 are needed for launch. The launch video of a stopped node can
 | Own database schema by default | Yes | Tables in `public`, with the Flyway problem described above |
 | A second instance waits, then fails | Yes | Fail at once, which makes every quick restart after a crash fail |
 | Launch before milestone 3 | Yes, and say plainly that the simple start runs one instance | Launch later, with several instances working |
-| New title | "Durable Agents for Java" | Keep the current title, which speaks mainly to Pekko users |
+| New title | "Kin", with "Durable agents for Java" below it. Decided 2026-12-30 | A title that names Pekko, which speaks mainly to Pekko users |
 
 ## What was built
 
@@ -239,14 +239,14 @@ All three milestones are in the code, with tests.
 
 | Milestone | Where | Tests |
 | --- | --- | --- |
-| 1. Simple start | `Storage`, `InstanceGuard` in core; `Postgres`, `PostgresInstanceGuard` in `durable-agents-postgres` | `SimpleStartTest`, `PostgresAddressTest`, and `repeatsAnUnfinishedReadOnlyToolCallWithoutAskingAPerson` in `AgentSessionTest` |
-| 2. Spring Boot starter | `durable-agents/spring-boot-starter`, `durable-agents/spring-boot-sample` | `StarterTest`, `PackagedJarTest` |
+| 1. Simple start | `Storage`, `InstanceGuard` in core; `Postgres`, `PostgresInstanceGuard` in `kin-postgres` | `SimpleStartTest`, `PostgresAddressTest`, and `repeatsAnUnfinishedReadOnlyToolCallWithoutAskingAPerson` in `AgentSessionTest` |
+| 2. Spring Boot starter | `kin/spring-boot-starter`, `kin/spring-boot-sample` | `StarterTest`, `PackagedJarTest` |
 | 3. Several instances | `ClusterNodes` in core; `PostgresClusterNodes` | `ClusterStartTest`, `ClusterJarTest` |
 
 Where the code differs from the plan above:
 
 - **`ssl=true` in the address is read as `sslmode=verify-full`**, as the JDBC driver reads it. Dropping it with a warning would have turned TLS off.
-- **`Agents.ask` sends its turn again every 5 seconds until answered** (`durable-agents.ask-resend-interval`). The rolling-deploy test lost answers without it: a message to a session can be lost while the session moves to another node. A session already ignored a repeat of a running turn and answered a finished one from its record.
+- **`Agents.ask` sends its turn again every 5 seconds until answered** (`kin.ask-resend-interval`). The rolling-deploy test lost answers without it: a message to a session can be lost while the session moves to another node. A session already ignored a repeat of a running turn and answered a finished one from its record.
 - **The starter turns Pekko's JVM shutdown hooks off** (`pekko.jvm-shutdown-hooks`). With them on, a node dropped out of the cluster the moment the JVM was asked to stop, while Spring was still finishing requests.
 - **At shutdown, sessions hold new tool calls; workflows do not.** A workflow cannot tell a held tool step from one that was running, so its tool steps are only waited for.
 - **Tables are created before the lease is taken**, under a database lock, because the lease has a table of its own.

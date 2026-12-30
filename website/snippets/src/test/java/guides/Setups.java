@@ -1,37 +1,37 @@
 package guides;
 
 import com.typesafe.config.ConfigFactory;
-import com.provenmap.durableagents.DurableAgents;
-import com.provenmap.durableagents.console.Console;
-import com.provenmap.durableagents.console.ConsoleAuth;
-import com.provenmap.durableagents.console.ConsoleAuth.DevUser;
-import com.provenmap.durableagents.console.OidcAuth;
-import com.provenmap.durableagents.governance.AuditQuery;
-import com.provenmap.durableagents.governance.Autonomy;
-import com.provenmap.durableagents.governance.ConsoleRole;
-import com.provenmap.durableagents.governance.Governance;
-import com.provenmap.durableagents.governance.PolicyChange;
-import com.provenmap.durableagents.governance.Principal;
-import com.provenmap.durableagents.governance.RoleGrant;
-import com.provenmap.durableagents.governance.Rollout;
-import com.provenmap.durableagents.governance.Scope;
-import com.provenmap.durableagents.grpc.GrpcToolSource;
-import com.provenmap.durableagents.langchain4j.LangChain4jModelGateway;
-import com.provenmap.durableagents.langchain4j.Models;
-import com.provenmap.durableagents.mcp.HttpMcpTransport;
-import com.provenmap.durableagents.mcp.McpAuthorizer;
-import com.provenmap.durableagents.mcp.McpClient;
-import com.provenmap.durableagents.mcp.McpHttpEndpoint;
-import com.provenmap.durableagents.mcp.McpPrincipal;
-import com.provenmap.durableagents.mcp.McpServer;
-import com.provenmap.durableagents.mcp.McpTools;
-import com.provenmap.durableagents.model.ModelGateway;
-import com.provenmap.durableagents.model.PriceTable;
-import com.provenmap.durableagents.postgres.DurableAgentsSchema;
-import com.provenmap.durableagents.postgres.PostgresConfig;
-import com.provenmap.durableagents.postgres.PostgresPayloadStore;
-import com.provenmap.durableagents.tool.ToolRegistry;
-import com.provenmap.durableagents.viewer.DevViewer;
+import com.provenmap.kin.Kin;
+import com.provenmap.kin.console.Console;
+import com.provenmap.kin.console.ConsoleAuth;
+import com.provenmap.kin.console.ConsoleAuth.DevUser;
+import com.provenmap.kin.console.OidcAuth;
+import com.provenmap.kin.governance.AuditQuery;
+import com.provenmap.kin.governance.Autonomy;
+import com.provenmap.kin.governance.ConsoleRole;
+import com.provenmap.kin.governance.Governance;
+import com.provenmap.kin.governance.PolicyChange;
+import com.provenmap.kin.governance.Principal;
+import com.provenmap.kin.governance.RoleGrant;
+import com.provenmap.kin.governance.Rollout;
+import com.provenmap.kin.governance.Scope;
+import com.provenmap.kin.grpc.GrpcToolSource;
+import com.provenmap.kin.langchain4j.LangChain4jModelGateway;
+import com.provenmap.kin.langchain4j.Models;
+import com.provenmap.kin.mcp.HttpMcpTransport;
+import com.provenmap.kin.mcp.McpAuthorizer;
+import com.provenmap.kin.mcp.McpClient;
+import com.provenmap.kin.mcp.McpHttpEndpoint;
+import com.provenmap.kin.mcp.McpPrincipal;
+import com.provenmap.kin.mcp.McpServer;
+import com.provenmap.kin.mcp.McpTools;
+import com.provenmap.kin.model.ModelGateway;
+import com.provenmap.kin.model.PriceTable;
+import com.provenmap.kin.postgres.KinSchema;
+import com.provenmap.kin.postgres.PostgresConfig;
+import com.provenmap.kin.postgres.PostgresPayloadStore;
+import com.provenmap.kin.tool.ToolRegistry;
+import com.provenmap.kin.viewer.DevViewer;
 import org.apache.pekko.actor.typed.ActorSystem;
 import org.apache.pekko.actor.typed.javadsl.Behaviors;
 
@@ -78,9 +78,9 @@ final class Setups {
                 PostgresConfig.fromEnvironment().withFallback(ConfigFactory.load()));
 
         PostgresPayloadStore payloads = PostgresPayloadStore.forSystem(system);
-        DurableAgentsSchema.create(payloads.connectionFactory()).toCompletableFuture().join();
+        KinSchema.create(payloads.connectionFactory()).toCompletableFuture().join();
 
-        DurableAgents runtime = DurableAgents.builder(system)
+        Kin runtime = Kin.builder(system)
                 .modelGateway(models)
                 .payloadStore(payloads)
                 .start();
@@ -115,7 +115,7 @@ final class Setups {
         // docs:end:grpc-client
     }
 
-    static void viewer(DurableAgents runtime) {
+    static void viewer(Kin runtime) {
         // docs:start:viewer
         DevViewer.start(runtime, DevViewer.Options.local(8090));
         // docs:end:viewer
@@ -123,7 +123,7 @@ final class Setups {
 
     static void governance(ActorSystem<?> system, ModelGateway models) {
         // docs:start:governance
-        DurableAgents runtime = DurableAgents.builder(system)
+        Kin runtime = Kin.builder(system)
                 .extension(Governance.extension())
                 .modelGateway(models)
                 .start();
@@ -145,7 +145,7 @@ final class Setups {
         // docs:end:controls
     }
 
-    static void devConsole(DurableAgents runtime) {
+    static void devConsole(Kin runtime) {
         // docs:start:console-dev
         Console.builder(runtime, ConsoleAuth.devUsers(
                         DevUser.of("ana", "dev", RoleGrant.of(ConsoleRole.ADMIN)),
@@ -155,7 +155,7 @@ final class Setups {
         // docs:end:console-dev
     }
 
-    static void console(DurableAgents runtime, byte[] signingKey) {
+    static void console(Kin runtime, byte[] signingKey) {
         // docs:start:console-oidc
         ConsoleAuth auth = OidcAuth.builder("https://login.example.com", "console")
                 .clientSecret(System.getenv("CONSOLE_OIDC_SECRET"))

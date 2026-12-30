@@ -10,15 +10,15 @@ There are two ways to form the cluster. With the simple start, the instances fin
 ## With the simple start
 
 ```java
-DurableAgents.on(Postgres.at(url, user, password))
+Kin.on(Postgres.at(url, user, password))
         .cluster(null, 7355)     // this machine's address, port 7355
         ...
         .start();
 ```
 
-In Spring Boot: `durable-agents.cluster.enabled=true`.
+In Spring Boot: `kin.cluster.enabled=true`.
 
-Each instance writes its address and a heartbeat to table `durable_agents_node`. A starting instance reads the live ones there and joins them; the oldest forms the cluster if there is none yet. Instances that start together take turns with a database lock, so they cannot form two clusters.
+Each instance writes its address and a heartbeat to table `kin_node`. A starting instance reads the live ones there and joins them; the oldest forms the cluster if there is none yet. Instances that start together take turns with a database lock, so they cannot form two clusters.
 
 - Every instance must be able to reach every other on the port. On a host that does not allow this, run one instance.
 - The port must not be reachable from outside. For TLS between instances, see Pekko's documentation; the settings go in `application.conf`.
@@ -66,7 +66,7 @@ Pekko's remoting port must be reachable only by other nodes. See Pekko's documen
 
 ## Deploying a new version
 
-An instance that stops in an orderly way finishes its running tool calls (up to `durable-agents.shutdown-wait`, 20 seconds) and hands its sessions to the others. `Agents.ask` sends its turn again every 5 seconds until the answer comes, because a message can be lost while a session moves; a session ignores a repeat of a turn it is running. A test starts three instances of the Spring Boot sample, kills one in the middle of its work, and then replaces each in turn while requests keep coming: every accepted request is answered.
+An instance that stops in an orderly way finishes its running tool calls (up to `kin.shutdown-wait`, 20 seconds) and hands its sessions to the others. `Agents.ask` sends its turn again every 5 seconds until the answer comes, because a message can be lost while a session moves; a session ignores a repeat of a turn it is running. A test starts three instances of the Spring Boot sample, kills one in the middle of its work, and then replaces each in turn while requests keep coming: every accepted request is answered.
 
 Nodes run mixed versions during a rolling deploy. To change an agent, register the new version **beside** the old one, so that nodes agree on both. Remove the old version in a later deploy, once no open turn uses it.
 

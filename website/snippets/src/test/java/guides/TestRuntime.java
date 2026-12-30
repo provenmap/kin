@@ -11,8 +11,8 @@ final class TestRuntime {
 
     static ActorTestKit kit() {
         Config config = ConfigFactory.parseString("""
-                        durable-agents.query-plugin-id = "pekko.persistence.testkit.query"
-                        durable-agents.allow-simulated-crash = on
+                        kin.query-plugin-id = "pekko.persistence.testkit.query"
+                        kin.allow-simulated-crash = on
                         pekko.cluster.jmx.multi-mbeans-in-same-jvm = on
                         pekko.cluster.sharding.entity-restart-backoff = 100ms
                         """)

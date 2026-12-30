@@ -6,7 +6,7 @@ out/
 .DS_Store
 .vscode/
 *.log
-/durable-agents/example/data/
+/kin/example/data/
 .playwright-mcp/
 node_modules/
 /website/build/

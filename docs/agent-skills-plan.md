@@ -3,7 +3,7 @@
 Status: phases 1–4 built 2026-12-19, with the on-demand loading of phase 5; the rest of phase 5 (`SKILL.md` folders and the skill test kit) built 2026-12-20. Not built: skills published while running (see below), and the effective configuration in the viewer, which the console's agent page shows instead (where each tool, rule and setting came from). Where the build differs from this plan:
 - `SkillFolder` reads a folder with a `SKILL.md` (YAML front matter, then the instructions) into an ordinary `Skill`, from a path or from the class path. Text files beside it become resources; files that are not text (scripts included) are skipped and listed, links that leave the folder are skipped, and each file is capped at 256 KiB and the folder at 2 MiB. Keys this library does not use (`license`, `allowed-tools`) are ignored. Tools are named with their approval rules; hooks still come from code. Every problem in the front matter is reported at once. A folder's `tests/` holds scenarios for the test kit and is not a resource.
 - `SkillTestKit` checks one skill without a model or an actor system: the rendered instructions, problems found without running (conditions that do not parse, settings named but missing, defaults of the wrong type, rules that ask without a role, an on-demand skill without a description), what a call would do under the skill's `BEFORE_TOOL_CALL` hooks and rule, scenarios from JSON files, and a comparison with tool calls recorded in real sessions. The kit judges the skill alone; the policy and the rest of the agent can only make a call stricter, and `Governance.preview` answers for the whole agent.
-- Skills, profiles and hooks are resolved once, when `DurableAgents.Builder.start()` registers each agent; the registry holds the resolved definition. A conflict fails `start()` with every problem listed.
+- Skills, profiles and hooks are resolved once, when `Kin.Builder.start()` registers each agent; the registry holds the resolved definition. A conflict fails `start()` with every problem listed.
 - Skill references name one exact version or the latest; there are no version ranges.
 - Guardrails stay a synchronous check that runs before the `BEFORE_OUTPUT` hooks; they are not rebuilt as hooks.
 - On-demand loading (`use_skill`, `read_skill_resource`) came early. A loaded skill stays loaded for the rest of the session, because the load is a recorded tool result.
@@ -32,14 +32,14 @@ Any agent that handles returns adds the skill instead of copying the prompt text
 
 ## What exists today
 
-An `AgentDefinition` ([AgentDefinition.java](../durable-agents/core/src/main/java/com/provenmap/durableagents/agent/AgentDefinition.java)) holds everything directly:
+An `AgentDefinition` ([AgentDefinition.java](../kin/core/src/main/java/com/provenmap/kin/agent/AgentDefinition.java)) holds everything directly:
 - one `PromptTemplate` (an id, a version and the text)
 - tool grants
 - output schema, model, budget and memory
 - retries, timeouts and guardrails
 - capabilities
 
-There is no way to share parts between agents, other than Java code that builds definitions. Guardrails are the only hook. They check the final output ([AgentSessionEntity.java:768](../durable-agents/core/src/main/java/com/provenmap/durableagents/agent/internal/AgentSessionEntity.java#L768)). `ApprovalPolicy` can change an approval rule at call time.
+There is no way to share parts between agents, other than Java code that builds definitions. Guardrails are the only hook. They check the final output ([AgentSessionEntity.java:768](../kin/core/src/main/java/com/provenmap/kin/agent/internal/AgentSessionEntity.java#L768)). `ApprovalPolicy` can change an approval rule at call time.
 
 Skills, profiles and hooks build on these pieces. An agent definition's own fields become its built-in skill, so existing agents work unchanged.
 

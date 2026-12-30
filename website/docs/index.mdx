@@ -1,5 +1,5 @@
 ---
-title: Durable Agents for Java
+title: "Kin: durable agents for Java"
 description: "A Java 21 library that records every step of LLM agents and workflows in your Postgres, so work survives crashes and every decision can be replayed. Built on Apache Pekko."
 sidebar_label: Introduction
 slug: /
@@ -7,7 +7,7 @@ slug: /
 
 *Built on Apache Pekko.*
 
-Durable Agents is a Java 21 library that runs LLM agents and workflows. Every model call, tool call and workflow step is recorded in your database before the next one starts, so work carries on after a crash and every decision can be replayed.
+Kin is a Java 21 library that runs LLM agents and workflows. Every model call, tool call and workflow step is recorded in your database before the next one starts, so work carries on after a crash and every decision can be replayed.
 
 It runs inside your application's JVM and keeps its state in your own Postgres. There is no separate workflow server to run, and you write no Pekko code: add the library, point it at Postgres and run an agent. Underneath, agents and workflows are event-sourced, sharded [Apache Pekko](https://pekko.apache.org/) entities.
 
@@ -43,4 +43,4 @@ The version is `0.1.0-SNAPSHOT` and the API may still change. The modules are no
 
 Java teams that want durable agents without running a workflow server, and teams that already run Pekko. One instance needs one JVM and one Postgres. The same code runs as several instances.
 
-Durable Agents does not replace LangChain4j. It uses LangChain4j to reach models, and adds the recording, recovery, approvals, budgets and replay around each call.
+Kin does not replace LangChain4j. It uses LangChain4j to reach models, and adds the recording, recovery, approvals, budgets and replay around each call.

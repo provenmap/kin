@@ -1,6 +1,6 @@
 # What is built, against the spec
 
-Moved from the README: the test suites and what they cover, where the library differs from the [functional spec](Durable%20Agents%20for%20Apache%20Pekko%20functional%20spec.md), and what is not built.
+Moved from the README: the test suites and what they cover, where the library differs from the [functional spec](Kin%20functional%20spec.md), and what is not built.
 
 ## Run the tests
 

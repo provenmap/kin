@@ -1,7 +1,7 @@
 # Governance console: plan
 
 Status: phase 0 (core) built 2026-12-19; phases 1 to 4 built 2026-12-20, except the usability session and the Playwright suite (see phase 4). Where the build differs from this plan:
-- Changed 2026-12-20: governance is an add-on module, `durable-agents-governance`, added with `DurableAgents.builder(system).extension(Governance.extension())` and reached with `Governance.of(runtime)`. Core has a small extension point (`RuntimeExtension`, and `RuntimeOverrides` for the settings the runtime reads while running) and keeps plain controls without roles or audit. The package names did not change, so stored policy versions and audit entries still load. Each node says which extensions it runs, and a node that hears a different list logs an error and puts `ExtensionsDiffer` on the activity feed; it does not refuse to start.
+- Changed 2026-12-20: governance is an add-on module, `kin-governance`, added with `Kin.builder(system).extension(Governance.extension())` and reached with `Governance.of(runtime)`. Core has a small extension point (`RuntimeExtension`, and `RuntimeOverrides` for the settings the runtime reads while running) and keeps plain controls without roles or audit. The package names did not change, so stored policy versions and audit entries still load. Each node says which extensions it runs, and a node that hears a different list logs an error and puts `ExtensionsDiffer` on the activity feed; it does not refuse to start.
 - The controls are a Java API, `Governance.of(runtime)`. Each method takes a `Principal`, checks its role and scope, requires a reason where the action needs one, and writes an audit entry. The HTTP API and `ConsoleAuth` come with the console module in phase 1.
 - The policy cache gets each new version over a cluster topic, the same way the agent control cache does, and loads the current policy at start. It does not use Distributed Data.
 - The audit log is an `AuditLog` interface. The default keeps one journal entity per day, so it is as durable as the journal and needs no extra table. A search covers at most 92 days.
@@ -13,7 +13,7 @@ Status: phase 0 (core) built 2026-12-19; phases 1 to 4 built 2026-12-20, except 
 - Reassigning moves a task to a person or back to a role's inbox. A task given to an agent or robot is moved with retry instead.
 - Not built yet: the read tables (projections), previews, and the indicator showing when every node has a policy change. These come with the console screens that use them (phases 1 and 2).
 
-Phase 1 (daily use) built 2026-12-20, in the new module `durable-agents-console`:
+Phase 1 (daily use) built 2026-12-20, in the new module `kin-console`:
 - **API:** `/api/v1` on Pekko HTTP: `me`, `home`, `search`, `approvals` (list, one, claim, decide, decline, delegate, bulk) and a server-sent `stream` of changes (topic and id only, no payloads). Every action goes through `Governance`, so it is checked against roles and scopes and audited.
 - **Sign-in:** `ConsoleAuth` with three kinds: `devUsers` (names and passwords in code; the console logs a warning), `OidcAuth` (authorization code flow; the ID token's RS256 signature, issuer, audience, expiry and nonce are checked; the application maps claims to roles) and `trustedHeader` (a proxy names the person). Sessions are HMAC-signed cookies (HttpOnly, SameSite=Strict, Secure when configured), so any node with the same signing key reads them and there is no session table. Changes need the session's CSRF token in `X-CSRF-Token`, and an `Origin` header, when sent, must be the console's own. Responses carry a strict Content-Security-Policy.
 - **Front end:** TypeScript, Vite and Preact, built into the module's resources. Deviation: the built files are committed, so building the library needs no Node; `npm run build` in `console/frontend` regenerates them, and `npm test` there tests the workflow edits. The typeface (Atkinson Hyperlegible) is bundled, so nothing loads from elsewhere.
@@ -50,7 +50,7 @@ Phase 4 (finish) built 2026-12-20:
 - **Not done:** the usability session with three new people needs people, so it has not happened. The Playwright end-to-end suite is not written: the flows are covered by `ConsoleTest` against the HTTP API and were checked by hand in a browser against the example.
 - Tested in `ConsoleTest`: a loosening change refused by `policy/change` and sent for review instead, refused to a viewer, the notifier called, the review listed on the second admin's home and not the proposer's, self-review refused, a rejection without a note refused, approval applying it with the proposer and reviewer in the version's reason, a withdrawn proposal never applying, and a change scheduled two seconds ahead applying by itself.
 
-A web console, shipped as a new module `durable-agents-console`. In it, people who run an application built on Durable Agents can:
+A web console, shipped as a new module `kin-console`. In it, people who run an application built on Kin can:
 - see what needs them
 - decide approvals
 - set limits and autonomy
@@ -84,8 +84,8 @@ A role can be limited to a scope: an agent type, a workflow type or a capability
 | People's presence | `Directory.setPresence`, `find`, `workload` |
 | Robots | `Robots.all`, `view` |
 | Rules read at the time of each call | `ApprovalPolicy.ruleFor` and `limits`, called on every tool call |
-| Erasure | `DurableAgents.erase(subjectId)` |
-| Live events | The activity stream; `DurableAgentsListener.onControlEvent` |
+| Erasure | `Kin.erase(subjectId)` |
+| Live events | The activity stream; `KinListener.onControlEvent` |
 
 ## What the core is missing
 

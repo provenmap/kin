@@ -14,18 +14,18 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 
 The Postgres tests start their own embedded Postgres. Add `--rerun` to run tests again when nothing has changed.
 
-To run one module, use `./gradlew :durable-agents-core:test`.
+To run one module, use `./gradlew :kin-core:test`.
 
 ## Find your way around
 
 | Directory | Holds |
 | --- | --- |
-| `durable-agents/<module>` | One directory per [module](reference/modules.md) |
-| `durable-agents/console/frontend` | The console's page: TypeScript, Preact and Vite |
+| `kin/<module>` | One directory per [module](reference/modules.md) |
+| `kin/console/frontend` | The console's page: TypeScript, Preact and Vite |
 | `docs` | Design notes and plans, kept as a record. They are not user documentation |
 | `website` | This site |
 
-The console's built page is committed, so building the library needs no Node. After changing the frontend, run `npm test` and `npm run build` in `durable-agents/console/frontend`, and commit the result. The tests cover the rules the workflow editor uses to change a graph. They need Node 22.18 or later, which runs TypeScript directly.
+The console's built page is committed, so building the library needs no Node. After changing the frontend, run `npm test` and `npm run build` in `kin/console/frontend`, and commit the result. The tests cover the rules the workflow editor uses to change a graph. They need Node 22.18 or later, which runs TypeScript directly.
 
 ## Change the documentation
 
