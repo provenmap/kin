@@ -43,7 +43,7 @@ public class FirstWorkflow {
                 .modelGateway(ScriptedModel.gateway())
                 .tools(new ToolRegistry().registerAnnotated(new OrderTools()))
                 .agent(AgentDefinition.builder("classifier", "1")
-                        .prompt("classifier", "1", "Classify the return and say whether it is refundable.")
+                        .systemPrompt("classifier", "1", "Classify the return and say whether it is refundable.")
                         .model("scripted")
                         .outputType(Classification.class)
                         .build())

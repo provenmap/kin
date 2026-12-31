@@ -29,7 +29,7 @@ public class SupportAgent {
     @Bean
     AgentDefinition support(@Value("${sample.model}") String model) {
         return AgentDefinition.builder("support", "1")
-                .prompt("support", "1", "You help customers with their orders. Look an order up before answering.")
+                .systemPrompt("support", "1", "You help customers with their orders. Look an order up before answering.")
                 .model(model)
                 .tool("lookup_order")
                 .tool("issue_refund")

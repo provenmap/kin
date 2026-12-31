@@ -15,7 +15,7 @@ import java.util.Optional;
  * <pre>{@code
  * AgentDefinition.builder("customer-service", "1")
  *     .purpose("Handles returns and refunds")
- *     .prompt("cs-prompt", "1", "You are a customer service agent ...")
+ *     .systemPrompt("cs-prompt", "1", "You are a customer service agent ...")
  *     .tool("lookup_order")
  *     .tool("issue_refund", ApprovalRule.above("args.amount > limits.refundLimit", "finance"))
  *     .model("openai:gpt-4o-mini", "ollama:llama3.2")
@@ -121,12 +121,12 @@ public record AgentDefinition(String type, String version, String purpose, Promp
 
         public Builder purpose(String p) { this.purpose = p; return this; }
 
-        public Builder prompt(String id, String promptVersion, String text) {
+        public Builder systemPrompt(String id, String promptVersion, String text) {
             this.prompt = new PromptTemplate(id, promptVersion, text);
             return this;
         }
 
-        public Builder prompt(PromptTemplate p) { this.prompt = p; return this; }
+        public Builder systemPrompt(PromptTemplate p) { this.prompt = p; return this; }
 
         /** A tool that runs without approval (read-only tools never need one). */
         public Builder tool(String name) { return tool(name, ApprovalRule.never()); }

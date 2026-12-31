@@ -91,7 +91,7 @@ class WorkflowTest {
         runtime = Kin.builder(kit.system())
                 .modelGateway(models)
                 .tools(tools)
-                .agent(AgentDefinition.builder("classifier", "1").prompt("classify", "1", "Classify the message.")
+                .agent(AgentDefinition.builder("classifier", "1").systemPrompt("classify", "1", "Classify the message.")
                         .model("test").outputSchema(Json.parse("""
                                 {"type":"object","required":["category"],"properties":{"category":{"type":"string"}}}"""))
                         .build())

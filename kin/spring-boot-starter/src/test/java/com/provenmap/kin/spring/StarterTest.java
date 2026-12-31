@@ -77,7 +77,7 @@ class StarterTest {
         @Bean
         AgentDefinition support() {
             return AgentDefinition.builder("support", "1")
-                    .prompt("support", "1", "You help customers with their orders.")
+                    .systemPrompt("support", "1", "You help customers with their orders.")
                     .model("scripted")
                     .tool("record_refund").tool("count_agents").tool("slow_lookup")
                     .build();

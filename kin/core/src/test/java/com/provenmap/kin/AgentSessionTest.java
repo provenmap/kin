@@ -155,8 +155,8 @@ class AgentSessionTest {
                 "crashy", "toolcrash", "pausable", "fallback", "streamer", "summariser", "guarded", "capped", "dailycap")) {
             b.agent(def(type, "1").build());
         }
-        b.agent(def("versioned", "1").prompt("versioned-prompt", "1", "Version one").build());
-        b.agent(def("versioned", "2").prompt("versioned-prompt", "2", "Version two").build());
+        b.agent(def("versioned", "1").systemPrompt("versioned-prompt", "1", "Version one").build());
+        b.agent(def("versioned", "2").systemPrompt("versioned-prompt", "2", "Version two").build());
         b.agent(def("refunder", "1").tool("lookup_order")
                 .tool("issue_refund", ApprovalRule.above("args.amount > limits.refundLimit", "finance")).build());
         b.agent(def("proposer", "1").tool("issue_refund", ApprovalRule.proposeOnly("ops")).build());
@@ -178,7 +178,7 @@ class AgentSessionTest {
 
     static AgentDefinition.Builder def(String type, String version) {
         return AgentDefinition.builder(type, version)
-                .prompt(type + "-prompt", "1", "You are the " + type + " agent.")
+                .systemPrompt(type + "-prompt", "1", "You are the " + type + " agent.")
                 .model(type)
                 .tool("lookup_order");
     }

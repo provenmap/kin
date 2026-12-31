@@ -75,7 +75,7 @@ class SimpleStartTest {
                 .setting("pekko.loglevel", "WARNING")
                 .modelGateway(model())
                 .tools(new ToolRegistry().registerAnnotated(tools))
-                .agent(AgentDefinition.builder("support", "1").prompt("support", "1", "You help customers.")
+                .agent(AgentDefinition.builder("support", "1").systemPrompt("support", "1", "You help customers.")
                         .model("m").tool("refund").build());
     }
 
@@ -108,7 +108,7 @@ class SimpleStartTest {
     @Test
     void usesTheSchemaNamedKinUnlessToldOtherwise() {
         try (Kin runtime = Kin.on(pg).setting("pekko.loglevel", "WARNING").modelGateway(model())
-                .agent(AgentDefinition.builder("support", "1").prompt("support", "1", "You help.").model("m").build())
+                .agent(AgentDefinition.builder("support", "1").systemPrompt("support", "1", "You help.").model("m").build())
                 .start()) {
             assertThat(await(runtime.agents().ask("support", "d1", "hello")).text()).isEqualTo("messages so far: 1");
         }

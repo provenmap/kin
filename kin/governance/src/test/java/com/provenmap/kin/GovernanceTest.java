@@ -133,11 +133,11 @@ class GovernanceTest {
         b.agent(def("auto").tool("refund").tool("lookup").tool("wipe", ApprovalRule.always("ops")).build());
         b.agent(def("switchy").tool("refund").tool("lookup").build());
         b.agent(def("budgeted").build());
-        b.agent(AgentDefinition.builder("modeled", "1").prompt("m", "1", "You are modeled.").model("blocked-m", "fb-m").build());
+        b.agent(AgentDefinition.builder("modeled", "1").systemPrompt("m", "1", "You are modeled.").model("blocked-m", "fb-m").build());
         b.agent(def("nofb").build());
         b.agent(def("skilled-gov").skill("limits").build());
-        b.agent(AgentDefinition.builder("roller", "1").prompt("roller", "1", "You are roller one.").model("roller").build());
-        b.agent(AgentDefinition.builder("roller", "2").prompt("roller", "2", "You are roller two.").model("roller").build());
+        b.agent(AgentDefinition.builder("roller", "1").systemPrompt("roller", "1", "You are roller one.").model("roller").build());
+        b.agent(AgentDefinition.builder("roller", "2").systemPrompt("roller", "2", "You are roller two.").model("roller").build());
         b.agent(def("stepper").build());
         b.agent(def("payer").tool("refund", ApprovalRule.above("args.amount > 50", "finance")).build());
         runtime = b.start();
@@ -153,7 +153,7 @@ class GovernanceTest {
     }
 
     static AgentDefinition.Builder def(String type) {
-        return AgentDefinition.builder(type, "1").prompt(type + "-prompt", "1", "You are the " + type + " agent.").model(type);
+        return AgentDefinition.builder(type, "1").systemPrompt(type + "-prompt", "1", "You are the " + type + " agent.").model(type);
     }
 
     @AfterAll

@@ -101,7 +101,7 @@ class ConsoleTest {
                         return Json.object().put("refundLimit", 50);
                     }
                 })
-                .agent(AgentDefinition.builder("refunder", "1").prompt("refund", "1", "Refund orders.").model("m")
+                .agent(AgentDefinition.builder("refunder", "1").systemPrompt("refund", "1", "Refund orders.").model("m")
                         .tool("issue_refund", ApprovalRule.above("args.amount > limits.refundLimit", "finance")).build())
                 .start();
         binding = Console.builder(runtime, ConsoleAuth.devUsers(

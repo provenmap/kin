@@ -138,7 +138,7 @@ class AgentCallTest {
     }
 
     static AgentDefinition.Builder def(String type) {
-        return AgentDefinition.builder(type, "1").prompt(type + "-prompt", "1", "You are the " + type + " agent.").model(type);
+        return AgentDefinition.builder(type, "1").systemPrompt(type + "-prompt", "1", "You are the " + type + " agent.").model(type);
     }
 
     @AfterAll

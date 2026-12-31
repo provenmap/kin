@@ -63,7 +63,7 @@ class TriggerTest {
                     sessionInputs.add(lastUserText(r));
                     return ScriptedModelGateway.reply(r, "noted");
                 }))
-                .agent(AgentDefinition.builder("tr-assistant", "1").prompt("a", "1", "Note the event.").model("test").build())
+                .agent(AgentDefinition.builder("tr-assistant", "1").systemPrompt("a", "1", "Note the event.").model("test").build())
                 .trigger(Trigger.onEvent("tr-parcel").startWorkflow("tr-flow").instanceId("'return-' & key")
                         .input("{'parcel': payload.parcel}").build())
                 .trigger(Trigger.onEvent("tr-question").startSession("tr-assistant").sessionId("'customer-' & key").build())

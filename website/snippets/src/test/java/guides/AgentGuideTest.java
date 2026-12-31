@@ -114,7 +114,7 @@ class AgentGuideTest {
 
         // docs:start:refund-agent
         AgentDefinition refundAgent = AgentDefinition.builder("refunds", "1")
-                .prompt("refunds", "1", "You handle refund requests.")
+                .systemPrompt("refunds", "1", "You handle refund requests.")
                 .model("scripted")
                 .tool("lookup_order")
                 .tool("issue_refund", ApprovalRule.above("args.amount > 50", "finance")
@@ -124,7 +124,7 @@ class AgentGuideTest {
 
         // docs:start:limits
         AgentDefinition careful = AgentDefinition.builder("careful", "1")
-                .prompt("careful", "1", "You answer questions about orders.")
+                .systemPrompt("careful", "1", "You answer questions about orders.")
                 .model("text", "scripted")                                  // primary, then fallback
                 .budget(Budget.unlimited()
                         .perCall(4_000, null)
@@ -139,7 +139,7 @@ class AgentGuideTest {
 
         // docs:start:agent-call
         AgentDefinition support = AgentDefinition.builder("support", "1")
-                .prompt("support", "1", "You help customers. Ask pricing about prices.")
+                .systemPrompt("support", "1", "You help customers. Ask pricing about prices.")
                 .model("asks-pricing")
                 .agent(AgentCall.to("pricing")
                         .timeout(Duration.ofMinutes(1))
@@ -147,7 +147,7 @@ class AgentGuideTest {
                 .build();
         AgentDefinition pricing = AgentDefinition.builder("pricing", "1")
                 .purpose("Knows the price of every product")
-                .prompt("pricing", "1", "You answer with a price.")
+                .systemPrompt("pricing", "1", "You answer with a price.")
                 .model("pricing")
                 .build();
         // docs:end:agent-call
@@ -171,7 +171,7 @@ class AgentGuideTest {
         AgentDefinition desk = AgentDefinition.builder("desk", "1")
                 .extend("returns-desk")
                 .skill(SkillRef.of("refunds").setting("refundLimit", 80))
-                .prompt("desk", "1", "You work on the returns desk.")
+                .systemPrompt("desk", "1", "You work on the returns desk.")
                 .build();
         // docs:end:skill
 

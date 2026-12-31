@@ -125,7 +125,7 @@ class SkillsTest {
                 .prices(PriceTable.free())
                 .skill(ORDERS).skill(REFUNDS).skill(ESCALATION)
                 .profile(AgentProfile.builder("base", "1")
-                        .prompt("base-prompt", "1", "You are a support agent.")
+                        .systemPrompt("base-prompt", "1", "You are a support agent.")
                         .model("support", null)
                         .skill("orders")
                         .hook(Hooks.turnEnd("count-turns", (ctx, r) -> turnsEnded.incrementAndGet()))
@@ -177,7 +177,7 @@ class SkillsTest {
     }
 
     static AgentDefinition.Builder def(String type) {
-        return AgentDefinition.builder(type, "1").prompt(type + "-prompt", "1", "You are the " + type + " agent.").model(type);
+        return AgentDefinition.builder(type, "1").systemPrompt(type + "-prompt", "1", "You are the " + type + " agent.").model(type);
     }
 
     /** A hook that never answers within its 200 ms timeout. */
@@ -235,7 +235,7 @@ class SkillsTest {
     @Test
     void aDiamondOfProfilesAppliesEachProfileOnce() {
         SkillRegistry reg = registry()
-                .register(AgentProfile.builder("root", "1").prompt("p", "1", "root").skill("orders").build())
+                .register(AgentProfile.builder("root", "1").systemPrompt("p", "1", "root").skill("orders").build())
                 .register(AgentProfile.builder("left", "1").extend("root").instructions("left", "Left.").build())
                 .register(AgentProfile.builder("right", "1").extend("root").instructions("right", "Right.").build());
         AgentDefinition d = DefinitionResolver.resolve(AgentDefinition.builder("d", "1").model("m")
@@ -247,13 +247,13 @@ class SkillsTest {
     @Test
     void aRequiredSkillCannotBeRemoved() {
         SkillRegistry reg = registry()
-                .register(AgentProfile.builder("strict", "1").prompt("p", "1", "x").skill(SkillRef.of("refunds").asRequired()).build());
+                .register(AgentProfile.builder("strict", "1").systemPrompt("p", "1", "x").skill(SkillRef.of("refunds").asRequired()).build());
         assertThatThrownBy(() -> DefinitionResolver.resolve(AgentDefinition.builder("d", "1").model("m")
                 .extend("strict").skill(SkillRef.remove("refunds")).build(), reg))
                 .isInstanceOf(DefinitionResolver.ResolutionException.class)
                 .hasMessageContaining("refunds");
         // Without the required mark, removal works.
-        reg.register(AgentProfile.builder("loose", "1").prompt("p", "1", "x").skill("refunds").build());
+        reg.register(AgentProfile.builder("loose", "1").systemPrompt("p", "1", "x").skill("refunds").build());
         AgentDefinition d = DefinitionResolver.resolve(AgentDefinition.builder("d", "1").model("m")
                 .extend("loose").skill(SkillRef.remove("refunds")).build(), reg);
         assertThat(d.skillSet()).isEmpty();
@@ -262,9 +262,9 @@ class SkillsTest {
     @Test
     void aMoreSpecificLevelCanTightenARuleButNotLoosenIt() {
         SkillRegistry reg = registry()
-                .register(AgentProfile.builder("ops", "1").prompt("p", "1", "x")
+                .register(AgentProfile.builder("ops", "1").systemPrompt("p", "1", "x")
                         .tool("issue_refund", ApprovalRule.always("ops")).build())
-                .register(AgentProfile.builder("flexible", "1").prompt("p", "1", "x")
+                .register(AgentProfile.builder("flexible", "1").systemPrompt("p", "1", "x")
                         .tool("issue_refund", ApprovalRule.always("ops")).allowLoosening("issue_refund").build());
         AgentDefinition strict = DefinitionResolver.resolve(AgentDefinition.builder("d", "1").model("m")
                 .extend("ops").tool("issue_refund", ApprovalRule.never()).build(), reg);
@@ -279,7 +279,7 @@ class SkillsTest {
     @Test
     void theLowestBudgetWinsAndAPinnedModelCannotChange() {
         SkillRegistry reg = registry()
-                .register(AgentProfile.builder("capped", "1").prompt("p", "1", "x").model("big", null).pin("model")
+                .register(AgentProfile.builder("capped", "1").systemPrompt("p", "1", "x").model("big", null).pin("model")
                         .budget(Budget.unlimited().perCall(1000, null)).build());
         AgentDefinition d = DefinitionResolver.resolve(AgentDefinition.builder("d", "1")
                 .extend("capped").budget(Budget.unlimited().perCall(5000, null)).build(), reg);

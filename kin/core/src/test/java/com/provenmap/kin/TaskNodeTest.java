@@ -49,7 +49,7 @@ class TaskNodeTest {
                         "{\"decision\":\"APPROVE\",\"note\":\"small amount, approved by policy\"}")))
                 .people(StaticPersonDirectory.of(
                         new Person("tn-ana", "Ana Lopez", List.of(Capability.of("tn-pii")), null)))
-                .agent(AgentDefinition.builder("tn-auto", "1").prompt("auto", "1", "Approve small refunds.")
+                .agent(AgentDefinition.builder("tn-auto", "1").systemPrompt("auto", "1", "Approve small refunds.")
                         .model("test").capability("tn-agent").outputSchema(Json.parse("""
                                 {"type":"object","required":["decision"],"properties":{"decision":{"type":"string"},"note":{"type":"string"}}}"""))
                         .build())

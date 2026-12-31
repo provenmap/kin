@@ -79,7 +79,7 @@ public record AgentProfile(String id, String version, List<String> parents, Prom
 
         public Builder extend(String parent) { parents.add(parent); return this; }
 
-        public Builder prompt(String promptId, String promptVersion, String text) {
+        public Builder systemPrompt(String promptId, String promptVersion, String text) {
             this.prompt = new PromptTemplate(promptId, promptVersion, text);
             return this;
         }

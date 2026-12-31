@@ -89,7 +89,7 @@ class PostgresIntegrationTest {
                 .payloadStore(payloads)
                 .modelGateway(new ScriptedModelGateway(r -> reply(r, "Echo: " + ScriptedModelGateway.lastUserText(r))))
                 .tools(new ToolRegistry())
-                .agent(AgentDefinition.builder("echo", "1").prompt("echo", "1", "Repeat the message.").model("m").build())
+                .agent(AgentDefinition.builder("echo", "1").systemPrompt("echo", "1", "Repeat the message.").model("m").build())
                 .start();
     }
 

@@ -66,7 +66,7 @@ class DevViewerTest {
                 .extension(com.provenmap.kin.governance.Governance.extension())
                 .modelGateway(new ScriptedModelGateway(r -> reply(r, "Hello " + ScriptedModelGateway.lastUserText(r))))
                 .tools(new ToolRegistry())
-                .agent(AgentDefinition.builder("greeter", "1").prompt("greet", "1", "Greet people.").model("m").build())
+                .agent(AgentDefinition.builder("greeter", "1").systemPrompt("greet", "1", "Greet people.").model("m").build())
                 .start();
         binding = DevViewer.start(runtime, DevViewer.Options.local(0).withDemoMode(true).withTitle("Test").withPayloads(true),
                         controls)

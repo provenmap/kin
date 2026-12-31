@@ -46,7 +46,7 @@ class SupportAgent {
     @Bean
     AgentDefinition support() {
         return AgentDefinition.builder("support", "1")
-                .prompt("support", "1", "You help customers with their orders.")
+                .systemPrompt("support", "1", "You help customers with their orders.")
                 .model("ollama:llama3.2")
                 .tool("lookup_order")
                 .build();

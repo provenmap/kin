@@ -91,7 +91,7 @@ class PlanNodeTest {
         runtime = Kin.builder(kit.system())
                 .modelGateway(new ScriptedModelGateway(PlanNodeTest::plan))
                 .tools(tools)
-                .agent(AgentDefinition.builder("pl-planner", "1").prompt("plan", "1", "Write a plan as JSON.")
+                .agent(AgentDefinition.builder("pl-planner", "1").systemPrompt("plan", "1", "Write a plan as JSON.")
                         .model("test").outputSchema(Json.parse("""
                                 {"type":"object","required":["start","nodes"],"properties":{"start":{"type":"string"},"nodes":{"type":"array"}}}"""))
                         .build())

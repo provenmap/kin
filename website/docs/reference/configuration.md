@@ -23,7 +23,7 @@ A Spring Boot application has [properties of its own](../get-started/spring-boot
 | Method | Default | Sets |
 | --- | --- | --- |
 | `modelGateway` | Required | How to reach [models](../guides/model-providers.mdx) |
-| `agent`, `prompt` | None | Agent versions, and extra prompt versions for replay |
+| `agent`, `systemPrompt` | None | Agent versions, and extra system prompt versions for replay |
 | `tools` | Empty | The tool registry |
 | `skill`, `profile` | None | [Skills and profiles](../guides/skills-profiles-hooks.mdx) |
 | `payloadStore` | The storage's with `on(storage)`; in memory with `builder(system)` | Where text is kept. **With `builder(system)`, set it for anything but tests** |

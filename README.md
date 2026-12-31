@@ -11,7 +11,7 @@ try (Kin runtime = Kin.on(Postgres.at(url, user, password))
         .modelGateway(models)                                         // LangChain4j, or your own
         .tools(new ToolRegistry().registerAnnotated(new OrderTools()))   // methods marked @AgentTool
         .agent(AgentDefinition.builder("support", "1")
-                .prompt("support", "1", "You help customers with their orders.")
+                .systemPrompt("support", "1", "You help customers with their orders.")
                 .model("ollama:llama3.2")
                 .tool("lookup_order")
                 .tool("issue_refund", ApprovalRule.above("args.amount > 50", "finance"))
@@ -40,7 +40,7 @@ class SupportAgent {
     @Bean
     AgentDefinition support() {
         return AgentDefinition.builder("support", "1")
-                .prompt("support", "1", "You help customers with their orders.")
+                .systemPrompt("support", "1", "You help customers with their orders.")
                 .model("ollama:llama3.2")
                 .tool("lookup_order")
                 .build();

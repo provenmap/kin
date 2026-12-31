@@ -64,7 +64,7 @@ class ReplayTest {
         runtime = Kin.builder(kit.system())
                 .modelGateway(recorded)
                 .tools(new ToolRegistry().registerAnnotated(tools))
-                .agent(AgentDefinition.builder("stock", "1").prompt("stock", "1", "Answer stock questions.")
+                .agent(AgentDefinition.builder("stock", "1").systemPrompt("stock", "1", "Answer stock questions.")
                         .model("m1").tool("stock_level").build())
                 .start();
         await(runtime.agents().ask("stock", "r1", "Do you have S-1?"));

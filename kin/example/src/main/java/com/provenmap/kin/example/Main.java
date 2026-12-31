@@ -369,7 +369,7 @@ public final class Main {
                         .build())
                 .agent(AgentDefinition.builder("returns-classifier", "2")
                         .purpose("Reads a return request, checks what it needs, and says what kind it is and whether it is refundable")
-                        .prompt("returns-classifier", "2", """
+                        .systemPrompt("returns-classifier", "2", """
                                 You classify product return requests for an online store.
                                 Read the order id, the customer's reason and the amount, then check what you need \
                                 before deciding: the order, the carrier's tracking record, the customer's recent \
@@ -385,7 +385,7 @@ public final class Main {
                         .build())
                 .agent(AgentDefinition.builder("returns-assistant", "1")
                         .purpose("Chats with customers about their orders and can refund them")
-                        .prompt("returns-assistant", "1", """
+                        .systemPrompt("returns-assistant", "1", """
                                 You are the returns assistant of an online store. Be brief and friendly.
                                 Look orders up before answering. Check stock with the warehouse tool when asked about \
                                 replacements. Refund only when the customer asks for it and the order was delivered.""")
@@ -395,7 +395,7 @@ public final class Main {
                         .budget(Budget.unlimited().perSession(20_000, null))
                         .build())
                 .agent(AgentDefinition.builder("carrier-desk", "1")
-                        .prompt("carrier-desk", "1", """
+                        .systemPrompt("carrier-desk", "1", """
                                 You track parcels for the returns desk. Read the carrier's tracking record for the order \
                                 and say in one sentence where the parcel is.""")
                         .purpose("Says where a customer's parcel is, from the carrier's tracking record")
@@ -404,7 +404,7 @@ public final class Main {
                         .build())
                 .agent(AgentDefinition.builder("returns-planner", "1")
                         .purpose("Writes the steps to resolve a wrong item; the workflow checks and runs them")
-                        .prompt("returns-planner", "1", """
+                        .systemPrompt("returns-planner", "1", """
                                 You plan how to resolve a return. You get a goal, the order, the node types and tools you                                 may use, and the schema of a plan. Check the order and the stock first, then answer with                                 only the plan as a JSON object: {"start": first node id, "nodes": [...]}. Use only the                                 allowed tools. Every path must end in an end node.""")
                         .extend("returns-desk")
                         .outputSchema(Json.parse("""
@@ -413,7 +413,7 @@ public final class Main {
                         .build())
                 .agent(AgentDefinition.builder("refund-approver", "1")
                         .purpose("Approves refunds up to 70 in a person's place, only when the example runs with --autonomy")
-                        .prompt("refund-approver", "1", """
+                        .systemPrompt("refund-approver", "1", """
                                 You approve refunds for the returns desk. You get the order id, the amount and the category.                                 Answer with only a JSON object: {"decision": "APPROVE" or "REJECT", "note": one short sentence}.""")
                         .model(model)
                         .capability(Capability.of("approve-refund", Json.object().put("maxAmount", 70)))

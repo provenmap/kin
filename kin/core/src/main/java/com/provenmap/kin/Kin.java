@@ -504,7 +504,7 @@ public final class Kin implements AutoCloseable {
             return this;
         }
 
-        public Builder prompt(com.provenmap.kin.agent.PromptTemplate p) {
+        public Builder systemPrompt(com.provenmap.kin.agent.PromptTemplate p) {
             agents.registerPrompt(p);
             return this;
         }

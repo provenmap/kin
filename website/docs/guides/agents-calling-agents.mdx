@@ -8,6 +8,8 @@ An agent can call another agent the way it calls a tool. The called agent runs i
 ```java file="src/test/java/guides/AgentGuideTest.java#agent-call"
 ```
 
+`systemPrompt` takes the prompt's id, its version and the text. The text starts the system message the model gets on every turn.
+
 The model sees a tool named `ask_pricing`, described by the called agent's `purpose`.
 
 ## Three ways to call

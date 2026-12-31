@@ -24,7 +24,7 @@ public class FirstAgent {
                      .modelGateway(ScriptedModel.gateway())
                      .tools(new ToolRegistry().registerAnnotated(new OrderTools()))
                      .agent(AgentDefinition.builder("assistant", "1")
-                             .prompt("assistant", "1", "You help customers with their orders. Look orders up before answering.")
+                             .systemPrompt("assistant", "1", "You help customers with their orders. Look orders up before answering.")
                              .model("scripted")
                              .tool("lookup_order")
                              .build())

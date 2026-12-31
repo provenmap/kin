@@ -7,7 +7,7 @@ An agent is one LLM task with a fixed purpose. A session is one conversation wit
 
 ## Agent
 
-An `AgentDefinition` says what the agent is: its prompt, model, tools, output type, budget and memory. It is code, and it has a version. Each turn records the agent version, prompt version and model it ran with.
+An `AgentDefinition` says what the agent is: its system prompt, model, tools, output type, budget and memory. It is code, and it has a version. Each turn records the agent version, prompt version and model it ran with.
 
 An office role such as "customer service" is usually several agents joined by a [workflow](workflows.md), not one agent with a long prompt.
 
