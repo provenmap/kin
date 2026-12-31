@@ -90,6 +90,8 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
     private GraphSpec spec;
     private final Map<String, JsonNode> cache = new HashMap<>();
     private final Set<String> issued = new HashSet<>();
+    /** Steps whose wait for a free participant has been shown as activity. */
+    private final Set<String> waitingNoted = new HashSet<>();
     private final Map<String, Span> spans = new HashMap<>();
     private final Map<String, Long> spanStarts = new HashMap<>();
     private boolean ready = false;
@@ -304,12 +306,14 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
                 if (c.error() == null) {
                     ObjectNode result = Json.object().put("decision", "COMPLETE").put("by", who);
                     result.set("data", c.result() == null ? Json.object() : c.result());
+                    if (c.milestones() != null && !c.milestones().isEmpty()) result.set("milestones", c.milestones());
                     finishStep(s, t, node, result);
                     yield Effect().none();
                 }
                 // The robot cannot finish: never offer it this task again, cancel what it holds, then retry or fail.
                 String kind = c.fault() ? "ROBOT_FAULT" : c.error().startsWith("ROBOT_OFFLINE") ? "ROBOT_OFFLINE"
-                        : c.error().startsWith("ROBOT_BUSY") || c.error().startsWith("ROBOT_CANNOT_TAKE") ? "ROBOT_UNAVAILABLE"
+                        : c.error().startsWith("ROBOT_BUSY") || c.error().startsWith("ROBOT_CANNOT_TAKE")
+                        || c.error().startsWith("ROBOT_RETIRED") ? "ROBOT_UNAVAILABLE"
                         : "ROBOT_FAILED";
                 boolean retryable = !"ROBOT_FAILED".equals(kind);
                 String taskId = t.taskId();
@@ -339,6 +343,16 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
                             c.error().toString());
                     issued.remove(t.stepKey() + "#" + t.attempt());
                     armRetry(now().plusSeconds(1));
+                    yield Effect().none();
+                }
+                if (c.participant() == null && Boolean.TRUE.equals(node.assignTo().waitForFree())) {
+                    // No one can take it now: ask again later, until the step's timeout. Nothing is recorded.
+                    if (waitingNoted.add(t.stepKey() + "#" + t.attempt())) {
+                        publish("TaskWaiting", Json.object().put("stepKey", t.stepKey()).put("nodeId", node.id())
+                                .put("reason", c.reason()));
+                    }
+                    issued.remove(t.stepKey() + "#" + t.attempt());
+                    armRetry(now().plus(svc.taskWaitInterval));
                     yield Effect().none();
                 }
                 String who = c.participant() != null ? c.participant() : "role|" + fallbackRole(t, node);

@@ -106,10 +106,11 @@ public sealed interface WorkflowCommand extends JsonSerializable {
     record RetryTick() implements WorkflowCommand {}
 
     /** A robot finished, failed or faulted on a task node's task. */
-    record RobotTaskFinished(String stepKey, int attempt, String robotId, JsonNode result, String error, boolean fault)
-            implements WorkflowCommand {
+    record RobotTaskFinished(String stepKey, int attempt, String robotId, JsonNode result, String error, boolean fault,
+                             JsonNode milestones) implements WorkflowCommand {
         public RobotTaskFinished {
             result = Json.orNull(result);
+            milestones = Json.orNull(milestones);
         }
     }
 

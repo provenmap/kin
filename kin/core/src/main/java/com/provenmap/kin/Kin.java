@@ -609,6 +609,7 @@ public final class Kin implements AutoCloseable {
         @SuppressWarnings("unchecked")
         private static <R> void startFleet(ClusterSharding sharding, Services svc, Services.Fleet f) {
             com.provenmap.kin.robot.FleetConnector<R> c = (com.provenmap.kin.robot.FleetConnector<R>) f.connector();
+            svc.addFleet(f);
             for (com.provenmap.kin.robot.RobotInfo r : c.robots()) {
                 svc.addRobot(r.id(), f);
                 sharding.entityRefFor(DirectoryEntity.TYPE_KEY, "robot").tell(new DirectoryEntity.Register(
@@ -626,6 +627,25 @@ public final class Kin implements AutoCloseable {
                 public void onConnection(String robotId, boolean online) {
                     sharding.entityRefFor(com.provenmap.kin.robot.internal.RobotEntity.TYPE_KEY, robotId)
                             .tell(new com.provenmap.kin.robot.internal.RobotEntity.Connection(online));
+                }
+
+                @Override
+                public void onConnected(String robotId, java.util.List<String> heldTaskIds, boolean paused) {
+                    sharding.entityRefFor(com.provenmap.kin.robot.internal.RobotEntity.TYPE_KEY, robotId)
+                            .tell(new com.provenmap.kin.robot.internal.RobotEntity.Connected(heldTaskIds, paused));
+                }
+
+                @Override
+                public CompletionStage<Void> onTaskUpdate(String robotId, com.provenmap.kin.robot.TaskUpdate update) {
+                    return sharding.entityRefFor(com.provenmap.kin.robot.internal.RobotEntity.TYPE_KEY, robotId)
+                            .<org.apache.pekko.Done>ask(r -> new com.provenmap.kin.robot.internal.RobotEntity.Update(update, r), svc.askTimeout)
+                            .thenApply(done -> null);
+                }
+
+                @Override
+                public void onHeartbeat(String robotId) {
+                    sharding.entityRefFor(com.provenmap.kin.robot.internal.RobotEntity.TYPE_KEY, robotId)
+                            .tell(new com.provenmap.kin.robot.internal.RobotEntity.Heartbeat());
                 }
             });
         }

@@ -1,0 +1,68 @@
+---
+title: VDA 5050 AGVs
+description: "Give workflow tasks to AGVs that speak VDA 5050 over MQTT."
+---
+
+`kin-vda5050` is a `FleetConnector` for AGVs that speak [VDA 5050](https://github.com/VDA5050/VDA5050) version 2. A workflow task becomes one order; the AGV's state messages close the step. The AGVs and their broker stay as they are: nothing is installed on the vehicle.
+
+```java file="src/test/java/guides/RobotFleetGuideTest.java#vda5050"
+```
+
+`mqtt` is an `MqttLink`. `PahoMqttLink.connect("ssl://broker.example.com:8883", "kin-1", options)` gives one on Eclipse Paho; set the user name, password and TLS on Paho's `MqttConnectOptions`. To use another MQTT client, implement the interface's `publish` and `subscribe`.
+
+Each AGV is listed with its Kin robot id, the manufacturer and serial number that VDA 5050 names it by, and its capabilities. The connector does not discover AGVs. Build the same connector on every node, each with its own MQTT client id.
+
+## What is sent and read
+
+Topics are `<interface>/<major>/<manufacturer>/<serial>/<topic>`, `uagv/v2/...` unless you set `interfaceName` and `majorVersion`.
+
+| Kin | VDA 5050 |
+| --- | --- |
+| A task is assigned | An order on `order`. Its `orderId` is the command's idempotency key and its `orderUpdateId` is 0 |
+| The task is cancelled | The instant action `cancelOrder` on `instantActions` |
+| `robots().pause(id)`, `resume(id)` | The instant actions `startPause` and `stopPause` |
+| The robot's state | The last `state` message: position, battery, operating mode, the order in hand, errors |
+| Online or offline | `connection`: `ONLINE` is online, anything else offline. No `state` for `silenceLimit` (90 seconds) is offline too |
+| A milestone | A new `lastNodeId` for the order in hand |
+| The step is done | A `state` for the order with no node or edge left, not driving, and every action `FINISHED` |
+| The step fails with `ROBOT_FAULT` | An action `FAILED`, or an error of level `FATAL`. The node's `retry` gives the task to another AGV |
+
+An order counts as sent when a `state` message shows its `orderId`. With none within `acceptTimeout` (10 seconds) the order is published again with the same `orderId`, which an AGV that already has it discards.
+
+An AGV takes a task only in operating mode `AUTOMATIC` or `SEMIAUTOMATIC` and with no `FATAL` error.
+
+## The task's input
+
+By default the order's route is read from the task's input, in one of two forms:
+
+```json
+{"nodes": [{"nodeId": "dock-1"},
+           {"nodeId": "rack-7", "actions": [{"actionId": "drop-1", "actionType": "drop", "blockingType": "HARD"}]}],
+ "edges": [{"edgeId": "e1", "startNodeId": "dock-1", "endNodeId": "rack-7"}]}
+```
+
+```json
+{"nodeId": "rack-7", "actions": [{"actionId": "drop-1", "actionType": "drop", "blockingType": "HARD"}]}
+```
+
+`sequenceId`, `released` and an empty `actions` are filled in where missing. An input with neither form fails the step for good with `ROBOT_FAILED`, and no order is published.
+
+To build the route from your own input, such as a rack number, pass an `OrderMapper` to `orders(...)` on the builder. It gets the command and returns the order's `nodes` and `edges`.
+
+The step's result has `lastNodeId`, each finished action's `resultDescription` under `actionResults`, and the nodes reached under `milestones`.
+
+## Test without a broker
+
+`InMemoryMqtt` is a broker inside the JVM, and `SimulatedAgv` an AGV that takes an order, reaches one node each step and finishes that node's actions:
+
+```java file="src/test/java/guides/RobotFleetGuideTest.java#agv"
+```
+
+`SimulatedAgv` can fail the next action of a type (`failNextAction`) and ignore orders (`deaf`). It does not model edges, velocity or a map.
+
+## Limits
+
+- VDA 5050 version 2 only. One order per task: no order updates, no horizon, and the `factsheet` and `visualization` topics are not read.
+- The connector keeps no state of its own. After a restart it reads each AGV's next `state` message; `headerId` starts again from 1.
+- An AGV holds one task at a time, as every robot does.
+- The tests run against `SimulatedAgv`, over `InMemoryMqtt` and over a Moquette broker with Eclipse Paho. No vendor's AGV or fleet simulator has been tried.

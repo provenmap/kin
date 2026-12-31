@@ -36,7 +36,9 @@ description: "What each failure kind means for an agent's turn and for a workflo
 | `OUTCOME_UNKNOWN` | A person marked an unknown call as failed | No |
 | `EXTERNAL_FAILURE` | The outside system reported a failure | Yes |
 | `DISPATCH_FAILED` | The handler could not hand the task over | Yes |
-| `ROBOT_FAULT`, `ROBOT_OFFLINE`, `ROBOT_UNAVAILABLE` | The robot could not do it | Yes |
+| `ROBOT_FAULT` | The robot reported a fault | Yes |
+| `ROBOT_OFFLINE` | The task could not be sent to the robot within `robot-offline-queue-limit` | Yes |
+| `ROBOT_UNAVAILABLE` | The robot was busy, could not take the task, or was retired while it held the task | Yes |
 | `ROBOT_FAILED` | The robot reported a final failure | No |
 | `SUBFLOW_<status>` | The child workflow did not complete | No |
 | `PLANNER_<kind>` | The planner's turn failed | For model failure and busy |

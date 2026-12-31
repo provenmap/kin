@@ -13,11 +13,16 @@ All modules have the group `com.provenmap.kin` and the same version.
 | `kin-langchain4j` | Models through LangChain4j | core, and the LangChain4j module of each provider |
 | `kin-mcp` | Using and publishing MCP tools | core |
 | `kin-grpc` | Tools written in other languages | core |
+| `kin-robot-gateway` | [Robots that connect over gRPC](../guides/robots.mdx#connect-robots-over-grpc) | core |
+| `kin-robot-testkit` | [A scripted robot for tests, and the development server](../guides/robots.mdx#test-with-a-scripted-robot) | robot-gateway |
+| `kin-vda5050` | [AGVs that speak VDA 5050 over MQTT](../guides/vda5050.mdx) | core, Eclipse Paho unless you bring your own MQTT client |
 | `kin-viewer` | The [dev viewer](../operate/dev-viewer.mdx) | core |
 | `kin-governance` | [Policy, roles and audit](../operate/governance.mdx) | core |
 | `kin-console` | The [console](../operate/console.mdx) | governance |
 
 `kin-example` and `kin-spring-boot-sample` are applications and are not published.
+
+The [robot client libraries](../guides/robot-clients.mdx) for Python and Rust are in the repository's `clients` directory. They are not Gradle modules.
 
 ## Versions it is built with
 

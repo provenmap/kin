@@ -42,7 +42,7 @@ The version is assigned on publish.
 | `tool` | Calls a tool | `tool` |
 | `decision` | Takes the first branch whose `when` is true | `branches` of `{when, next}`, `otherwise` |
 | `human` | Waits for someone in a role | `role`, `title`, `escalateTo` (a role) |
-| `task` | Gives work to a [participant](../concepts/participants.md) | `assignTo` of `{capability, kinds, when}`, `role`, `title`, `escalateTo` (a capability) |
+| `task` | Gives work to a [participant](../concepts/participants.md) | `assignTo` of `{capability, kinds, when, waitForFree}`, `role`, `title`, `escalateTo` (a capability) |
 | `external` | Sends work to an [outside system](../guides/triggers-and-events.mdx#hand-work-to-an-outside-system) and waits | `system` |
 | `timer` | Waits | `duration`, or `until` (an expression giving a timestamp) |
 | `event` | Waits for an [event](../guides/triggers-and-events.mdx) | `event`, `correlation` (an expression giving the key) |
@@ -53,7 +53,7 @@ The version is assigned on publish.
 | `end` | Completes the instance | `result` (an expression) |
 | `fail` | Fails the instance | `reason` |
 
-`assignTo.kinds` defaults to `["person"]`.
+`assignTo.kinds` defaults to `["person"]`. With `assignTo.waitForFree` true, a task that no one can take now waits and is offered again every `kin.task-wait-interval` until the node's `timeout`; without it the task opens in the `role` inbox.
 
 ## What a person's answer looks like in state
 

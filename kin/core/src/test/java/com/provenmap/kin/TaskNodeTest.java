@@ -182,6 +182,26 @@ class TaskNodeTest {
     }
 
     @Test
+    void withWaitForFreeATaskWaitsForAPersonInsteadOfGoingToTheRoleInbox() {
+        register("tn-wait", "tn-w1");
+        ParticipantId w1 = ParticipantId.person("tn-w1");
+        runtime.directory().setPresence(w1, Presence.State.AWAY);
+        publish("tn-wait-flow", "{\"id\":\"review\",\"type\":\"task\",\"role\":\"tn-wait-desk\","
+                + "\"assignTo\":{\"capability\":\"tn-wait\",\"waitForFree\":true},\"next\":\"done\"}");
+        start("tn-wait-flow", "tn-wait-1", "{}");
+        sleep(600);
+        assertThat(await(runtime.tasks().pending("tn-wait-desk"))).isEmpty();
+        assertThat(find(w1, "tn-wait-1")).isEmpty();
+        assertThat(await(runtime.workflows().status("tn-wait-1")).status()).isEqualTo(WorkflowStatus.Status.RUNNING);
+
+        runtime.directory().setPresence(w1, Presence.State.AVAILABLE);
+        PendingTask t = waitFor(w1, "tn-wait-1");
+        await(runtime.tasks().decide(t.task().taskId(), Decision.approve("tn-w1")));
+        assertThat(await(runtime.workflows().awaitResult("tn-wait-1", Duration.ofSeconds(5))).result().path("by").asText())
+                .isEqualTo("tn-w1");
+    }
+
+    @Test
     void aTimeoutEscalatesToTheEscalationCapability() {
         register("tn-esc", "tn-e1");
         register("tn-esc-lead", "tn-lead");

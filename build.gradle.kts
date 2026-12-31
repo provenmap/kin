@@ -105,7 +105,7 @@ tasks.register<Javadoc>("apiDocs") {
     val mains = libraryModules.map { it.extensions.getByType<SourceSetContainer>()["main"] }
     mains.forEach { main ->
         source(main.allJava.matching {
-            exclude("**/internal/**", "com/provenmap/kin/grpc/v1/**")
+            exclude("**/internal/**", "com/provenmap/kin/grpc/v1/**", "com/provenmap/kin/robot/gateway/v1/**")
         })
         classpath += main.output + main.compileClasspath
     }

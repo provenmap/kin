@@ -47,9 +47,11 @@ public record NodeSpec(String id, String type, String name, String next, String 
      * Who may take a task node: participants with {@code capability}, of the given kinds ({@code person},
      * {@code agent}, {@code robot}; default person), for whom {@code when} is true. {@code when} is an expression over
      * {@code {input, limits, participant}}, where {@code limits} are the participant's limits for the capability.
+     * With {@code waitForFree} true, a task no one can take now waits and is offered again every
+     * {@code kin.task-wait-interval} until the node's {@code timeout}; without it the task goes to the role inbox.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record AssignTo(String capability, List<String> kinds, String when) implements JsonSerializable {}
+    public record AssignTo(String capability, List<String> kinds, String when, Boolean waitForFree) implements JsonSerializable {}
 
     /** What a plan node's planner may use. Null lists allow nothing of that kind (node types default to the safe set). */
     @JsonInclude(JsonInclude.Include.NON_NULL)

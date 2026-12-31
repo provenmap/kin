@@ -77,6 +77,11 @@ public final class Services {
     public final boolean allowSimulatedCrash;
     public final PresenceStore presence;
     public final Duration robotQueueLimit;
+    /** How long an online robot may send nothing before it counts as offline; zero turns the check off. */
+    public final Duration robotSilenceLimit;
+    public final Duration robotSendRetry;
+    /** How often a task node with waitForFree asks again for a participant. */
+    public final Duration taskWaitInterval;
     public final PersonDirectory people;
     public final Assigner assigner;
     public final com.provenmap.kin.trigger.internal.Triggers triggers;
@@ -119,6 +124,9 @@ public final class Services {
         this.sharding = ClusterSharding.get(system);
         this.presence = new PresenceStore(system);
         this.robotQueueLimit = system.settings().config().getDuration("kin.robot-offline-queue-limit");
+        this.robotSilenceLimit = system.settings().config().getDuration("kin.robot-silence-limit");
+        this.robotSendRetry = system.settings().config().getDuration("kin.robot-send-retry-interval");
+        this.taskWaitInterval = system.settings().config().getDuration("kin.task-wait-interval");
         this.people = people;
         this.assigner = new Assigner(sharding, presence, expressions, overrides.assignment(assignmentPolicy), askTimeout);
         this.assigner.paused = id -> id.kind() == com.provenmap.kin.participant.ParticipantId.Kind.ROBOT
@@ -285,6 +293,22 @@ public final class Services {
 
     public Fleet fleet(String robotId) {
         return fleets.get(robotId);
+    }
+
+    private final Map<String, Fleet> fleetsByType = new ConcurrentHashMap<>();
+
+    public void addFleet(Fleet fleet) {
+        fleetsByType.put(fleet.type().name(), fleet);
+    }
+
+    public Fleet fleetOfType(String type) {
+        return type == null ? null : fleetsByType.get(type);
+    }
+
+    /** The fleet of a robot its connector listed at startup, or of one enrolled at run time with this type. */
+    public Fleet fleetFor(String robotId, String type) {
+        Fleet f = fleets.get(robotId);
+        return f != null ? f : fleetOfType(type);
     }
 
     public java.util.Set<String> robotIds() {

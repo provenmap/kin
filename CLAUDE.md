@@ -69,6 +69,11 @@ Module dependencies:
 - `kin-governance`: policy, roles, audit. Plugs into core through `RuntimeExtension` (`.extension(...)` on the builder); core does not depend on it.
 - `kin-console`: depends on governance. `kin-viewer`: depends on core, governance is `compileOnly`.
 - `kin-langchain4j`, `kin-mcp`, `kin-grpc`: model gateway and tool transports.
+- `kin-robot-gateway`: the `RobotLink` gRPC contract robots connect with (`robot_link.proto`) and `RobotGateway`, a `FleetConnector` that serves it. Plan: `docs/robot-infrastructure-plan.md`.
+- `kin-robot-testkit`: `TestRobot` (a scripted robot that speaks RobotLink), `InProcessGateway`, and `RobotDevServer`, the in-memory runtime the client libraries are tested against (`./gradlew :kin-robot-testkit:installDist`).
+- `kin-vda5050`: `Vda5050Connector`, a `FleetConnector` for VDA 5050 AGVs over MQTT (`MqttLink`, `PahoMqttLink`), with `SimulatedAgv` and `InMemoryMqtt` for tests.
+
+Outside Gradle, `clients/` holds the robot-side libraries generated from `robot_link.proto`: `clients/python` (`kin_robot`, with a ROS 2 adapter) and `clients/rust/kin-robot`. `clients/README.md` is the behaviour both follow and the scenario list both are tested with. A change to the proto or to that behaviour needs both clients and `TestRobot` updated.
 - `kin-spring-boot-starter`: core + postgres, Spring Boot 4.2; langchain4j is `compileOnly`.
 - `kin-example`, `kin-spring-boot-sample`, `docs-snippets`: applications, not published.
 

@@ -1,0 +1,127 @@
+---
+title: Robot client libraries
+description: "The Python and Rust libraries that run on a robot and connect it to the robot gateway."
+---
+
+A client library runs on the robot and talks to [`kin-robot-gateway`](./robots.mdx#connect-robots-over-grpc). You register a handler for each capability; the library does the rest of the protocol.
+
+| Library | Where | For |
+| --- | --- | --- |
+| `kin_robot` (Python 3.10+) | `clients/python` in the repository | ROS 2 robots and anything scripted. Includes a ROS 2 adapter |
+| `kin-robot` (Rust) | `clients/rust/kin-robot` | Robots that run one static binary with no interpreter |
+
+Neither is on a package index yet. Install them from a checkout of the repository. Each directory's `README.md` lists every option.
+
+## What both do
+
+- **Reconnect.** When the stream ends they connect again, waiting 0.5 seconds at first and doubling up to 30 seconds. Handlers keep running while the link is down.
+- **Run a task once.** A task is written to disk before the command is acknowledged. The same command arriving again is acknowledged and not run again.
+- **Keep results until recorded.** A milestone or a final update is written to an outbox on disk, sent again after every reconnect, and removed when the server acknowledges it, which the server does only after the journal write.
+- **Survive a restart.** A result that was waiting in the outbox is sent after the restart, and its handler is not run again. A task that was still running is run again with a flag that says so, or reported as `FAULT` if you choose that.
+- **Cancel, pause and resume.** A cancelled task's handler is stopped and nothing is sent for it. Pause and resume call your callbacks, and the pause state is kept on disk.
+- **Stop for good** when the server refuses the token, the robot is retired, or the fleet does not exist.
+
+`clients/README.md` has these rules in full, and the nine scenarios each library is tested with against a running server: a process killed while its handler runs, a link cut while a task finishes, and so on.
+
+## Python
+
+```python
+from kin_robot import Robot, TaskFailed
+
+robot = Robot("amr-12", fleet="amr", url="kin.example.com:7443", token=TOKEN,
+              location="hall-1", state_dir="/var/lib/kin-robot")
+
+@robot.task("inspect-rack")                     # registers the handler and adds the capability
+async def inspect(task):
+    await task.progress({"percent": 40})        # sent once if the link is up
+    await task.milestone({"stage": "at-rack"})  # kept on disk until the server has recorded it
+    await task.wait_if_paused()
+    reading = await scan(task.input["rack"])
+    return {"temperature": reading}             # DONE; the step's result is under `data`
+
+@robot.on_pause
+async def hold(): ...
+
+robot.report({"battery": 80})                   # the robot's current state
+robot.run()
+```
+
+| The handler | The step |
+| --- | --- |
+| Returns a value | Completes, with the value under `data` |
+| Raises `TaskFailed(detail)` | Fails for good with `ROBOT_FAILED` |
+| Raises any other error | Fails with `ROBOT_FAULT`; the node's `retry` gives the task to another robot |
+
+A plain function works as a handler too and runs in a thread. `task.restarted` is true when the handler started before and the process stopped before it finished. Pass `on_restart="fault"` to report such a task as `FAULT` in place of running it again.
+
+The state is one SQLite file in `state_dir`. One process may use a robot id and state directory at a time.
+
+### ROS 2
+
+`kin_robot.ros2.Ros2Bridge` maps a task to a ROS 2 action and a topic to reports:
+
+```python
+from kin_robot.ros2 import Ros2Bridge
+
+bridge = Ros2Bridge(node, robot)
+bridge.action("move", NavigateToPose, "navigate_to_pose",
+              goal=to_goal,                         # fn(task.input) -> Goal
+              result=lambda r: {"arrived": True},
+              feedback=to_progress)                 # fn(feedback) -> dict, sent as progress
+bridge.report_topic("/amcl_pose", PoseWithCovarianceStamped, to_report, min_interval=1.0)
+
+threading.Thread(target=rclpy.spin, args=(node,), daemon=True).start()
+robot.run()
+```
+
+A goal that succeeds is `DONE`. A rejected, aborted or cancelled goal, or no action server, is `FAULT`. Cancelling the task cancels the goal. `examples/nav2_robot.py` uses Nav2's `NavigateToPose`.
+
+The adapter is tested with stand-ins for `rclpy`. It has not been run against ROS 2 or Nav2.
+
+## Rust
+
+```rust
+use kin_robot::{Robot, Task, TaskError};
+use serde_json::{json, Value};
+
+#[tokio::main]
+async fn main() -> Result<(), kin_robot::Error> {
+    let token = std::env::var("KIN_ROBOT_TOKEN").expect("KIN_ROBOT_TOKEN");
+    let robot = Robot::builder("amr-12", "amr", "https://kin.example.com:7443")
+        .token(token)
+        .location("hall-1")
+        .state_dir("/var/lib/kin-robot")
+        .task("inspect-rack", |task: Task| async move {
+            task.progress(json!({"percent": 40})).await;
+            task.milestone(json!({"stage": "at-rack"})).await;
+            task.wait_if_paused().await;
+            Ok::<Value, TaskError>(json!({"temperature": 41}))
+        })
+        .on_pause(|| async { /* hold */ })
+        .build()?;
+
+    robot.handle().report(json!({"battery": 80}));
+    robot.run().await
+}
+```
+
+`Ok(value)` is `DONE`. `TaskError::failed(detail)` fails the step for good; any `std::error::Error`, `TaskError::fault(detail)` or a panic is `FAULT`. `task.restarted()` and `.on_restart(OnRestart::Fault)` work as in Python. `run()` returns `Error::Refused` when the server refuses the robot for good.
+
+The crate runs on Tokio and tonic. Depend on it by path: its `build.rs` reads the proto from the repository and brings its own `protoc`. The state is one `state.json` in `state_dir`, replaced with a write to a temporary file and a rename. Use `http://` for plain text and `https://` for TLS.
+
+## Try it against a development server
+
+```sh
+./gradlew :kin-robot-testkit:installDist
+kin/robot-testkit/build/install/kin-robot-dev-server/bin/kin-robot-dev-server --port 7443
+```
+
+The server prints `ready 7443` and has one fleet, `amr`. Start a robot with `tls=False`, then type `task inspect-rack {"rack": "R-7"}`: the server prints `started <instance>`, and `finished <instance> COMPLETED <result>` when the robot is done. `pause <robot>`, `resume <robot>`, `retire <robot>` and `robots` are the other commands. It keeps nothing after it stops and is not for production.
+
+## Limits
+
+- TLS in the clients is not covered by a test; the development server speaks plain text.
+- The protocol has no message from the server that a robot could miss, so a link that dies without closing is found only by gRPC or TCP. Set gRPC keepalive for that.
+- Two processes with the same robot id take the stream from each other without end. The Python client locks its state directory; the Rust client does not.
+- A retired robot's open stream stays open. The robot is refused at its next connect.
+- Another language needs a gRPC client generated from `robot_link.proto` that follows `clients/README.md`.

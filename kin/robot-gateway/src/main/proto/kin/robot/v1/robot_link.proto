@@ -1,0 +1,123 @@
+// The contract a robot, or a process that speaks for one, uses to connect to a Kin runtime.
+// One two-way stream per robot. The robot's token travels in the "authorization" metadata as "Bearer <token>".
+// The library's first stable release freezes this contract; until then, fields may still change.
+syntax = "proto3";
+
+package kin.robot.v1;
+
+option java_package = "com.provenmap.kin.robot.gateway.v1";
+option java_multiple_files = true;
+
+service RobotLink {
+  // The robot sends Hello first and waits for Welcome. Anything it sends before Welcome is dropped.
+  // The stream ends with UNAUTHENTICATED for a refused token, NOT_FOUND for a fleet the server does not have,
+  // PERMISSION_DENIED for a retired robot, and ABORTED when the same robot connects again.
+  rpc Connect(stream RobotMessage) returns (stream ServerMessage);
+}
+
+message RobotMessage {
+  oneof body {
+    Hello hello = 1;
+    Report report = 2;
+    TaskUpdate task_update = 3;
+    CommandAck command_ack = 4;
+    Heartbeat heartbeat = 5;
+  }
+}
+
+message Hello {
+  // Stable for the life of the machine. The same id always reaches the same entity.
+  string robot_id = 1;
+  // The name of the robot type registered on the server.
+  string fleet = 2;
+  // The capabilities a workflow task can ask for, such as "inspect-rack".
+  repeated string capabilities = 3;
+  // Optional: a site, hall or zone that assignment rules can read.
+  string location = 4;
+  // Optional: the client library and its version, for logs.
+  string client = 5;
+  // The tasks the robot is working on or has a final update for that the server has not acknowledged.
+  // The server sends again a task it sent that is missing here, and sends CANCEL for one listed here
+  // that it has closed.
+  repeated string held_task_ids = 6;
+  // True while the robot holds its work after a PAUSE. The server sends RESUME if the pause has ended.
+  bool paused = 7;
+}
+
+// The robot's current state: position, battery, load. Never journaled; the server keeps the latest.
+message Report {
+  // A JSON object. With the server's JSON robot type its fields replace the same fields of the kept state.
+  string report_json = 1;
+}
+
+// What happened to a task. The robot sends it again, with the same update_id, until it gets an UpdateAck.
+message TaskUpdate {
+  enum Status {
+    STATUS_UNSPECIFIED = 0;
+    // Still working. Not journaled.
+    PROGRESS = 1;
+    // The physical work is finished. detail_json becomes the workflow step's result.
+    DONE = 2;
+    // The task cannot be done by any robot. The step fails for good.
+    FAILED = 3;
+    // This robot cannot finish it. The step's retry gives the task to another robot.
+    FAULT = 4;
+    // A stage worth keeping, such as "at the rack". Journaled; the last 20 of a task reach the workflow in the
+    // step's result. A milestone sent again with the same update_id is recorded once.
+    MILESTONE = 5;
+  }
+  // Chosen by the robot; echoed in UpdateAck.
+  string update_id = 1;
+  string task_id = 2;
+  Status status = 3;
+  // Optional JSON.
+  string detail_json = 4;
+}
+
+// The robot has the command and will act on it once. A command seen again with the same key is acknowledged
+// again and not acted on again.
+message CommandAck {
+  string idempotency_key = 1;
+}
+
+// Sent at least every Welcome.heartbeat_interval_ms when the robot has nothing else to send.
+message Heartbeat {}
+
+message ServerMessage {
+  oneof body {
+    Welcome welcome = 1;
+    Command command = 2;
+    UpdateAck update_ack = 3;
+  }
+}
+
+message Welcome {
+  // A robot that sends nothing for three of these counts as offline.
+  int64 heartbeat_interval_ms = 1;
+}
+
+message Command {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    ASSIGN = 1;
+    // Stop the task and forget it. Also sent for a task the robot lists in Hello that the server has closed:
+    // the robot then drops any update it still holds for it.
+    CANCEL = 2;
+    // Hold the work safely. task_id is the task the robot holds, or empty.
+    PAUSE = 3;
+    // Go on after a PAUSE.
+    RESUME = 4;
+  }
+  Kind kind = 1;
+  string task_id = 2;
+  // The same key each time the same command is sent again.
+  string idempotency_key = 3;
+  string capability = 4;
+  // The task's input as JSON; empty for CANCEL, PAUSE and RESUME.
+  string input_json = 5;
+}
+
+// The update is recorded. The robot can drop it.
+message UpdateAck {
+  string update_id = 1;
+}

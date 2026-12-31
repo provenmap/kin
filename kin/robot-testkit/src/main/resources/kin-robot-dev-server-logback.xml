@@ -1,0 +1,9 @@
+<configuration>
+  <!-- The development server's standard output carries its command replies; logs go to standard error. -->
+  <appender name="STDERR" class="ch.qos.logback.core.ConsoleAppender">
+    <target>System.err</target>
+    <encoder><pattern>%d{HH:mm:ss.SSS} %-5level %logger{24} - %msg%n</pattern></encoder>
+  </appender>
+  <root level="WARN"><appender-ref ref="STDERR"/></root>
+  <logger name="com.provenmap.kin" level="INFO"/>
+</configuration>

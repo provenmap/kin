@@ -20,9 +20,134 @@ A workflow gives it work through a `task` node:
  "retry": {"maxAttempts": 3, "backoff": "PT1S"}, "next": "done"}
 ```
 
-## Connect a real fleet
+There are three ways to reach real robots:
 
-Write two small parts:
+| Your robots | Use |
+| --- | --- |
+| Run your own software (ROS 2 or not) | [`kin-robot-gateway`](#connect-robots-over-grpc) on the server and a [client library](./robot-clients.mdx) on the robot |
+| AGVs behind a VDA 5050 MQTT broker | [`kin-vda5050`](./vda5050.mdx) |
+| Anything else | [Your own `FleetConnector`](#connect-a-fleet-another-way) |
+
+## Connect robots over gRPC
+
+Add `kin-robot-gateway`. Robots open one gRPC stream to it, and it reaches them as a `FleetConnector`:
+
+```java file="src/test/java/guides/RobotGatewayGuideTest.java#gateway"
+```
+
+The gateway opens no port. Add its service to your own gRPC server, with TLS, because the token travels in metadata:
+
+```java file="src/test/java/guides/RobotGatewayGuideTest.java#serve"
+```
+
+Create the gateway and register the same fleets on every node. A robot can connect to any node.
+
+- No robot is listed in code. A robot is enrolled when it first connects with a token the `RobotAuthenticator` accepts. `RobotAuthenticator.tokens(map)` holds one token per robot id; implement the interface to check tokens elsewhere.
+- `GatewayFleets.json(name)` keeps each robot's state as one JSON object, and a report's fields replace the same fields of the state. Pass your own `RobotType` to `gateway.connector(type)` for typed state.
+- A robot that sends nothing for three heartbeat intervals (5 seconds each unless you call `heartbeatInterval`) goes offline.
+
+On the robot, use the [Python or Rust client library](./robot-clients.mdx). It connects, reconnects, keeps results on disk until the server has recorded them, and runs a task once.
+
+### What the robot sends and gets
+
+The contract is `kin/robot/v1/robot_link.proto`, in `kin-robot-gateway`. The client libraries are generated from it; for another language, generate a gRPC client from the proto and follow `clients/README.md` in the repository. The token goes in the `authorization` metadata as `Bearer <token>`.
+
+| The robot sends | When |
+| --- | --- |
+| `Hello` | First: its id, fleet, capabilities and location, the tasks it holds, and whether it is paused. It then waits for `Welcome` |
+| `Report` | Its state as JSON, as often as it likes. Not journaled |
+| `CommandAck` | For each `Command`, with the command's idempotency key. A command seen again is acknowledged again and not acted on again |
+| `TaskUpdate` | `PROGRESS`, `MILESTONE`, `DONE`, `FAILED` or `FAULT` for a task, with an update id of its choosing. Sent again until `UpdateAck` arrives |
+| `Heartbeat` | When it has nothing else to send |
+
+| The server sends | Meaning |
+| --- | --- |
+| `Welcome` | The heartbeat interval |
+| `Command` | `ASSIGN`, `CANCEL`, `PAUSE` or `RESUME`, with the task id, the idempotency key, the capability and the task's input as JSON |
+| `UpdateAck` | The update is in the journal |
+
+A `DONE` update's `detail_json` becomes the step's result, under `data`: a workflow whose task node is `scan` reads it as `state.scan.data`.
+
+The stream ends with `UNAUTHENTICATED` for a refused token, `NOT_FOUND` for a fleet the server does not have, `PERMISSION_DENIED` for a retired robot, and `ABORTED` when the same robot connects a second time.
+
+### When a robot reconnects
+
+`Hello.held_task_ids` lists the tasks the robot is working on or has a final update for that the server has not acknowledged. The robot's entity compares that list with what it recorded:
+
+| The entity | The robot | What happens |
+| --- | --- | --- |
+| Sent a task | Does not list it | The same `ASSIGN` is sent again, with the same idempotency key, until the robot acknowledges it |
+| Holds no such task, or has closed it | Lists it | `CANCEL` is sent for it; the robot stops it and drops any update it kept |
+| Has the robot paused | Any | `PAUSE` is sent again |
+| Has no pause | Says `paused` | `RESUME` is sent |
+
+A result that finished while the link was down is sent by the robot after it reconnects, and recorded then.
+
+## Milestones
+
+`PROGRESS` shows as activity and is not recorded. `MILESTONE` is for a stage worth keeping, such as "at the rack": the robot's entity journals it, and the last 20 of a task reach the workflow in the step's result.
+
+```json
+{"decision": "COMPLETE", "by": "robot:amr-12", "data": {"temperature": 39},
+ "milestones": [{"at": "2026-12-31T09:14:02Z", "detail": {"stage": "at-rack"}}]}
+```
+
+`runtime.robots().view(id).milestones()` has them while the task runs. A milestone sent again with the same update id is recorded once.
+
+## Wait for a free robot
+
+Without `waitForFree`, a task that no robot can take now goes to the role inbox. With it, the task waits and is offered again every `kin.task-wait-interval` (2 seconds) until the node's `timeout`:
+
+```json file="src/test/java/guides/RobotFleetGuideTest.java#wait"
+```
+
+`waitForFree` works the same for people and agents. A task that is waiting is not recorded as assigned to anyone, and shows as `TaskWaiting` in the activity stream.
+
+## Pause and resume a robot
+
+```java file="src/test/java/guides/RobotFleetGuideTest.java#pause"
+```
+
+```java file="src/test/java/guides/RobotFleetGuideTest.java#resume"
+```
+
+A paused robot is not chosen for new tasks and is sent `PAUSE`, so it holds the task it has. The pause is journaled: a robot that is offline gets the command when it connects. The task stays with the robot, and the step keeps its `timeout`. With `kin-governance`, `pauseRobot` and `resumeRobot` in the console do the same and record who did it.
+
+What "hold" means is the robot's business: the client library calls your pause callback. Emergency stop stays on the robot.
+
+## Test with a scripted robot
+
+`kin-robot-testkit` has `TestRobot`, which speaks the real protocol, and `InProcessGateway`, which serves a gateway inside the test with no port:
+
+```java file="src/test/java/guides/RobotFleetGuideTest.java#testkit"
+```
+
+Without a handler the test plays the robot by hand:
+
+```java file="src/test/java/guides/RobotFleetGuideTest.java#scripted"
+```
+
+`TestRobot` can also drop its link, stop its heartbeats, stop acknowledging commands, and connect again saying which tasks it holds.
+
+To try a real robot or client library against a runtime, start the development server. It keeps its journal in memory, serves plain text on a port, and takes commands on standard input (`task <capability> <input JSON>`, `pause <robot>`, `robots`):
+
+```sh
+./gradlew :kin-robot-testkit:installDist
+kin/robot-testkit/build/install/kin-robot-dev-server/bin/kin-robot-dev-server --port 7443
+```
+
+## Add and retire robots while running
+
+```java
+runtime.robots().enrol("amr", new RobotInfo("amr-13", List.of(Capability.of("inspect-rack")), "hall-1"));
+runtime.robots().retire("amr-12");
+```
+
+`enrol` takes the name of a `RobotType` registered with `fleet(...)`. The gateway calls it for each robot that connects. `retire` takes the robot out of the directory; a task it holds fails with `ROBOT_UNAVAILABLE` so that `retry` gives it to another robot, and the robot is sent a cancel. A retired robot that connects to the gateway is refused until you enrol it again.
+
+## Connect a fleet another way
+
+For a fleet manager or another protocol, write two small parts:
 
 | Part | You supply |
 | --- | --- |
@@ -34,6 +159,10 @@ Write two small parts:
 - Commands carry an idempotency key, the same each time one is sent again. Your fleet system must act on it once.
 - Reports may arrive late or twice. Task updates already recorded are ignored.
 - Position and battery reports update the current state and are not written to the journal.
+- A task update can come inside a report (`RobotType.taskUpdate`) or on its own through `Listener.onTaskUpdate`, whose stage completes once the update is recorded.
+- Call `Listener.onConnected(robotId, heldTaskIds, paused)` in place of `onConnection(robotId, true)` when the robot can say which tasks it holds; the entity then does the [reconnect merge](#when-a-robot-reconnects).
+- `RobotCommand.Kind` is `ASSIGN`, `CANCEL`, `PAUSE` or `RESUME`. A connector that cannot pause a robot completes the send and does nothing.
+- Return a duration from `FleetConnector.silenceLimit()`, or set `kin.robot-silence-limit`, to take a robot offline when it sends nothing for that long. Call `Listener.onHeartbeat` when a robot is there but has nothing to report. The check is off by default.
 
 ## When things go wrong
 
@@ -42,4 +171,9 @@ Write two small parts:
 | The robot reports `FAULT` | The step fails with `ROBOT_FAULT`, and `retry` gives it to another robot |
 | The robot reports `FAILED` | The step fails for good with `ROBOT_FAILED` |
 | The robot is offline | The command waits for `robot-offline-queue-limit`, 30 seconds by default, then fails with `ROBOT_OFFLINE` |
-| Every robot is busy | The task goes to the role inbox named after the capability. It does not queue for the next free robot |
+| The command does not reach a robot that counts as online | It is sent again every `robot-send-retry-interval`, 2 seconds by default, with the same idempotency key. After `robot-offline-queue-limit` the step fails with `ROBOT_OFFLINE` |
+| The robot sends nothing for the silence limit | It goes offline and gets no new task until it is heard from again |
+| The robot is retired while it holds a task | The step fails with `ROBOT_UNAVAILABLE`, and `retry` gives it to another robot |
+| The robot restarts and loses its task | When it reconnects without the task, the task is sent again with the same idempotency key |
+| The robot is paused | It gets no new task. A task it holds stays with it until it finishes or the step's `timeout` |
+| Every robot is busy | With `waitForFree` the task waits for one. Without it the task goes to the role inbox named after the capability |

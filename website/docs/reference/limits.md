@@ -23,7 +23,18 @@ What the library does not do today, and where it behaves in a way you might not 
 
 ## Participants
 
-- When every robot with a capability is busy, the task goes to a role inbox. It does not wait for the next free robot.
+- When every robot with a capability is busy, the task goes to a role inbox unless the node sets `assignTo.waitForFree`. A waiting task asks again every `kin.task-wait-interval`; it is not told when a robot becomes free.
+- A robot that was chosen and then turned the task down (busy, paused or unable to take it) is not offered that task again, also with `waitForFree`.
+- A robot holds one task at a time.
+- The robot client libraries are for Python and Rust. Neither is on a package index; install them from the repository's `clients` directory.
+- TLS in the robot client libraries is not covered by a test.
+- The ROS 2 adapter in the Python client is tested with stand-ins for `rclpy`. It has not been run against ROS 2 or Nav2.
+- Retiring a robot does not end its open gateway stream. The robot is refused at its next connect.
+- A pause does not stop the step's `timeout`. A paused robot's task fails with `TIMEOUT` if the pause outlasts it.
+- A robot's entity keeps the last 20 milestones of a task. A connector that gives a milestone no update id has a milestone equal to the one before it taken as a repeat.
+- `kin-vda5050` speaks VDA 5050 version 2 and lists its AGVs in code. It sends one order per task with `orderUpdateId` 0: no order updates, no horizon, no `factsheet` or `visualization` topics.
+- With `kin-vda5050`, an order counts as sent when the AGV's state shows its `orderId`. `headerId` starts again from 1 when the application restarts.
+- The silence check runs inside the robot's entity. If the node that ran the entity stops, the robot is shown as it was until the entity next receives a message.
 - Presence is not recorded, and a person with no presence set can be given work.
 - Counts of open tasks are approximate after a full cluster restart.
 - Only people can be given a task by `reassign`. Retry the step to move work from an agent or robot.

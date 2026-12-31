@@ -80,7 +80,8 @@
           "properties": {
             "capability": { "type": "string" },
             "kinds": { "type": "array", "items": { "enum": ["person", "agent", "robot"] } },
-            "when": { "$ref": "#/$defs/expression" }
+            "when": { "$ref": "#/$defs/expression" },
+            "waitForFree": { "type": "boolean", "description": "Wait for a participant who can take the task instead of opening it in the role inbox." }
           }
         },
         "goal": { "type": "string", "description": "Plan nodes: what the plan must achieve." },

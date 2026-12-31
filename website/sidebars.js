@@ -11,7 +11,7 @@ export default {
     {type: 'category', label: 'Guides', collapsed: false, items: [
       'guides/tools-and-approvals', 'guides/model-providers', 'guides/budgets-and-memory', 'guides/agents-calling-agents',
       'guides/skills-profiles-hooks', 'guides/people-and-tasks', 'guides/plan-nodes', 'guides/triggers-and-events',
-      'guides/robots', 'guides/mcp', 'guides/grpc', 'guides/testing']},
+      'guides/robots', 'guides/robot-clients', 'guides/vda5050', 'guides/mcp', 'guides/grpc', 'guides/testing']},
     {type: 'category', label: 'Operate', collapsed: false, items: [
       'operate/postgres', 'operate/clustering', 'operate/dev-viewer', 'operate/governance', 'operate/console',
       'operate/edit-workflows', 'operate/observability']},

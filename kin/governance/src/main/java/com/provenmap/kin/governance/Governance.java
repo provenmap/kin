@@ -280,12 +280,25 @@ public final class Governance {
 
     public CompletionStage<Outcome> pauseRobot(Principal who, String robotId, String reason) {
         return switchInPolicy(who, ControlAction.PAUSE_ROBOT, Target.robot(robotId), reason,
-                new PolicyChange.PauseRobot(robotId, true), "Robot " + robotId + " gets no new tasks");
+                new PolicyChange.PauseRobot(robotId, true), "Robot " + robotId + " gets no new tasks")
+                .thenCompose(o -> tellRobot(o, robotId, true));
     }
 
     public CompletionStage<Outcome> resumeRobot(Principal who, String robotId, String reason) {
         return switchInPolicy(who, ControlAction.RESUME_ROBOT, Target.robot(robotId), reason,
-                new PolicyChange.PauseRobot(robotId, false), "Robot " + robotId + " takes tasks again");
+                new PolicyChange.PauseRobot(robotId, false), "Robot " + robotId + " takes tasks again")
+                .thenCompose(o -> tellRobot(o, robotId, false));
+    }
+
+    /**
+     * After the policy change is accepted, has the robot's entity send PAUSE or RESUME to the robot. The policy
+     * already keeps new tasks away; if the entity cannot be reached the outcome says so.
+     */
+    private CompletionStage<Outcome> tellRobot(Outcome o, String robotId, boolean pause) {
+        if (!o.done()) return CompletableFuture.completedFuture(o);
+        CompletionStage<Void> told = pause ? runtime.robots().pause(robotId) : runtime.robots().resume(robotId);
+        return told.handle((ok, err) -> err == null ? o
+                : new Outcome(true, o.message() + "; the robot's entity could not be told: " + err.getMessage(), o.after()));
     }
 
     private CompletionStage<Outcome> switchInPolicy(Principal who, ControlAction action, Target target, String reason,

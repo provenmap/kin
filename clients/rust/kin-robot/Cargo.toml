@@ -1,0 +1,26 @@
+[package]
+name = "kin-robot"
+version = "0.1.0"
+edition = "2021"
+description = "Robot client library for a Kin runtime's RobotGateway (the RobotLink protocol)"
+publish = false
+
+[lib]
+name = "kin_robot"
+
+[dependencies]
+log = "0.4"
+prost = "0.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
+tokio-stream = "0.1"
+tonic = { version = "0.14", default-features = false, features = ["channel", "codegen", "tls-ring", "tls-webpki-roots"] }
+tonic-prost = "0.14"
+
+[build-dependencies]
+protoc-bin-vendored = "3"
+tonic-prost-build = "0.14"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "signal"] }

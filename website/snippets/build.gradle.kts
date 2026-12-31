@@ -10,6 +10,9 @@ dependencies {
     implementation(project(":kin-langchain4j"))
     implementation(project(":kin-mcp"))
     implementation(project(":kin-grpc"))
+    implementation(project(":kin-robot-gateway"))
+    implementation(project(":kin-robot-testkit"))
+    implementation(project(":kin-vda5050"))
     implementation(project(":kin-viewer"))
     implementation(project(":kin-governance"))
     implementation(project(":kin-console"))
@@ -28,6 +31,7 @@ dependencies {
     testImplementation(libs.assertj)
     testImplementation(libs.pekko.actor.testkit.typed)
     testImplementation(libs.pekko.persistence.testkit)
+    testImplementation(libs.grpc.inprocess)
 }
 
 application {

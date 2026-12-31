@@ -65,14 +65,14 @@ class SerializationTest {
 
     @Test
     void aRobotThatNeverReportedHasNoTelemetryAfterRecovery() {
-        var state = new RobotEntity.State(null, null, true, null, List.of());
+        var state = new RobotEntity.State(null, null, true, null, List.of(), null, false, 0);
         RobotEntity.State back = roundTrip(state);
         assertThat(back.telemetry()).isNull();
     }
 
     @Test
     void aRobotResultThatWasNullStaysNull() {
-        var done = new WorkflowCommand.RobotTaskFinished("s#1", 0, "r1", null, null, false);
+        var done = new WorkflowCommand.RobotTaskFinished("s#1", 0, "r1", null, null, false, null);
         JsonNode result = roundTrip(done).result();
         assertThat(result).isNull();
     }

@@ -13,3 +13,9 @@ node_modules/
 /website/.docusaurus/
 /website/static/api/
 /website/snippets/data/
+/clients/python/.venv/
+/clients/python/**/__pycache__/
+/clients/python/*.egg-info/
+/clients/python/dist/
+/clients/python/.pytest_cache/
+/clients/rust/**/target/

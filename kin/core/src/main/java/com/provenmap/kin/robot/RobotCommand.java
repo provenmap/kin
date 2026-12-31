@@ -10,5 +10,9 @@ import com.provenmap.kin.internal.JsonSerializable;
 public record RobotCommand(Kind kind, String robotId, String taskId, String idempotencyKey, String capability,
                            JsonNode input) implements JsonSerializable {
 
-    public enum Kind { ASSIGN, CANCEL, PAUSE }
+    /**
+     * {@code PAUSE} asks the robot to hold its work and {@code RESUME} to go on; for both, {@code taskId} is the
+     * task the robot holds, or null. {@code CANCEL} also tells a robot to forget a task the runtime has closed.
+     */
+    public enum Kind { ASSIGN, CANCEL, PAUSE, RESUME }
 }
