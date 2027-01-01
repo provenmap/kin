@@ -4,6 +4,10 @@
 
 A Java 21 library that runs LLM agents and workflows. Every model call, tool call and workflow step is recorded in your Postgres before the next one starts, so work carries on after a crash and every decision can be replayed. It runs inside your application; there is no separate workflow server.
 
+[Watch the three-minute film](https://youtu.be/WxX0PfjL95c): an agent, a workflow, a restart and a replay.
+
+The name: a workflow can give work to an AI agent, a robot or a person, and the library treats all three as [participants](website/docs/concepts/participants.md). Kin, as in blood relatives: different, but family. We think more work will be shared this way as AI agents and robots take on more of it. [Why it is called Kin](website/docs/concepts/why-kin.md) has the longer version.
+
 Add the library, point it at Postgres and run an agent:
 
 ```java

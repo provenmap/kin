@@ -21,6 +21,24 @@ flowchart TB
   flows --> db
 ```
 
+{/*
+  PLACEHOLDER: the public ProvenMap board of Kin's architecture.
+  It shows nothing until this comment is removed. When the board is published:
+  1. Replace BOARD-EMBED-URL with the board's public embed address.
+  2. Remove the comment marks above and below.
+  3. Run `npm run build`.
+
+The same architecture as a ProvenMap board, built from this repository's source. Open a box to see what it is and what it depends on:
+
+<iframe
+  src="BOARD-EMBED-URL"
+  title="Kin architecture on ProvenMap"
+  style={{width: '100%', height: '640px', border: 0, borderRadius: '8px'}}
+  loading="lazy"
+  allowFullScreen
+/>
+*/}
+
 ## The pieces
 
 | Piece | What it is | One entity per |

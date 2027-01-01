@@ -11,6 +11,19 @@ Kin is a Java 21 library that runs LLM agents and workflows. Every model call, t
 
 It runs inside your application's JVM and keeps its state in your own Postgres. There is no separate workflow server to run, and you write no Pekko code: add the library, point it at Postgres and run an agent. Underneath, agents and workflows are event-sourced, sharded [Apache Pekko](https://pekko.apache.org/) entities.
 
+The three-minute film shows an agent, a workflow, a restart and a replay:
+
+<iframe
+  src="https://www.youtube-nocookie.com/embed/WxX0PfjL95c"
+  title="Kin: durable agents for Java, built on Apache Pekko"
+  style={{width: '100%', aspectRatio: '16 / 9', border: 0, borderRadius: '8px'}}
+  loading="lazy"
+  allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+  allowFullScreen
+/>
+
+The name: a workflow can give work to an AI agent, a robot or a person, and the library treats all three as [participants](concepts/participants.md). Kin, as in blood relatives: different, but family. We think more work will be shared this way as AI agents and robots take on more of it. [Why it is called Kin](concepts/why-kin.md) has the longer version.
+
 ```java file="src/test/java/guides/AgentGuideTest.java#refund-agent"
 ```
 

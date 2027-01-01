@@ -7,7 +7,7 @@ export default {
       'get-started/spring-boot', 'get-started/already-using-pekko']},
     {type: 'category', label: 'Concepts', collapsed: false, items: [
       'concepts/how-it-works', 'concepts/agents-and-sessions', 'concepts/workflows', 'concepts/participants',
-      'concepts/durability', 'concepts/replay', 'concepts/personal-data']},
+      'concepts/durability', 'concepts/replay', 'concepts/personal-data', 'concepts/why-kin']},
     {type: 'category', label: 'Guides', collapsed: false, items: [
       'guides/tools-and-approvals', 'guides/model-providers', 'guides/budgets-and-memory', 'guides/agents-calling-agents',
       'guides/skills-profiles-hooks', 'guides/people-and-tasks', 'guides/plan-nodes', 'guides/triggers-and-events',

@@ -42,3 +42,5 @@ A participant is `AVAILABLE`, `BUSY`, `AWAY` or `OFFLINE`. Your application sets
 Events name people by id only, such as `person:asha`. Display names stay in your own directory.
 
 Guides: [People and tasks](../guides/people-and-tasks.mdx) and [Robots](../guides/robots.mdx).
+
+Treating the three as one kind is where the library's name comes from: [Why it is called Kin](why-kin.md).
