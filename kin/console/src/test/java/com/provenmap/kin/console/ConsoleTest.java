@@ -666,6 +666,46 @@ class ConsoleTest {
     }
 
     @Test
+    void theLiveFeedSaysWhichPagesChangedAndNamesNothing() throws Exception {
+        assertThat(new User().get("api/v1/stream").statusCode()).isEqualTo(401);
+        User rae = new User().signIn("rae", "pw-r");
+        HttpResponse<java.io.InputStream> feed = rae.http.sendAsync(HttpRequest.newBuilder(URI.create(base + "api/v1/stream")).build(),
+                HttpResponse.BodyHandlers.ofInputStream()).get(10, TimeUnit.SECONDS);
+        assertThat(feed.statusCode()).isEqualTo(200);
+        List<String> events = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Thread reader = Thread.ofVirtual().start(() -> {
+            try (var in = new java.io.BufferedReader(new java.io.InputStreamReader(feed.body(), StandardCharsets.UTF_8))) {
+                for (String line; (line = in.readLine()) != null; ) {
+                    if (line.startsWith("data:") && line.length() > 5) events.add(line.substring(5));
+                }
+            } catch (java.io.IOException e) {
+                // The test closed the feed.
+            }
+        });
+        try {
+            var activity = runtime.services().activity;
+            waitUntil(() -> {
+                // Again each time: the feed may not be listening yet when its response starts.
+                activity.publish("workflow", "secret-order-7", "WorkflowStarted", Json.object().put("workflowId", "secret-flow"));
+                activity.publish("workflow", "secret-order-7", "WorkflowCancelled", Json.object());
+                activity.publish("session", "another|secret-customer-7", "TurnCompleted", Json.object());
+                activity.publish("participant", "person:secret-7", "PresenceChanged", Json.object());
+                String all = String.join("", events);
+                return all.contains("\"workflows\"") && all.contains("\"agents\"") && all.contains("\"participants\"");
+            });
+            for (String event : events) {
+                for (JsonNode change : Json.parse(event)) {
+                    assertThat(change.properties()).extracting(Map.Entry::getKey).as(event).containsExactly("topic");
+                }
+            }
+            assertThat(String.join("", events)).doesNotContain("secret").doesNotContain("another");
+        } finally {
+            feed.body().close();
+            reader.join(5_000);
+        }
+    }
+
+    @Test
     void aChangeThatGivesMoreRoomWaitsForASecondPersonAndAChangeCanBeScheduled() throws Exception {
         User pia = new User().signIn("pia", "pw-p");
         User pat = new User().signIn("pat", "pw-t");

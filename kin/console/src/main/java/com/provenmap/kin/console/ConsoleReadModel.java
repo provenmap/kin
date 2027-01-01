@@ -89,7 +89,7 @@ final class ConsoleReadModel {
         }
     }
 
-    /** A change the console's pages may want to show: which list, and which item. */
+    /** A change, for this node's own listeners: which list, and which item. Only the topic goes to the pages. */
     record Change(String topic, String id, String kind) {}
 
     private final Kin runtime;
