@@ -133,6 +133,7 @@ class GovernanceTest {
         b.agent(def("auto").tool("refund").tool("lookup").tool("wipe", ApprovalRule.always("ops")).build());
         b.agent(def("switchy").tool("refund").tool("lookup").build());
         b.agent(def("budgeted").build());
+        b.agent(def("auto-review").build());
         b.agent(AgentDefinition.builder("modeled", "1").systemPrompt("m", "1", "You are modeled.").model("blocked-m", "fb-m").build());
         b.agent(def("nofb").build());
         b.agent(def("skilled-gov").skill("limits").build());
@@ -144,6 +145,10 @@ class GovernanceTest {
         gov = Governance.of(runtime);
         assertThat(await(runtime.workflows().publish(Json.parse("""
                 {"schemaVersion":"1","id":"gov-wait","start":"wait","nodes":[
+                  {"id":"wait","type":"event","event":"gov-never","correlation":"instance.id","next":"done"},
+                  {"id":"done","type":"end"}]}"""), "test")).published()).isTrue();
+        assertThat(await(runtime.workflows().publish(Json.parse("""
+                {"schemaVersion":"1","id":"gov-wait-long","start":"wait","nodes":[
                   {"id":"wait","type":"event","event":"gov-never","correlation":"instance.id","next":"done"},
                   {"id":"done","type":"end"}]}"""), "test")).published()).isTrue();
         assertThat(await(runtime.workflows().publish(Json.parse("""
@@ -449,6 +454,84 @@ class GovernanceTest {
         Principal p9 = Principal.of("p-9", RoleGrant.of(ConsoleRole.APPROVER));
         assertThat(await(gov.decide(p9, taskId, Decision.Kind.APPROVE, null, null)).done()).isTrue();
         assertThat(await(f).text()).isEqualTo("paid");
+    }
+
+    /** The targets of the audit entries {@code who} can see, among those written with {@code reason}. */
+    static List<String> auditTargets(Principal who, String reason) {
+        return await(gov.audit(who, AuditQuery.lastDays(1).text(reason))).stream().map(AuditEntry::target).toList();
+    }
+
+    @Test
+    void anAgentScopeShowsTheAuditEntriesOfThatAgentAndNoOther() {
+        Principal scoped = Principal.of("eve", RoleGrant.of(ConsoleRole.VIEWER, Scope.agent("auto")));
+        String why = "audit-scope-agent";
+        await(gov.pauseAgent(OPERATOR, "auto", why));
+        await(gov.resumeAgent(OPERATOR, "auto", why));
+        await(gov.pauseSession(OPERATOR, "auto", "s-1", why));
+        // Another agent whose name contains this one's, and targets of other kinds with the name in their id.
+        await(gov.pauseAgent(OPERATOR, "auto-review", why));
+        await(gov.resumeAgent(OPERATOR, "auto-review", why));
+        await(gov.pauseSession(OPERATOR, "auto-review", "s-1", why));
+        await(gov.pauseSession(OPERATOR, "switchy", "auto", why));
+        await(gov.pauseRobot(OPERATOR, "auto", why));
+        await(gov.resumeRobot(OPERATOR, "auto", why));
+        waitUntil(Duration.ofSeconds(5), () -> auditTargets(ADMIN, why).size() == 9);
+
+        assertThat(auditTargets(scoped, why)).containsExactlyInAnyOrder("auto", "auto", "auto/s-1");
+    }
+
+    @Test
+    void anEntryRecordedWithoutItsScopeIsShownOnlyWhenItsTargetNamesIt() {
+        String why = "audit-scope-old";
+        int n = 0;
+        for (String[] t : List.of(new String[] {"agent", "auto"}, new String[] {"agent", "auto-review"},
+                new String[] {"session", "auto/s-9"}, new String[] {"session", "auto-review/s-9"},
+                new String[] {"workflow", "gov-wait"}, new String[] {"workflow", "gov-wait-long"},
+                new String[] {"instance", "gov-wait"}, new String[] {"task", "auto"})) {
+            await(gov.auditLog().record(new AuditEntry("old-" + n++, java.time.Instant.now(), "ola", "X", t[0], t[1], why,
+                    null, null, "DONE", null)));
+        }
+        assertThat(auditTargets(ADMIN, why)).hasSize(8);
+        assertThat(auditTargets(Principal.of("eve", RoleGrant.of(ConsoleRole.VIEWER, Scope.agent("auto"))), why))
+                .containsExactlyInAnyOrder("auto", "auto/s-9");
+        assertThat(await(gov.audit(Principal.of("wes", RoleGrant.of(ConsoleRole.VIEWER, Scope.workflow("gov-wait"))),
+                AuditQuery.lastDays(1).text(why)))).extracting(AuditEntry::targetKind).containsExactly("workflow");
+    }
+
+    @Test
+    void aWorkflowScopeShowsTheAuditEntriesOfItsInstancesAndNoOther() {
+        Principal scoped = Principal.of("wes", RoleGrant.of(ConsoleRole.VIEWER, Scope.workflow("gov-wait")));
+        String why = "audit-scope-workflow";
+        var opts = com.provenmap.kin.workflow.StartOptions.defaults();
+        // Instance ids say nothing about the workflow, so the entry has to carry it.
+        await(runtime.workflows().start("gov-wait", "as-1", Json.object(), opts));
+        await(runtime.workflows().start("gov-wait-long", "as-2", Json.object(), opts));
+        await(runtime.workflows().start("gov-wait-long", "gov-wait", Json.object(), opts));
+        for (String id : List.of("as-1", "as-2", "gov-wait")) await(gov.cancelWorkflow(OPERATOR, id, why));
+        waitUntil(Duration.ofSeconds(5), () -> auditTargets(ADMIN, why).size() == 3);
+
+        assertThat(auditTargets(scoped, why)).containsExactly("as-1");
+    }
+
+    @Test
+    void aRoleScopeShowsTheAuditEntriesOfItsTasksUpToItsAmount() {
+        script("payer", r -> hasToolResult(r, "refund") ? reply(r, "paid") : callTool(r, "", "refund",
+                Map.of("amount", Integer.parseInt(lastUserText(r)))));
+        String why = "audit-scope-role";
+        for (String amount : List.of("80", "500")) {
+            CompletionStage<TurnResult> f = runtime.agents().ask("payer", "aud-" + amount, amount);
+            waitUntil(Duration.ofSeconds(5), () -> await(runtime.tasks().pending("finance")).stream()
+                    .anyMatch(t -> t.task().source().contains("aud-" + amount)));
+            String taskId = await(runtime.tasks().pending("finance")).stream()
+                    .filter(t -> t.task().source().contains("aud-" + amount)).findFirst().orElseThrow().task().taskId();
+            await(gov.decide(ADMIN, taskId, Decision.Kind.REJECT, why, null));
+            await(f);
+        }
+        waitUntil(Duration.ofSeconds(5), () -> auditTargets(ADMIN, why).size() == 2);
+
+        assertThat(auditTargets(SMALL_APPROVER, why)).singleElement().asString().contains("aud-80");
+        assertThat(auditTargets(Principal.of("fin", RoleGrant.of(ConsoleRole.APPROVER, Scope.role("finance"))), why)).hasSize(2);
+        assertThat(auditTargets(Principal.of("oli", RoleGrant.of(ConsoleRole.APPROVER, Scope.role("fin"))), why)).isEmpty();
     }
 
     // ------------------------------------------------------------------------------------------------
