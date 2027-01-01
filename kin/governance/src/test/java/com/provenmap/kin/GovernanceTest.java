@@ -499,6 +499,52 @@ class GovernanceTest {
     }
 
     @Test
+    void theLimitCountsTheEntriesAScopedReaderMaySee() {
+        String why = "audit-limit";
+        java.time.Instant t = java.time.Instant.now().minusSeconds(60);
+        // Three for this agent, then five newer ones for another.
+        for (int i = 0; i < 8; i++) {
+            await(gov.auditLog().record(new AuditEntry("limit-" + i, t.plusSeconds(i), "ola", "PAUSE_AGENT", "agent",
+                    i < 3 ? "auto" : "switchy", why, null, null, "DONE", null)));
+        }
+        AuditQuery two = new AuditQuery(t.minusSeconds(1), null, null, null, null, null, why, 2);
+        Principal scoped = Principal.of("eve", RoleGrant.of(ConsoleRole.VIEWER, Scope.agent("auto")));
+        assertThat(await(gov.audit(scoped, two))).extracting(AuditEntry::id).containsExactly("limit-2", "limit-1");
+        assertThat(audit(two)).extracting(AuditEntry::id).containsExactly("limit-7", "limit-6");
+    }
+
+    @Test
+    void aScopedPolicyAdminSeesWithdrawsAndReviewsProposalsForTheirAgent() {
+        Principal pia = Principal.of("pia", RoleGrant.of(ConsoleRole.POLICY_ADMIN, Scope.agent("auto-review")));
+        Principal pam = Principal.of("pam", RoleGrant.of(ConsoleRole.POLICY_ADMIN, Scope.agent("auto-review")));
+        List<PolicyChange> raise = List.of(new PolicyChange.SetLimits("auto-review", Json.object().put("n", 1)));
+        String first = await(gov.proposePolicy(pia, raise, -1, "first", null, true)).after().path("id").asText();
+        String second = await(gov.proposePolicy(pia, raise, -1, "second", null, true)).after().path("id").asText();
+        String other = await(gov.proposePolicy(ADMIN, List.of(new PolicyChange.SetLimits("switchy",
+                Json.object().put("n", 1))), -1, "other", null, true)).after().path("id").asText();
+        String all = await(gov.proposePolicy(ADMIN, List.of(new PolicyChange.SetLimits("*",
+                Json.object().put("n", 1))), -1, "all", null, true)).after().path("id").asText();
+
+        assertThat(await(gov.proposals(pia))).extracting(p -> p.id()).contains(first, second).doesNotContain(other, all);
+        assertThat(await(gov.proposals(ADMIN))).extracting(p -> p.id()).contains(first, second, other, all);
+        assertThat(await(gov.proposals(AUTO_ADMIN))).extracting(p -> p.id()).doesNotContain(first, second, other, all);
+
+        assertThat(await(gov.withdrawProposal(pia, first, null)).done()).isTrue();
+        // Still nobody reviews their own, and another agent's admin can do nothing with it.
+        assertThat(await(gov.reviewProposal(pia, second, true, null)).done()).isFalse();
+        assertThat(notAllowed(gov.reviewProposal(AUTO_ADMIN, second, true, null)).forbidden).isTrue();
+        assertThat(notAllowed(gov.withdrawProposal(AUTO_ADMIN, second, "not mine")).forbidden).isTrue();
+        assertThat(notAllowed(gov.reviewProposal(pia, other, true, null)).forbidden).isTrue();
+        assertThat(notAllowed(gov.reviewProposal(pia, all, true, null)).forbidden).isTrue();
+        assertThat(await(gov.reviewProposal(pam, second, true, "fine")).done()).isTrue();
+        assertThat(gov.policyInForce().limitsOf("auto-review").path("n").asInt()).isEqualTo(1);
+
+        await(gov.withdrawProposal(ADMIN, other, "test over"));
+        await(gov.withdrawProposal(ADMIN, all, "test over"));
+        change(new PolicyChange.SetLimits("auto-review", null));
+    }
+
+    @Test
     void aScopedReaderSeesOnlyTheirPartOfThePolicyInAPolicyChange() {
         Principal agentReader = Principal.of("eve", RoleGrant.of(ConsoleRole.VIEWER, Scope.agent("auto-review")));
         Principal flowReader = Principal.of("wes", RoleGrant.of(ConsoleRole.VIEWER, Scope.workflow("gov-wait")));

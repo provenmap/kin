@@ -69,11 +69,12 @@ class ConsoleMcpTest {
     static final Principal OTTO = Principal.of("otto", RoleGrant.of(ConsoleRole.OPERATOR, Scope.agent("packer")));
     static final Principal PIA = Principal.of("pia", RoleGrant.of(ConsoleRole.POLICY_ADMIN));
     static final Principal PAT = Principal.of("pat", RoleGrant.of(ConsoleRole.POLICY_ADMIN));
+    static final Principal RUE = Principal.of("rue", RoleGrant.of(ConsoleRole.POLICY_ADMIN, Scope.agent("refunder")));
     static final Principal FINN = Principal.of("finn", RoleGrant.of(ConsoleRole.APPROVER, Scope.role("finance").upTo("500")));
 
     // Test-only tokens; a real application checks signed tokens in its authorizer.
     static final ConsoleMcpAuthorizer AUTH = token -> {
-        for (Principal p : List.of(ANA, VIC, OLU, OTTO, PIA, PAT, FINN)) {
+        for (Principal p : List.of(ANA, VIC, OLU, OTTO, PIA, PAT, RUE, FINN)) {
             if ((p.id() + "-token").equals(token)) return Optional.of(p);
         }
         return Optional.empty();
@@ -272,6 +273,13 @@ class ConsoleMcpTest {
         assertThat(refused(pia, "withdraw_policy_proposal", Json.object().put("proposalId", pats)))
                 .contains("was made by pat");
         gov.withdrawProposal(PAT, pats, "done testing").toCompletableFuture().join();
+
+        // Rue administers only the refunder, which is enough to open it, propose a change to it and take that back.
+        McpClient rue = client(defaults, RUE);
+        assertThat(ok(rue, "get_agent", Json.object().put("agentType", "refunder")).path("type").asText()).isEqualTo("refunder");
+        String rues = ok(rue, "propose_policy_change", args).path("after").path("id").asText();
+        assertThat(ok(rue, "list_policy_proposals", Json.object()).toString()).contains(rues);
+        assertThat(ok(rue, "withdraw_policy_proposal", Json.object().put("proposalId", rues)).path("done").asBoolean()).isTrue();
         assertThat(gov.policyInForce().version()).isEqualTo(version);
     }
 

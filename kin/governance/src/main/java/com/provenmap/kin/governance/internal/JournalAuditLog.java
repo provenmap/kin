@@ -52,7 +52,7 @@ public final class JournalAuditLog implements AuditLog {
             asks.add(sharding.entityRefFor(AuditDayEntity.TYPE_KEY, id)
                     .<AuditDayEntity.Entries>ask(AuditDayEntity.Get::new, timeout).toCompletableFuture());
         }
-        int limit = q.limit() <= 0 ? 200 : q.limit();
+        int limit = q.limit() <= 0 ? AuditQuery.DEFAULT_LIMIT : q.limit();
         return CompletableFuture.allOf(asks.toArray(CompletableFuture[]::new)).thenApply(v -> {
             List<AuditEntry> out = new ArrayList<>();
             for (var f : asks) for (AuditEntry e : f.join().entries()) if (q.matches(e)) out.add(e);

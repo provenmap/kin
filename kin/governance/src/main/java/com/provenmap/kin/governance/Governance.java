@@ -109,8 +109,12 @@ public final class Governance {
      */
     public CompletionStage<List<AuditEntry>> audit(Principal who, AuditQuery query) {
         if (!who.has(ConsoleRole.VIEWER)) throw new NotAllowedException(who.id() + " has no console role", true);
-        return audit.search(query).thenApply(list -> list.stream()
+        int limit = query.limit() <= 0 ? AuditQuery.DEFAULT_LIMIT : query.limit();
+        // The log knows nothing of scopes, so a limit there would count entries this principal may not see.
+        boolean all = who.grants().stream().anyMatch(g -> g.scope().equals(Scope.all()));
+        return audit.search(all ? query : query.limit(Integer.MAX_VALUE)).thenApply(list -> list.stream()
                 .filter(e -> who.may(ControlAction.VIEW, e.scopeTarget()))
+                .limit(limit)
                 .map(e -> !ControlAction.CHANGE_POLICY.name().equals(e.action()) ? e
                         : e.withState(policySeenBy(who, e.before()), policySeenBy(who, e.after())))
                 .toList());
@@ -365,9 +369,7 @@ public final class Governance {
         }
         String invalid = invalid(changes);
         if (invalid != null) return CompletableFuture.completedFuture(Outcome.of(false, invalid));
-        // Every change passed its own scope check; the entry is recorded against the first change's target.
-        Target recorded = changes.stream().map(Governance::targetOf).distinct().count() == 1
-                ? targetOf(changes.get(0)) : Target.policy();
+        Target recorded = targetOf(changes);
         return act(who, ControlAction.CHANGE_POLICY, recorded, reason,
                 () -> CompletableFuture.completedFuture(policyJson()),
                 () -> changePolicyNow(changes, expectedVersion, who, reason).thenApply(r -> new Outcome(r.accepted(),
@@ -422,8 +424,7 @@ public final class Governance {
         }
         String invalid = invalid(changes);
         if (invalid != null) return CompletableFuture.completedFuture(Outcome.of(false, invalid));
-        Target recorded = changes.stream().map(Governance::targetOf).distinct().count() == 1
-                ? targetOf(changes.get(0)) : Target.policy();
+        Target recorded = targetOf(changes);
         String id = "p-" + UUID.randomUUID().toString().substring(0, 8);
         return act(who, ControlAction.CHANGE_POLICY, recorded, reason,
                 () -> CompletableFuture.completedFuture(policyJson()),
@@ -447,7 +448,7 @@ public final class Governance {
             if (!approve && (note == null || note.isBlank())) {
                 throw new NotAllowedException("Say why you reject it", false);
             }
-            return act(who, ControlAction.REVIEW_POLICY, Target.policy(), note,
+            return act(who, ControlAction.REVIEW_POLICY, targetOf(p.changes()), note,
                     () -> CompletableFuture.completedFuture(Json.toJson(p)),
                     () -> policyEntity().<PolicyEntity.ProposalReply>ask(r -> new PolicyEntity.Review(proposalId, who.id(),
                             approve, note, r), svc.askTimeout).thenApply(r -> new Outcome(r.accepted(), r.message(),
@@ -467,7 +468,7 @@ public final class Governance {
                 Target t = targetOf(c);
                 if (!who.may(ControlAction.CHANGE_POLICY, t)) return refuse(who, ControlAction.CHANGE_POLICY, t, reason);
             }
-            return act(who, ControlAction.REVIEW_POLICY, Target.policy(), reason == null ? "withdrawn" : reason,
+            return act(who, ControlAction.REVIEW_POLICY, targetOf(p.changes()), reason == null ? "withdrawn" : reason,
                     () -> CompletableFuture.completedFuture(Json.toJson(p)),
                     () -> policyEntity().<PolicyEntity.ProposalReply>ask(r -> new PolicyEntity.Withdraw(proposalId, who.id(),
                             reason, r), svc.askTimeout).thenApply(r -> new Outcome(r.accepted(), r.message(),
@@ -475,11 +476,15 @@ public final class Governance {
         });
     }
 
-    /** Open proposals and the most recent closed ones, newest first. */
+    /**
+     * Open proposals and the most recent closed ones, newest first. A scoped principal gets those about one agent or
+     * workflow in their scope.
+     */
     public CompletionStage<List<PolicyProposal>> proposals(Principal who) {
-        require(who, ControlAction.VIEW, Target.policy());
+        if (!who.has(ConsoleRole.VIEWER)) throw new NotAllowedException(who.id() + " has no console role", true);
         return policyEntity().<PolicyEntity.Proposals>ask(PolicyEntity.GetProposals::new, svc.askTimeout).thenApply(r -> {
             List<PolicyProposal> out = new ArrayList<>(r.proposals());
+            out.removeIf(p -> !who.may(ControlAction.VIEW, targetOf(p.changes())));
             java.util.Collections.reverse(out);
             return out;
         });
@@ -530,6 +535,12 @@ public final class Governance {
             }
         }
         return problems.isEmpty() ? null : String.join("; ", problems);
+    }
+
+    /** The one target all these changes are about, or the policy itself when they are about more than one. */
+    private static Target targetOf(List<PolicyChange> changes) {
+        List<Target> targets = changes.stream().map(Governance::targetOf).distinct().toList();
+        return targets.size() == 1 ? targets.get(0) : Target.policy();
     }
 
     private static Target targetOf(PolicyChange c) {

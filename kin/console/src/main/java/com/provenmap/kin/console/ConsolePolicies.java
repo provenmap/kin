@@ -240,7 +240,6 @@ final class ConsolePolicies extends AllDirectives {
     CompletionStage<JsonNode> agent(ConsoleApi.Caller c, String type) {
         Principal p = c.principal();
         if (!api.runtime.registry().types().contains(type)) throw new ConsoleApi.NotFound("No agent type " + type);
-        api.gov.policy(p); // the caller may view
         if (!api.gov.may(p, ControlAction.VIEW, Target.agent(type))) {
             throw new com.provenmap.kin.governance.NotAllowedException("You may not view agent " + type, true);
         }

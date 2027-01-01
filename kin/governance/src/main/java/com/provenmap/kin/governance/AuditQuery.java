@@ -5,13 +5,18 @@ import java.time.Instant;
 /**
  * What to look for in the audit log. Null fields match everything. {@code text} matches the reason, target and
  * detail, ignoring case. The range covers at most 92 days; newest entries come first.
+ *
+ * @param limit the most entries to return, {@link #DEFAULT_LIMIT} when zero or less. {@link Governance#audit} asks the
+ *              log for {@link Integer#MAX_VALUE} when the reader has a scope, and applies the limit after the scope
  */
 public record AuditQuery(Instant from, Instant to, String by, String action, String targetKind, String target,
                          String text, int limit) {
 
+    public static final int DEFAULT_LIMIT = 200;
+
     public static AuditQuery lastDays(int days) {
         Instant now = Instant.now();
-        return new AuditQuery(now.minus(java.time.Duration.ofDays(days)), now, null, null, null, null, null, 200);
+        return new AuditQuery(now.minus(java.time.Duration.ofDays(days)), now, null, null, null, null, null, DEFAULT_LIMIT);
     }
 
     public AuditQuery by(String who) {
@@ -28,6 +33,10 @@ public record AuditQuery(Instant from, Instant to, String by, String action, Str
 
     public AuditQuery text(String t) {
         return new AuditQuery(from, to, by, action, targetKind, target, t, limit);
+    }
+
+    public AuditQuery limit(int most) {
+        return new AuditQuery(from, to, by, action, targetKind, target, text, most);
     }
 
     public boolean matches(AuditEntry e) {

@@ -111,7 +111,9 @@ class ConsoleTest {
                         DevUser.of("vic", "pw-v", RoleGrant.of(ConsoleRole.VIEWER)),
                         DevUser.of("pia", "pw-p", RoleGrant.of(ConsoleRole.POLICY_ADMIN)),
                         DevUser.of("olu", "pw-o", RoleGrant.of(ConsoleRole.OPERATOR)),
-                        DevUser.of("pat", "pw-t", RoleGrant.of(ConsoleRole.POLICY_ADMIN))))
+                        DevUser.of("pat", "pw-t", RoleGrant.of(ConsoleRole.POLICY_ADMIN)),
+                        DevUser.of("rae", "pw-r", RoleGrant.of(ConsoleRole.VIEWER, Scope.agent("refunder"))),
+                        DevUser.of("nia", "pw-n", RoleGrant.of(ConsoleRole.VIEWER, Scope.agent("another")))))
                 .notifier(new Notifier() {
                     @Override
                     public void reviewRequested(Notice n) {
@@ -551,6 +553,28 @@ class ConsoleTest {
 
     static String autonomy() {
         return Governance.of(runtime).policyInForce().autonomyOf("refunder").name();
+    }
+
+    @Test
+    void aViewerScopedToAnAgentOpensThatAgentsPageAndNoOther() throws Exception {
+        Principal ana = Principal.of("ana", RoleGrant.of(ConsoleRole.ADMIN));
+        var hidden = new com.provenmap.kin.governance.PolicyChange.SetLimits("another", Json.object().put("hidden-limit", 1));
+        Governance.of(runtime).changePolicy(ana, List.of(hidden), -1, "test").toCompletableFuture().get(5, TimeUnit.SECONDS);
+        try {
+            User rae = new User().signIn("rae", "pw-r");
+            JsonNode page = rae.json("api/v1/agents/refunder");
+            assertThat(page.path("type").asText()).isEqualTo("refunder");
+            assertThat(page.path("policy").path("autonomy").asText()).isEqualTo("LIMITED");
+            assertThat(page.path("mayOperate").asBoolean()).isFalse();
+            assertThat(page.toString()).doesNotContain("hidden-limit");
+            // The whole policy stays closed to them, and the page to people without this agent in scope.
+            assertThat(rae.get("api/v1/policy").statusCode()).isEqualTo(403);
+            assertThat(new User().signIn("nia", "pw-n").get("api/v1/agents/refunder").statusCode()).isEqualTo(403);
+            assertThat(new User().signIn("finn", "pw-f").get("api/v1/agents/refunder").statusCode()).isEqualTo(403);
+        } finally {
+            Governance.of(runtime).changePolicy(ana, List.of(new com.provenmap.kin.governance.PolicyChange.SetLimits("another", null)),
+                    -1, "test over").toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
     }
 
     @Test
