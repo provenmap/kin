@@ -196,6 +196,30 @@ class WorkflowTest {
     }
 
     @Test
+    void anEventStepWhoseCorrelationGivesNoKeyFailsInsteadOfWaiting() {
+        // No timeout on the step, so nothing else would end it. A failed expression is not retried.
+        publish(spec("badkey", "paid", """
+                {"id":"paid","type":"event","event":"payment","correlation":"$number(input.orderId)",
+                 "retry":{"maxAttempts":3,"backoff":"PT0.01S"},"next":"done"},
+                {"id":"done","type":"end"}
+                """));
+        publish(spec("nokey", "paid", """
+                {"id":"paid","type":"event","event":"payment","correlation":"input.orderId","next":"done"},
+                {"id":"done","type":"end"}
+                """));
+        publish(spec("caughtkey", "paid", """
+                {"id":"paid","type":"event","event":"payment","correlation":"input.orderId","onError":"late","next":"done"},
+                {"id":"late","type":"end","result":"{'late': true}"},
+                {"id":"done","type":"end"}
+                """));
+        assertThat(run("badkey", "key-throws", "{\"orderId\":\"not a number\"}").failureKind()).isEqualTo("EXPRESSION");
+        assertThat(run("nokey", "key-missing", "{}").failureKind()).isEqualTo("EXPRESSION");
+        assertThat(run("nokey", "key-null", "{\"orderId\":null}").failureKind()).isEqualTo("EXPRESSION");
+        assertThat(run("nokey", "key-object", "{\"orderId\":{\"id\":1}}").failureKind()).isEqualTo("EXPRESSION");
+        assertThat(run("caughtkey", "key-caught", "{}").result().path("late").asBoolean()).isTrue();
+    }
+
+    @Test
     void externalTasksAreResentAfterACrashWithTheSameId() {
         publish(spec("robot", "pick", """
                 {"id":"pick","type":"external","system":"robots","input":"{'sku': input.sku}","next":"done"},

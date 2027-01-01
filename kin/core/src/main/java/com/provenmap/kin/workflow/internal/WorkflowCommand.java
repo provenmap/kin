@@ -99,6 +99,9 @@ public sealed interface WorkflowCommand extends JsonSerializable {
 
     record DispatchFailed(String stepKey, int attempt, Throwable error) implements WorkflowCommand {}
 
+    /** An event step's correlation expression gave no key to wait for. */
+    record CorrelationFailed(String stepKey, int attempt, String message) implements WorkflowCommand {}
+
     record TimerFired(String stepKey, int attempt) implements WorkflowCommand {}
 
     record StepTimedOut(String stepKey, int attempt) implements WorkflowCommand {}
