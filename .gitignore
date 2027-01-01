@@ -19,3 +19,6 @@ node_modules/
 /clients/python/dist/
 /clients/python/.pytest_cache/
 /clients/rust/**/target/
+
+# The promo film: sources, renders and its own tools. Kept on this machine only.
+/promo/
