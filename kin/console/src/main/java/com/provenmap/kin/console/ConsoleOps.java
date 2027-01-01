@@ -457,7 +457,7 @@ final class ConsoleOps extends AllDirectives {
                 blank(q.get("targetKind")), blank(q.get("target")), blank(q.get("q")), limit));
     }
 
-    private JsonNode auditJson(List<AuditEntry> entries) {
+    JsonNode auditJson(List<AuditEntry> entries) {
         ObjectNode out = Json.object();
         out.set("entries", Json.toJson(entries));
         ArrayNode actions = out.putArray("actions");

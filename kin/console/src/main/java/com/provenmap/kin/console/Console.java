@@ -217,6 +217,14 @@ public final class Console extends AllDirectives {
         notifier.start(new Notifier.Context(runtime));
     }
 
+    /**
+     * What the console's pages read and do, without HTTP, for another way in such as the {@code kin-console-mcp}
+     * module. Tool arguments, results and task details are shown as {@link Options#showPayloads()} says.
+     */
+    public ConsoleOperations operations() {
+        return new ConsoleOperations(api, options.showPayloads());
+    }
+
     // ------------------------------------------------------------------------------------------- routes
 
     /** The console's routes, to serve on its own port or mount in the application's server. */
@@ -312,9 +320,9 @@ public final class Console extends AllDirectives {
             if (auth.kind() == ConsoleAuth.Kind.TRUSTED) {
                 Map<String, String> headers = new HashMap<>();
                 for (HttpHeader h : req.getHeaders()) headers.put(h.lowercaseName(), h.value());
-                caller = auth.fromHeaders(headers).map(p -> new ConsoleApi.Caller(p, "trusted:" + p.id()));
+                caller = auth.fromHeaders(headers).map(p -> new ConsoleApi.Caller(p, "trusted:" + p.id(), options.showPayloads()));
             } else if (c.isPresent()) {
-                caller = sessions.read(c.get().value()).map(s -> new ConsoleApi.Caller(s.principal(), s.sid()));
+                caller = sessions.read(c.get().value()).map(s -> new ConsoleApi.Caller(s.principal(), s.sid(), options.showPayloads()));
             }
             if (caller.isEmpty()) return error(StatusCodes.UNAUTHORIZED, "Sign in first");
             ConsoleApi.Caller who = caller.get();

@@ -68,6 +68,7 @@ Module dependencies:
 - `kin-postgres`: journal, snapshots and payloads through Pekko Persistence R2DBC; `Postgres.at(...)`.
 - `kin-governance`: policy, roles, audit. Plugs into core through `RuntimeExtension` (`.extension(...)` on the builder); core does not depend on it.
 - `kin-console`: depends on governance. `kin-viewer`: depends on core, governance is `compileOnly`.
+- `kin-console-mcp`: the console's views and controls as MCP tools (`ConsoleMcp`). Depends on console and mcp. It reads through `ConsoleOperations` (`Console.operations()`) and acts through `Governance`; its tools are never put in the runtime's `ToolRegistry`. A console route that gains a view or an action needs its tool added in `ConsoleMcpTools`, in a `ConsoleMcp.Group`.
 - `kin-langchain4j`, `kin-mcp`, `kin-grpc`: model gateway and tool transports.
 - `kin-robot-gateway`: the `RobotLink` gRPC contract robots connect with (`robot_link.proto`) and `RobotGateway`, a `FleetConnector` that serves it. Plan: `docs/robot-infrastructure-plan.md`.
 - `kin-robot-testkit`: `TestRobot` (a scripted robot that speaks RobotLink), `InProcessGateway`, and `RobotDevServer`, the in-memory runtime the client libraries are tested against (`./gradlew :kin-robot-testkit:installDist`).

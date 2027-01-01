@@ -64,7 +64,7 @@ final class ConsolePolicies extends AllDirectives {
                                 history(c, l.map(Integer::parseInt).orElse(50)))))),
                         path("preview", () -> post(() -> api.body(b -> console.jsonAsync(preview(c, b))))),
                         path("change", () -> post(() -> api.body(b -> console.jsonAsync(safe(() -> change(c, b)))))),
-                        path("propose", () -> post(() -> api.body(b -> console.jsonAsync(safe(() -> propose(c, b)))))),
+                        path("propose", () -> post(() -> api.body(b -> console.jsonAsync(safe(() -> propose(c, b, false)))))),
                         pathPrefix("proposals", () -> concat(
                                 pathEnd(() -> get(() -> console.jsonAsync(safe(() -> proposals(c))))),
                                 path(PathMatchers.segment().slash("review"), id -> post(() -> api.body(b -> console.jsonAsync(safe(() ->
@@ -109,7 +109,7 @@ final class ConsolePolicies extends AllDirectives {
      * Applies changes now. With second review on, a change that gives agents more room is refused here; the page
      * sends it for review instead.
      */
-    private CompletionStage<JsonNode> change(ConsoleApi.Caller c, JsonNode b) {
+    CompletionStage<JsonNode> change(ConsoleApi.Caller c, JsonNode b) {
         List<PolicyChange> changes = changes(b);
         if (console.options.secondReview() && api.gov.loosens(changes)) {
             return CompletableFuture.completedFuture(Json.object().put("done", false).put("needsReview", true)
@@ -119,8 +119,11 @@ final class ConsolePolicies extends AllDirectives {
                 ConsoleApi.text(b, "reason")));
     }
 
-    /** Sends changes for review, or schedules them, or both. {@code applyAt} is an ISO instant. */
-    private CompletionStage<JsonNode> propose(ConsoleApi.Caller c, JsonNode b) {
+    /**
+     * Sends changes for review, or schedules them, or both. {@code applyAt} is an ISO instant. With
+     * {@code alwaysReview} every change waits for a second person, whether or not it gives agents more room.
+     */
+    CompletionStage<JsonNode> propose(ConsoleApi.Caller c, JsonNode b, boolean alwaysReview) {
         List<PolicyChange> changes = changes(b);
         String at = ConsoleApi.text(b, "applyAt");
         java.time.Instant applyAt;
@@ -132,7 +135,7 @@ final class ConsolePolicies extends AllDirectives {
         if (applyAt != null && applyAt.isAfter(java.time.Instant.now().plus(Duration.ofDays(366)))) {
             throw new IllegalArgumentException("A change can be scheduled up to a year ahead");
         }
-        boolean review = console.options.secondReview() && api.gov.loosens(changes);
+        boolean review = alwaysReview || (console.options.secondReview() && api.gov.loosens(changes));
         return ConsoleApi.outcome(api.gov.proposePolicy(c.principal(), changes, b.path("expectedVersion").asLong(-1),
                 ConsoleApi.text(b, "reason"), applyAt, review)).thenApply(out -> {
             JsonNode prop = out.path("after");
@@ -146,7 +149,7 @@ final class ConsolePolicies extends AllDirectives {
     }
 
     /** Proposals, newest first, with what this caller may do with each. */
-    private CompletionStage<JsonNode> proposals(ConsoleApi.Caller c) {
+    CompletionStage<JsonNode> proposals(ConsoleApi.Caller c) {
         Principal p = c.principal();
         return api.gov.proposals(p).thenApply(list -> {
             ObjectNode out = Json.object().put("secondReview", console.options.secondReview());
@@ -336,7 +339,7 @@ final class ConsolePolicies extends AllDirectives {
         return o;
     }
 
-    private CompletionStage<JsonNode> rollout(ConsoleApi.Caller c, String type, JsonNode b) {
+    CompletionStage<JsonNode> rollout(ConsoleApi.Caller c, String type, JsonNode b) {
         String version = ConsoleApi.text(b, "version");
         int percent = b.path("percent").asInt(100);
         if (version != null && api.runtime.registry().get(type, version).isEmpty()) {

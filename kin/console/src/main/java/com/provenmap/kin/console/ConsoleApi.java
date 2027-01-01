@@ -45,13 +45,16 @@ import java.util.regex.Pattern;
 /** The console's JSON API under {@code /api/v1}. Every action goes through {@link Governance}. */
 final class ConsoleApi extends AllDirectives {
 
-    /** The signed-in principal and their session id (for the CSRF token). */
-    record Caller(Principal principal, String sid) {}
+    /**
+     * The signed-in principal, their session id (for the CSRF token), and whether they are shown tool arguments,
+     * results and task details.
+     */
+    record Caller(Principal principal, String sid, boolean payloads) {}
 
     /** An instance with no progress for this long is listed as stuck. */
     static final Duration STUCK = Duration.ofMinutes(30);
 
-    static final class NotFound extends RuntimeException {
+    static final class NotFound extends java.util.NoSuchElementException {
         NotFound(String message) {
             super(message);
         }
@@ -337,8 +340,8 @@ final class ConsoleApi extends AllDirectives {
                 if ("mine".equals(view) ? !may : !gov.may(p, ControlAction.VIEW, target)) continue;
                 items.add(runtime.tasks().get(t.taskId()).toCompletableFuture()
                         .thenApply(st -> (JsonNode) item(pt, st == null || st.acceptedBy() == null ? model.claimOf(t.taskId())
-                                : st.acceptedBy().toString(), may, amount))
-                        .exceptionally(e -> item(pt, model.claimOf(t.taskId()), may, amount)));
+                                : st.acceptedBy().toString(), may, amount, c.payloads()))
+                        .exceptionally(e -> item(pt, model.claimOf(t.taskId()), may, amount, c.payloads())));
             }
             return CompletableFuture.allOf(items.toArray(CompletableFuture[]::new)).thenApply(v -> {
                 ObjectNode out = Json.object().put("view", view);
@@ -349,7 +352,7 @@ final class ConsoleApi extends AllDirectives {
         });
     }
 
-    private ObjectNode item(PendingTask pt, String claimedBy, boolean may, BigDecimal amount) {
+    private ObjectNode item(PendingTask pt, String claimedBy, boolean may, BigDecimal amount, boolean payloads) {
         HumanTask t = pt.task();
         JsonNode d = pt.details() == null ? Json.object() : pt.details();
         ObjectNode o = Json.object().put("id", t.taskId()).put("kind", t.kind().name()).put("title", t.title())
@@ -365,7 +368,7 @@ final class ConsoleApi extends AllDirectives {
                 + "|" + d.path("rule").path("condition").asText(""));
         ArrayNode decisions = o.putArray("decisions");
         for (Decision.Kind k : t.allowedDecisions() == null ? List.<Decision.Kind>of() : t.allowedDecisions()) decisions.add(k.name());
-        if (console.options.showPayloads()) {
+        if (payloads) {
             if (d.has("args")) o.set("args", d.path("args"));
             o.put("summary", summary(d.path("args")));
         }
@@ -436,7 +439,7 @@ final class ConsoleApi extends AllDirectives {
                 ObjectNode effects = out.putObject("effects");
                 effects(t, d, effects);
                 if (agentType != null) out.put("autonomy", gov.policyInForce().autonomyOf(agentType).name());
-                boolean show = console.options.showPayloads();
+                boolean show = c.payloads();
                 out.put("payloadsShown", show);
                 if (show) {
                     out.set("args", d.path("args"));

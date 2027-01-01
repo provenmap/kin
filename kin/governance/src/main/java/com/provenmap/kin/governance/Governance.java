@@ -560,7 +560,7 @@ public final class Governance {
                 String outcome = cause != null ? "FAILED" : o.done() ? "DONE" : "NOT_DONE";
                 String detail = cause != null ? cause.getMessage() : o.message();
                 record(new AuditEntry(UUID.randomUUID().toString(), Instant.now(), who.id(), action.name(), target.kind(),
-                        target.id(), reason, beforeState, o == null ? null : o.after(), outcome, detail));
+                        target.id(), reason, beforeState, o == null ? null : o.after(), outcome, detail, who.via()));
                 if (cause != null) throw new java.util.concurrent.CompletionException(cause);
                 return o;
             });
@@ -570,7 +570,7 @@ public final class Governance {
     private CompletionStage<Outcome> refuse(Principal who, ControlAction action, Target target, String reason) {
         String msg = who.id() + " may not " + words(action) + " " + target.kind() + " " + target.id();
         record(new AuditEntry(UUID.randomUUID().toString(), Instant.now(), who.id(), action.name(), target.kind(),
-                target.id(), reason, null, null, "REFUSED", msg));
+                target.id(), reason, null, null, "REFUSED", msg, who.via()));
         return CompletableFuture.failedFuture(new NotAllowedException(msg, true));
     }
 

@@ -16,6 +16,7 @@ dependencies {
     implementation(project(":kin-viewer"))
     implementation(project(":kin-governance"))
     implementation(project(":kin-console"))
+    implementation(project(":kin-console-mcp"))
     implementation(libs.langchain4j.ollama)
     implementation(libs.langchain4j.open.ai)
     implementation(libs.embedded.postgres)

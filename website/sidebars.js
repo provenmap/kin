@@ -13,7 +13,7 @@ export default {
       'guides/skills-profiles-hooks', 'guides/people-and-tasks', 'guides/plan-nodes', 'guides/triggers-and-events',
       'guides/robots', 'guides/robot-clients', 'guides/vda5050', 'guides/mcp', 'guides/grpc', 'guides/testing']},
     {type: 'category', label: 'Operate', collapsed: false, items: [
-      'operate/postgres', 'operate/clustering', 'operate/dev-viewer', 'operate/governance', 'operate/console',
+      'operate/postgres', 'operate/clustering', 'operate/dev-viewer', 'operate/governance', 'operate/console', 'operate/console-mcp',
       'operate/edit-workflows', 'operate/observability']},
     {type: 'category', label: 'Reference', collapsed: false, items: [
       'reference/modules', 'reference/configuration', 'reference/graph-spec', 'reference/failure-kinds', 'reference/limits',

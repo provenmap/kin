@@ -21,6 +21,13 @@ What the library does not do today, and where it behaves in a way you might not 
 - Publishing checks that the `state` fields an expression reads exist, but not their types.
 - A plan node does not yet enforce that expressions read only the plan's input and earlier steps, or that a plan carries no free text.
 
+## Console over MCP
+
+- With payloads off, `list_participants` and `search` still return people's display names.
+- The `via` field of an audit entry is in the console's JSON and in `search_audit`. The audit page and the CSV export do not show it.
+- There is no tool for deciding several approvals in one call, and none for the CSV export.
+- Only the HTTP endpoint is covered by a test; `serverFor` with `McpStdioServer` is not.
+
 ## Participants
 
 - When every robot with a capability is busy, the task goes to a role inbox unless the node sets `assignTo.waitForFree`. A waiting task asks again every `kin.task-wait-interval`; it is not told when a robot becomes free.

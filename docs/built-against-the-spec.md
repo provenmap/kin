@@ -27,6 +27,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 | governance: GovernanceTest | 19 | Roles and scopes on every control, audit entries, reasons, autonomy and revert, stale versions, tool switches, budgets, blocked models, skill settings, rollouts, step retry and skip, paused triggers and robots, a policy change reaching every node of a 3-node cluster, and a node without the add-on reported by the other |
 | governance: PolicySkillsTest | 2 | Skill settings and hooks set in the policy reach the next turn |
 | governance: GovernanceSerializationTest | 1 | Policy versions and audit entries survive the journal |
+| console-mcp: ConsoleMcpTest | 4 | The console over MCP: tools offered by group and role, 401 without a valid token, actions checked and audited with `via` `mcp`, a refusal outside the caller's scope, a proposal that waits for a second person, payloads and deciding off until turned on |
 | console: ConsoleTest | 5 | Sign-in, CSRF, approvals within scope, policy preview, apply and revert, workflows and erasure, second review and scheduled changes, what a workflow step can use |
 | core: ReplayTest | 6 | Step replay with the same and a different model, run replay divergence, replay writes nothing, expressions |
 | postgres | 2 | Full restart on a new actor system recovers a waiting workflow and its human task; payload write, read and erase |

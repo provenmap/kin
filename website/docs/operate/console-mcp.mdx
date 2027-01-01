@@ -1,0 +1,54 @@
+---
+title: Console over MCP
+description: "The console's views and controls as MCP tools, checked against the caller's roles and recorded in the audit log."
+---
+
+`kin-console-mcp` offers what the [console](console.mdx) shows and does as MCP tools, so an MCP client can read approvals, agents, workflows and the audit log, and take the actions you turn on.
+
+Every call acts as a `Principal` and goes through [governance](governance.mdx): the same roles and scopes as the console, and an audit entry with `via` set to `mcp`.
+
+## Serve it
+
+```java file="src/test/java/guides/Setups.java#console-mcp"
+```
+
+- **One `Console`:** build it once and use it for both. `console.route()` serves the web page; `ConsoleMcp` reads from the same object.
+- **Who is calling:** your `ConsoleMcpAuthorizer` turns the request's bearer token into a `Principal`, or returns empty, which answers 401. Give an MCP client its own principal id, so the audit log tells it apart from a person.
+- **HTTPS:** serve it behind TLS. `endpoint(...).route()` returns the route, if you want to mount it in a Pekko HTTP server you already run. Beside `console.route()`, put it first: the console's route answers every path.
+- **Stdio:** `serverFor(principal)` returns an `McpServer` for `McpStdioServer.serve`.
+
+## What a caller is offered
+
+The tools are in groups. A caller is offered a tool when its group is on and one of the caller's roles could use it. Governance then checks each call against the caller's scope, and a refused call is written to the audit log as `REFUSED`.
+
+| Group | Tools | Role | Default |
+| --- | --- | --- | --- |
+| `READ` | `whoami`, `get_home`, `search`, `list_approvals`, `get_approval`, `list_agents`, `get_agent`, `get_policy`, `get_policy_history`, `preview_policy_change`, `list_policy_proposals`, `list_workflows`, `get_workflow`, `validate_workflow`, `list_instances`, `get_instance`, `list_participants`, `search_audit` | viewer | On |
+| `CONTROL` | `pause_agent`, `resume_agent`, `pause_all_agents`, `resume_all_agents`, `pause_session`, `resume_session`, `pause_robot`, `resume_robot`, `pause_trigger`, `resume_trigger`, `run_trigger_now`, `retry_step` | operator | On |
+| `PROPOSE_POLICY` | `propose_policy_change`, `withdraw_policy_proposal` | policy admin | On |
+| `DECIDE_TASKS` | `claim_task`, `decide_task`, `decline_task`, `delegate_task`; `reassign_task` (operator) | approver | Off |
+| `CANCEL_AND_SKIP` | `cancel_turn`, `cancel_workflow`, `skip_step` | operator | Off |
+| `CHANGE_POLICY` | `change_policy`, `revert_policy`, `review_policy_proposal`, `set_rollout`; `rollback_agent` (operator) | policy admin | Off |
+| `PUBLISH_WORKFLOWS` | `publish_workflow` | policy admin | Off |
+| `ERASE` | `preview_erasure`, `erase_subject` | admin | Off |
+
+A tool whose group is off answers as a tool that does not exist.
+
+```java file="src/test/java/guides/Setups.java#console-mcp-groups"
+```
+
+## Policy changes wait for a person
+
+`propose_policy_change` always makes a proposal that waits for a second person, whatever it changes and whatever `withSecondReview` says. That person approves or rejects it on the console's Policies page, and cannot be the principal that proposed it. `withdraw_policy_proposal` withdraws only the caller's own proposals.
+
+To let a caller change the policy at once, turn on `CHANGE_POLICY`.
+
+## Before you turn on more
+
+:::warning[A model reads what these tools return]
+An MCP client passes tool results to the model it uses. Tool arguments, results and task details are left out unless you set `payloads(true)`, because they can hold personal data.
+:::
+
+- **`DECIDE_TASKS`** lets the caller decide approvals that were meant for a person. The decision is recorded under the caller's principal id and cannot be taken back. With payloads off, the caller decides without seeing the arguments of the call it approves.
+- **`ERASE`** deletes a data subject's payloads for good.
+- The tools are not registered with the runtime, so an agent cannot be given them.

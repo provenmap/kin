@@ -6,6 +6,7 @@ import com.provenmap.kin.console.Console;
 import com.provenmap.kin.console.ConsoleAuth;
 import com.provenmap.kin.console.ConsoleAuth.DevUser;
 import com.provenmap.kin.console.OidcAuth;
+import com.provenmap.kin.console.mcp.ConsoleMcp;
 import com.provenmap.kin.governance.AuditQuery;
 import com.provenmap.kin.governance.Autonomy;
 import com.provenmap.kin.governance.ConsoleRole;
@@ -153,6 +154,25 @@ final class Setups {
                 .options(Console.Options.local(8092))
                 .start();
         // docs:end:console-dev
+    }
+
+    static void consoleMcp(Kin runtime, ConsoleAuth auth, java.util.function.Function<String, Optional<Principal>> principalOf) {
+        // docs:start:console-mcp
+        Console console = Console.builder(runtime, auth).build();
+        ConsoleMcp.builder(runtime, console).build()
+                .endpoint(token -> principalOf.apply(token))    // your check of the bearer token
+                .bind(runtime.system(), "127.0.0.1", 8093);     // serves /mcp
+        // docs:end:console-mcp
+    }
+
+    static ConsoleMcp consoleMcpGroups(Kin runtime, Console console) {
+        // docs:start:console-mcp-groups
+        ConsoleMcp mcp = ConsoleMcp.builder(runtime, console)
+                .enable(ConsoleMcp.Group.DECIDE_TASKS)
+                .payloads(true)
+                .build();
+        // docs:end:console-mcp-groups
+        return mcp;
     }
 
     static void console(Kin runtime, byte[] signingKey) {

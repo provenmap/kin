@@ -19,6 +19,7 @@ All modules have the group `com.provenmap.kin` and the same version.
 | `kin-viewer` | The [dev viewer](../operate/dev-viewer.mdx) | core |
 | `kin-governance` | [Policy, roles and audit](../operate/governance.mdx) | core |
 | `kin-console` | The [console](../operate/console.mdx) | governance |
+| `kin-console-mcp` | The [console's views and controls as MCP tools](../operate/console-mcp.mdx) | console, mcp |
 
 `kin-example` and `kin-spring-boot-sample` are applications and are not published.
 

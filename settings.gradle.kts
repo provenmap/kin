@@ -19,6 +19,7 @@ val kinModules = mapOf(
     "kin-governance" to "kin/governance",
     "kin-viewer" to "kin/viewer",
     "kin-console" to "kin/console",
+    "kin-console-mcp" to "kin/console-mcp",
     "kin-spring-boot-starter" to "kin/spring-boot-starter",
     "kin-spring-boot-sample" to "kin/spring-boot-sample",
     "kin-example" to "kin/example",
