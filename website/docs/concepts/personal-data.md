@@ -18,6 +18,8 @@ Payloads are erased by subject, so say who the work is about:
 - `StartOptions.defaults().subject("customer-7")` for a workflow
 - `.subject("payload.customerId")` on a trigger
 
+When a hook replaces an input, a tool's arguments or a tool's result, both versions are stored under the same subject.
+
 Payloads stored without a subject cannot be found by one.
 
 **Ids are recorded.** Session ids, instance ids, subject ids and event keys go into the journal. Use opaque ids, never an email address or a name.

@@ -9,7 +9,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 ./gradlew test
 ```
 
-240 tests. The Postgres tests start their own embedded Postgres. Add `--rerun` to run them again when nothing has changed.
+241 tests. The Postgres tests start their own embedded Postgres. Add `--rerun` to run them again when nothing has changed.
 
 | Module | Tests | Covers |
 | --- | --- | --- |
@@ -22,7 +22,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 | core: PlanNodeTest | 7 | A plan recorded once and resumed after a crash without asking the planner again, a plan that breaks the rules sent back then failed, the engine's approval before a refund, compensation of steps a plan ran, re-planning only the remaining work, plan approval with an edited plan checked again, replay reporting the plan difference |
 | core: SerializationTest | 5 | Commands and state that cross nodes keep their null fields null |
 | core: AgentCallTest | 13 | Agents calling agents: answers, several calls at once, timeouts, loops and depth, handoff, starting without waiting, picking by capability, spend caps, approval first, a crash during a call |
-| core: SkillsTest | 20 | Skills, profiles and their merge rules, hooks at every point, settings set in code, on-demand loading, and a skill read from a folder running in an agent with the test kit comparing recorded calls |
+| core: SkillsTest | 21 | Skills, profiles and their merge rules, hooks at every point, erasing what a hook replaced, settings set in code, on-demand loading, and a skill read from a folder running in an agent with the test kit comparing recorded calls |
 | core: SkillFolderTest | 5 | `SKILL.md` folders from the class path and from disk, skipped scripts and links, every front-matter problem at once, and the skill test kit's scenarios, hooks and problems |
 | governance: GovernanceTest | 19 | Roles and scopes on every control, audit entries, reasons, autonomy and revert, stale versions, tool switches, budgets, blocked models, skill settings, rollouts, step retry and skip, paused triggers and robots, a policy change reaching every node of a 3-node cluster, and a node without the add-on reported by the other |
 | governance: PolicySkillsTest | 2 | Skill settings and hooks set in the policy reach the next turn |

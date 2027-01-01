@@ -316,7 +316,7 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
                         o.stop.text(), 0, 0, BigDecimal.ZERO, def.version(), null), c.replyTo());
                 return;
             }
-            recordHooks(c.turnId(), HookPoint.TURN_START, null, o, input, o.subject);
+            recordHooks(c.turnId(), c.subjectId(), HookPoint.TURN_START, null, o, input, o.subject);
             beginTurn(c, def, promptVersion, model, ov, cc, o.subject);
         });
         return Effect().none();
@@ -622,7 +622,7 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         }
         HookContext hc = hookContext(def, t.turnId(), t.subjectId());
         withHooks(hooks, HookPoint.BEFORE_MODEL_CALL, null, (h, x) -> h.beforeModelCall(hc, built), o -> {
-            recordHooks(t.turnId(), HookPoint.BEFORE_MODEL_CALL, null, o, null, null);
+            recordHooks(t.turnId(), t.subjectId(), HookPoint.BEFORE_MODEL_CALL, null, o, null, null);
             if (o.stop != null) {
                 storeAndPersist(List.of(), List.of(failEvent(t, "HOOK", "Refused by a hook: " + o.stop.text())),
                         ns -> afterTurnEnded(s, ns));
@@ -800,7 +800,7 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         }
         HookContext hc = hookContext(def, t.turnId(), t.subjectId());
         withHooks(hooks, HookPoint.AFTER_MODEL_CALL, null, (h, x) -> h.afterModelCall(hc, r), o -> {
-            recordHooks(t.turnId(), HookPoint.AFTER_MODEL_CALL, null, o, null, null);
+            recordHooks(t.turnId(), t.subjectId(), HookPoint.AFTER_MODEL_CALL, null, o, null, null);
             recordModelReply(s, t, c, r, model, cost, o.stop);
         });
         return Effect().none();
@@ -957,7 +957,7 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
                 HookContext hc = hookContext(def, t.turnId(), t.subjectId());
                 JsonNode out = output;
                 withHooks(hooks, HookPoint.BEFORE_OUTPUT, out, (h, x) -> h.beforeOutput(hc, out), o -> {
-                    recordHooks(t.turnId(), HookPoint.BEFORE_OUTPUT, null, o, null, null);
+                    recordHooks(t.turnId(), t.subjectId(), HookPoint.BEFORE_OUTPUT, null, o, null, null);
                     if (o.stop != null && o.stop.kind() == HookDecision.Kind.BLOCK) {
                         storeAndPersist(List.of(), List.of(failEvent(t, "GUARDRAIL", "Blocked: " + o.stop.text())),
                                 ns -> afterTurnEnded(s, ns));
@@ -1060,7 +1060,7 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         }
         HookContext hc = hookContext(def, t.turnId(), t.subjectId());
         withHooks(hooks, HookPoint.BEFORE_TOOL_CALL, args, (h, a) -> h.beforeToolCall(hc, item.tool(), a), o -> {
-            recordHooks(t.turnId(), HookPoint.BEFORE_TOOL_CALL, item.toolCallId(), o, args, o.subject);
+            recordHooks(t.turnId(), t.subjectId(), HookPoint.BEFORE_TOOL_CALL, item.toolCallId(), o, args, o.subject);
             if (o.stop != null) {
                 toolResultNow(t, item, Json.object().put("error", o.stop.text() == null ? "Not allowed" : o.stop.text())
                         .put("deniedBy", "hook"), true);
@@ -1209,7 +1209,7 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
             HookContext hc = hookContext(def, t.turnId(), t.subjectId());
             JsonNode args = cache.get(item.execArgsRef());
             withHooks(hooks, HookPoint.AFTER_TOOL_CALL, body, (h, res) -> h.afterToolCall(hc, item.tool(), args, res), o -> {
-                recordHooks(t.turnId(), HookPoint.AFTER_TOOL_CALL, item.toolCallId(), o, body, o.subject);
+                recordHooks(t.turnId(), t.subjectId(), HookPoint.AFTER_TOOL_CALL, item.toolCallId(), o, body, o.subject);
                 finishToolCall(t, item, c.callId(), o.subject);
             });
             return Effect().none();
@@ -1881,9 +1881,12 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
         o.applied.add(new Applied(h.id(), h.version(), taken ? d.kind().name() : "IGNORED_" + d.kind().name(), d.text()));
     }
 
-    /** Queues a HookApplied event for every hook that did something; they are written with the step's events. */
-    private void recordHooks(String turnId, HookPoint point, String toolCallId, HookChain o, JsonNode before,
-                             JsonNode after) {
+    /**
+     * Queues a HookApplied event for every hook that did something; they are written with the step's events. What a
+     * hook replaced and what it put in its place are stored under the turn's subject, so erasing them finds both.
+     */
+    private void recordHooks(String turnId, String subjectId, HookPoint point, String toolCallId, HookChain o,
+                             JsonNode before, JsonNode after) {
         if (o.applied.isEmpty()) return;
         String beforeRef = null;
         String afterRef = null;
@@ -1892,8 +1895,8 @@ public final class AgentSessionEntity extends EventSourcedBehavior<SessionComman
             PayloadRef a = PayloadRef.of(after);
             beforeRef = b.id();
             afterRef = a.id();
-            pendingHookPayloads.add(b.payload(null, before));
-            pendingHookPayloads.add(a.payload(null, after));
+            pendingHookPayloads.add(b.payload(subjectId, before));
+            pendingHookPayloads.add(a.payload(subjectId, after));
         }
         for (Applied a : o.applied) {
             boolean change = "REPLACE".equals(a.decision());

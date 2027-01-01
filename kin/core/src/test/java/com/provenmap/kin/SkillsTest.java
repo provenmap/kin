@@ -2,6 +2,7 @@ package com.provenmap.kin;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.provenmap.kin.agent.AgentDefinition;
+import com.provenmap.kin.agent.AskOptions;
 import com.provenmap.kin.agent.Budget;
 import com.provenmap.kin.agent.TurnResult;
 import com.provenmap.kin.agent.internal.SessionEvent;
@@ -154,6 +155,9 @@ class SkillsTest {
         b.agent(def("gatekeeper")
                 .hook(Hooks.turnStart("no-secrets", (ctx, in) -> in.asText("").contains("password")
                         ? HookDecision.refuse("Inputs may not contain passwords") : HookDecision.proceed()))
+                .build());
+        b.agent(def("masker")
+                .hook(Hooks.turnStart("mask-input", (ctx, in) -> HookDecision.replace(Json.text("masked"), "Masked")))
                 .build());
         b.agent(def("contexter")
                 .hook(Hooks.beforeModelCall("today", (ctx, req) -> HookDecision.addContext("Today is 2026-12-19.")))
@@ -467,6 +471,27 @@ class SkillsTest {
         SessionEvent.HookApplied h = ofType(events("redactor", "r1"), SessionEvent.HookApplied.class).get(0);
         assertThat(h.point()).isEqualTo("AFTER_TOOL_CALL");
         assertThat(h.decision()).isEqualTo("REPLACE");
+    }
+
+    @Test
+    void erasingASubjectRemovesWhatAHookReplacedAndWhatItPutInItsPlace() {
+        script("masker", r -> reply(r, "ok"));
+        script("capper", r -> hasToolResult(r, "issue_refund") ? reply(r, "ok")
+                : callTool(r, "", "issue_refund", Map.of("amount", 80)));
+        script("redactor", r -> hasToolResult(r, "customer_profile") ? reply(r, "ok")
+                : callTool(r, "", "customer_profile", Map.of()));
+        // One agent for each hook point that can replace something: the input, the arguments and the result.
+        for (String agent : List.of("masker", "capper", "redactor")) {
+            String subject = "erase-" + agent;
+            await(runtime.agents().ask(agent, "er1", Json.text("I am Ana"), AskOptions.defaults().subject(subject)));
+            SessionEvent.HookApplied h = ofType(events(agent, "er1"), SessionEvent.HookApplied.class).get(0);
+            assertThat(h.decision()).as(agent).isEqualTo("REPLACE");
+            List<String> refs = List.of(h.beforeRef(), h.afterRef());
+            assertThat(await(runtime.services().payloads.getAll(refs))).as(agent).hasSize(2);
+
+            await(runtime.erase(subject));
+            assertThat(await(runtime.services().payloads.getAll(refs))).as(agent + " after the erasure").isEmpty();
+        }
     }
 
     @Test
