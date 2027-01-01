@@ -1,6 +1,7 @@
 package com.provenmap.kin.governance;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.provenmap.kin.Kin;
 import com.provenmap.kin.approval.Decision;
 import com.provenmap.kin.governance.internal.PolicyEntity;
@@ -17,6 +18,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -102,12 +104,45 @@ public final class Governance {
     /**
      * Audit entries the principal may see: all of them for an unscoped role, else those whose target is in scope,
      * checked as for any other read. An entry recorded before entries carried their workflow and role is shown to a
-     * scoped principal only when its target names the agent or workflow.
+     * scoped principal only when its target names the agent or workflow. A policy change is recorded with the whole
+     * policy; a principal who may not see that gets the settings of the agents and workflows in scope.
      */
     public CompletionStage<List<AuditEntry>> audit(Principal who, AuditQuery query) {
         if (!who.has(ConsoleRole.VIEWER)) throw new NotAllowedException(who.id() + " has no console role", true);
         return audit.search(query).thenApply(list -> list.stream()
-                .filter(e -> who.may(ControlAction.VIEW, e.scopeTarget())).toList());
+                .filter(e -> who.may(ControlAction.VIEW, e.scopeTarget()))
+                .map(e -> !ControlAction.CHANGE_POLICY.name().equals(e.action()) ? e
+                        : e.withState(policySeenBy(who, e.before()), policySeenBy(who, e.after())))
+                .toList());
+    }
+
+    /** The parts of {@link Policy} keyed by agent type. */
+    private static final List<String> POLICY_BY_AGENT = List.of("autonomy", "rules", "limits", "budgets", "tools",
+            "skillSettings", "rollouts", "hooks");
+
+    /**
+     * The state recorded with a policy change, as this principal may see it: all of it when they may view the policy,
+     * else each setting they could change or read by their scope. Anything not known to belong to an agent or workflow
+     * is left out.
+     */
+    private static JsonNode policySeenBy(Principal who, JsonNode state) {
+        if (state == null || who.may(ControlAction.VIEW, Target.policy())) return state;
+        // A proposal holds only its own changes, and the entry is recorded against their target.
+        if (state.has("changes")) return state;
+        ObjectNode out = Json.object();
+        if (state.has("version")) out.set("version", state.get("version"));
+        for (String part : POLICY_BY_AGENT) keepSeen(who, state, part, Governance::agentTarget, out);
+        keepSeen(who, state, "assignment", Governance::assignmentTarget, out);
+        return out;
+    }
+
+    private static void keepSeen(Principal who, JsonNode policy, String part, Function<String, Target> targetOf,
+                                 ObjectNode out) {
+        ObjectNode kept = Json.object();
+        policy.path(part).fieldNames().forEachRemaining(key -> {
+            if (who.may(ControlAction.VIEW, targetOf.apply(key))) kept.set(key, policy.path(part).get(key));
+        });
+        if (!kept.isEmpty()) out.set(part, kept);
     }
 
     /** True when the principal may take this action on this target; for showing or hiding buttons. */
@@ -316,7 +351,8 @@ public final class Governance {
     /**
      * Applies policy changes as one new version. {@code expectedVersion} is the version the person saw; if the
      * policy has changed since, nothing is applied. Pass -1 to apply to whatever is current. Each change is checked
-     * against the principal's scope: an agent-scoped policy admin may change only that agent's settings.
+     * against the principal's scope: an agent-scoped policy admin may change only that agent's settings. The outcome's
+     * {@code after} is the new policy, or for a scoped principal the settings in their scope.
      */
     public CompletionStage<Outcome> changePolicy(Principal who, List<PolicyChange> changes, long expectedVersion,
                                                  String reason) {
@@ -336,7 +372,9 @@ public final class Governance {
                 () -> CompletableFuture.completedFuture(policyJson()),
                 () -> changePolicyNow(changes, expectedVersion, who, reason).thenApply(r -> new Outcome(r.accepted(),
                         r.accepted() ? (r.diff().isEmpty() ? "Nothing changed" : String.join("; ", r.diff())) : r.message(),
-                        Json.toJson(r.policy()))));
+                        Json.toJson(r.policy()))))
+                // The audit entry keeps the whole policy; the caller gets what they may see of it.
+                .thenApply(o -> new Outcome(o.done(), o.message(), policySeenBy(who, o.after())));
     }
 
     /** Makes an earlier policy version current again, as a new version. Version 0 is the empty policy. */
@@ -507,11 +545,18 @@ public final class Governance {
             case PolicyChange.RemoveHook h -> h.agentType();
             default -> null;
         };
-        if (c instanceof PolicyChange.SetAssignment a) {
-            String wf = a.target().contains("/") ? a.target().substring(0, a.target().indexOf('/')) : a.target();
-            return Policy.ALL.equals(wf) ? Target.policy() : Target.workflow(wf);
-        }
-        return agent == null || Policy.ALL.equals(agent) ? Target.policy() : Target.agent(agent);
+        return c instanceof PolicyChange.SetAssignment a ? assignmentTarget(a.target()) : agentTarget(agent);
+    }
+
+    /** What a setting for this agent type is checked against; one for every agent belongs to the policy itself. */
+    private static Target agentTarget(String agentType) {
+        return agentType == null || Policy.ALL.equals(agentType) ? Target.policy() : Target.agent(agentType);
+    }
+
+    /** The same for an assignment, kept by workflow id, {@code workflowId/nodeId} or {@code *}. */
+    private static Target assignmentTarget(String key) {
+        String wf = key.contains("/") ? key.substring(0, key.indexOf('/')) : key;
+        return Policy.ALL.equals(wf) ? Target.policy() : Target.workflow(wf);
     }
 
     // ------------------------------------------------------------------------------------------------

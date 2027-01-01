@@ -37,6 +37,11 @@ public record AuditEntry(String id, Instant at, String by, String action, String
         after = Json.orNull(after);
     }
 
+    /** The same entry with another state before and after, for a reader who may not see all of it. */
+    AuditEntry withState(JsonNode before, JsonNode after) {
+        return new AuditEntry(id, at, by, action, targetKind, target, reason, before, after, outcome, detail, via, checked);
+    }
+
     /**
      * The target to check a reader's scope against. An entry without {@link #checked()} names its agent or workflow
      * only for some kinds; for the others, such as a task or an instance, no agent, workflow or role scope covers it.

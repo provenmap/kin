@@ -9,7 +9,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 ./gradlew test
 ```
 
-245 tests. The Postgres tests start their own embedded Postgres. Add `--rerun` to run them again when nothing has changed.
+246 tests. The Postgres tests start their own embedded Postgres. Add `--rerun` to run them again when nothing has changed.
 
 | Module | Tests | Covers |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 | core: AgentCallTest | 13 | Agents calling agents: answers, several calls at once, timeouts, loops and depth, handoff, starting without waiting, picking by capability, spend caps, approval first, a crash during a call |
 | core: SkillsTest | 21 | Skills, profiles and their merge rules, hooks at every point, erasing what a hook replaced, settings set in code, on-demand loading, and a skill read from a folder running in an agent with the test kit comparing recorded calls |
 | core: SkillFolderTest | 5 | `SKILL.md` folders from the class path and from disk, skipped scripts and links, every front-matter problem at once, and the skill test kit's scenarios, hooks and problems |
-| governance: GovernanceTest | 23 | Roles and scopes on every control, audit entries and which of them a scope shows, reasons, autonomy and revert, stale versions, tool switches, budgets, blocked models, skill settings, rollouts, step retry and skip, paused triggers and robots, a policy change reaching every node of a 3-node cluster, and a node without the add-on reported by the other |
+| governance: GovernanceTest | 24 | Roles and scopes on every control, audit entries and which of them a scope shows, the part of the policy a scope shows, reasons, autonomy and revert, stale versions, tool switches, budgets, blocked models, skill settings, rollouts, step retry and skip, paused triggers and robots, a policy change reaching every node of a 3-node cluster, and a node without the add-on reported by the other |
 | governance: PolicySkillsTest | 2 | Skill settings and hooks set in the policy reach the next turn |
 | governance: GovernanceSerializationTest | 1 | Policy versions and audit entries survive the journal |
 | console-mcp: ConsoleMcpTest | 4 | The console over MCP: tools offered by group and role, 401 without a valid token, actions checked and audited with `via` `mcp`, a refusal outside the caller's scope, a proposal that waits for a second person, payloads and deciding off until turned on |

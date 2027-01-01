@@ -499,6 +499,53 @@ class GovernanceTest {
     }
 
     @Test
+    void aScopedReaderSeesOnlyTheirPartOfThePolicyInAPolicyChange() {
+        Principal agentReader = Principal.of("eve", RoleGrant.of(ConsoleRole.VIEWER, Scope.agent("auto-review")));
+        Principal flowReader = Principal.of("wes", RoleGrant.of(ConsoleRole.VIEWER, Scope.workflow("gov-wait")));
+        Principal agentAdmin = Principal.of("pia", RoleGrant.of(ConsoleRole.POLICY_ADMIN, Scope.agent("auto-review")));
+        assertThat(agentReader.may(ControlAction.VIEW, Target.policy())).isFalse();
+        // Settings of another agent, of every agent, of another workflow, and ones that belong to no agent.
+        change(new PolicyChange.SetLimits("switchy", Json.object().put("other-agent", 1)),
+                new PolicyChange.SetLimits("*", Json.object().put("every-agent", 1)),
+                new PolicyChange.SetAssignment("gov-wait-long", List.of("person")),
+                new PolicyChange.BlockModel("hidden-model", true));
+        String why = "audit-policy-part";
+        List<PolicyChange> mine = List.of(new PolicyChange.SetLimits("auto-review", Json.object().put("mine", 7)));
+
+        Governance.Outcome done = await(gov.changePolicy(agentAdmin, mine, -1, why));
+        assertThat(done.after().path("limits")).isEqualTo(Json.parse("{\"auto-review\":{\"mine\":7}}"));
+        assertThat(Json.write(done.after())).doesNotContain("other-agent", "every-agent", "gov-wait-long", "hidden-model");
+        Governance.Outcome proposed = await(gov.proposePolicy(agentAdmin, List.of(new PolicyChange.SetLimits("auto-review",
+                Json.object().put("mine", 8))), -1, why, null, true));
+        await(gov.changePolicy(ADMIN, List.of(new PolicyChange.SetAssignment("gov-wait/wait", List.of("person"))), -1, why));
+        waitUntil(Duration.ofSeconds(5), () -> auditTargets(ADMIN, why).size() == 3);
+
+        List<AuditEntry> seen = await(gov.audit(agentReader, AuditQuery.lastDays(1).text(why)));
+        assertThat(seen).hasSize(2);
+        assertThat(Json.write(Json.toJson(seen))).doesNotContain("other-agent", "every-agent", "gov-wait", "hidden-model");
+        AuditEntry proposal = seen.get(0), changed = seen.get(1);
+        assertThat(changed.before().has("limits")).isFalse();
+        assertThat(changed.after().path("limits").path("auto-review").path("mine").asInt()).isEqualTo(7);
+        assertThat(changed.detail()).contains("limits.auto-review.mine");
+        assertThat(proposal.before().path("limits").path("auto-review").path("mine").asInt()).isEqualTo(7);
+        assertThat(proposal.after().path("changes").get(0).path("limits").path("mine").asInt()).isEqualTo(8);
+
+        List<AuditEntry> flow = await(gov.audit(flowReader, AuditQuery.lastDays(1).text(why)));
+        assertThat(flow).hasSize(1);
+        assertThat(Json.write(Json.toJson(flow))).doesNotContain("other-agent", "every-agent", "gov-wait-long", "hidden-model", "auto-review");
+        assertThat(flow.get(0).after().path("assignment").path("gov-wait/wait")).hasSize(1);
+
+        // Without a scope the whole policy is there, before and after.
+        for (AuditEntry e : audit(AuditQuery.lastDays(1).text(why))) {
+            assertThat(Json.write(e.before())).contains("other-agent", "every-agent", "gov-wait-long", "hidden-model");
+        }
+        await(gov.withdrawProposal(ADMIN, proposed.after().path("id").asText(), "test over"));
+        change(new PolicyChange.SetLimits("switchy", null), new PolicyChange.SetLimits("*", null),
+                new PolicyChange.SetLimits("auto-review", null), new PolicyChange.SetAssignment("gov-wait-long", null),
+                new PolicyChange.SetAssignment("gov-wait/wait", null), new PolicyChange.BlockModel("hidden-model", false));
+    }
+
+    @Test
     void aWorkflowScopeShowsTheAuditEntriesOfItsInstancesAndNoOther() {
         Principal scoped = Principal.of("wes", RoleGrant.of(ConsoleRole.VIEWER, Scope.workflow("gov-wait")));
         String why = "audit-scope-workflow";
