@@ -454,6 +454,11 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
                 if (t != null) failStep(s, t, node(t.nodeId()), "DISPATCH_FAILED", String.valueOf(c.error().getMessage()), true);
                 yield Effect().none();
             }
+            case CorrelationFailed c -> {
+                Token t = started(s, c.stepKey(), c.attempt(), "event");
+                if (t != null) failStep(s, t, node(t.nodeId()), "EXPRESSION", c.message(), false);
+                yield Effect().none();
+            }
             case Cancel c -> {
                 if (!s.running()) {
                     c.replyTo().tell(new Ack(false, "The workflow is not running"));
@@ -927,9 +932,15 @@ public final class WorkflowEntity extends EventSourcedBehavior<WorkflowCommand, 
             case "event" -> {
                 String key;
                 try {
-                    key = svc.expressions.evaluate(node.correlation(), exprContext(s, null)).asText();
+                    JsonNode k = svc.expressions.evaluate(node.correlation(), exprContext(s, null));
+                    if (k == null || k.isNull() || !k.isValueNode()) {
+                        // Waiting on no key would never end: an event is always published with one.
+                        throw new IllegalStateException("The correlation expression \"" + node.correlation()
+                                + "\" gave no key to wait for");
+                    }
+                    key = k.asText();
                 } catch (RuntimeException e) {
-                    ctx.getSelf().tell(new DispatchFailed(t.stepKey(), t.attempt(), e));
+                    ctx.getSelf().tell(new CorrelationFailed(t.stepKey(), t.attempt(), e.getMessage()));
                     return;
                 }
                 svc.subscribeEvent(node.event(), key, instanceId, t.stepKey(), t.attempt());

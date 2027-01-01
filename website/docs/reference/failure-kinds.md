@@ -44,7 +44,7 @@ description: "What each failure kind means for an agent's turn and for a workflo
 | `PLANNER_<kind>` | The planner's turn failed | For model failure and busy |
 | `PLAN_INVALID` | No acceptable plan after `maxPlanAttempts` | No |
 | `PLAN_<status>` | The plan's own instance did not complete | No |
-| `INPUT`, `EXPRESSION` | An expression could not be evaluated | No |
+| `INPUT`, `EXPRESSION` | An expression could not be evaluated, or an event step's `correlation` gave no key | No |
 | `ERASED` | The payloads it needed were erased | No |
 | `FAIL_NODE` | The instance reached a `fail` node | |
 | `NO_PATH` | Every branch ended without reaching an `end` node | |

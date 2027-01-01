@@ -9,12 +9,12 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 ./gradlew test
 ```
 
-159 tests. The Postgres tests start their own embedded Postgres. Add `--rerun` to run them again when nothing has changed.
+240 tests. The Postgres tests start their own embedded Postgres. Add `--rerun` to run them again when nothing has changed.
 
 | Module | Tests | Covers |
 | --- | --- | --- |
 | core: AgentSessionTest | 23 | Tools, approvals (ask above a limit, reject, propose only), output schema retry, budgets per call, session and day, durability rules 2 and 3 after a crash, pause, resume, rollback, fallback model, streaming, summarising history, guardrails, repeated turn ids, erasure |
-| core: WorkflowTest | 14 | Every node type, retries then onError, parallel and join, compensation, a non-idempotent tool sent to a person after a crash, version pinning, validation, cancel |
+| core: WorkflowTest | 15 | Every node type, an event step whose correlation gives no key, retries then onError, parallel and join, compensation, a non-idempotent tool sent to a person after a crash, version pinning, validation, cancel |
 | core: DirectoryTest | 5 | Role and person inboxes, delegation, register, update, retire and find, presence kept out of the journal and surviving the loss of one node of three |
 | core: TaskNodeTest | 10 | With `waitForFree` a task waits for a person and stays out of the role inbox, the same directory state gives the same choice, a crash after assignment offers the task once, declines move the task on and never back, going away hands tasks on, escalation by capability, the policy alone moves a step between an agent and a person, limits in the `when` expression, no names in the journal, validation |
 | core: TriggerTest | 5 | An event published twice starts one workflow, an event starts a session, schedules on time with a test clock, missed runs run once or skipped and never fired twice, cron |
