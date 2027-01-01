@@ -99,14 +99,15 @@ public final class Governance {
                 .thenApply(PolicyEntity.History::versions);
     }
 
-    /** Audit entries the principal may see: all of them for an unscoped role, else those of their scope's targets. */
+    /**
+     * Audit entries the principal may see: all of them for an unscoped role, else those whose target is in scope,
+     * checked as for any other read. An entry recorded before entries carried their workflow and role is shown to a
+     * scoped principal only when its target names the agent or workflow.
+     */
     public CompletionStage<List<AuditEntry>> audit(Principal who, AuditQuery query) {
         if (!who.has(ConsoleRole.VIEWER)) throw new NotAllowedException(who.id() + " has no console role", true);
-        boolean unscoped = who.grants().stream().anyMatch(g -> g.scope().kind() == Scope.Kind.ALL);
-        return audit.search(query).thenApply(list -> unscoped ? list : list.stream()
-                .filter(e -> who.grants().stream().anyMatch(g -> g.scope().value() != null
-                        && e.target() != null && e.target().contains(g.scope().value())))
-                .toList());
+        return audit.search(query).thenApply(list -> list.stream()
+                .filter(e -> who.may(ControlAction.VIEW, e.scopeTarget())).toList());
     }
 
     /** True when the principal may take this action on this target; for showing or hiding buttons. */
@@ -560,7 +561,8 @@ public final class Governance {
                 String outcome = cause != null ? "FAILED" : o.done() ? "DONE" : "NOT_DONE";
                 String detail = cause != null ? cause.getMessage() : o.message();
                 record(new AuditEntry(UUID.randomUUID().toString(), Instant.now(), who.id(), action.name(), target.kind(),
-                        target.id(), reason, beforeState, o == null ? null : o.after(), outcome, detail, who.via()));
+                        target.id(), reason, beforeState, o == null ? null : o.after(), outcome, detail, who.via(),
+                        target));
                 if (cause != null) throw new java.util.concurrent.CompletionException(cause);
                 return o;
             });
@@ -570,7 +572,7 @@ public final class Governance {
     private CompletionStage<Outcome> refuse(Principal who, ControlAction action, Target target, String reason) {
         String msg = who.id() + " may not " + words(action) + " " + target.kind() + " " + target.id();
         record(new AuditEntry(UUID.randomUUID().toString(), Instant.now(), who.id(), action.name(), target.kind(),
-                target.id(), reason, null, null, "REFUSED", msg, who.via()));
+                target.id(), reason, null, null, "REFUSED", msg, who.via(), target));
         return CompletableFuture.failedFuture(new NotAllowedException(msg, true));
     }
 

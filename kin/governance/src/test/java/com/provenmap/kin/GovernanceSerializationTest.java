@@ -76,5 +76,10 @@ class GovernanceSerializationTest {
                 "e1", java.time.Instant.parse("2026-12-19T00:00:00Z"), "ola", "PAUSE_AGENT", "agent", "a", "spike",
                 Json.object().put("paused", false), null, "DONE", "a is paused"));
         assertThat(roundTrip(entry)).isEqualTo(entry);
+        var scoped = new com.provenmap.kin.governance.internal.AuditDayEntity.Recorded(new com.provenmap.kin.governance.AuditEntry(
+                "e2", java.time.Instant.parse("2026-12-19T00:00:00Z"), "sam", "DECIDE_TASK", "task", "t-1", "ok",
+                null, null, "DONE", null, null,
+                com.provenmap.kin.governance.Target.task("t-1", "finance", new java.math.BigDecimal("500.50"))));
+        assertThat(roundTrip(scoped)).isEqualTo(scoped);
     }
 }

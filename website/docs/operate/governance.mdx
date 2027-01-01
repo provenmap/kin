@@ -62,3 +62,5 @@ A policy can be stricter or looser than the agent's code. Your own `ApprovalPoli
 ## Audit log
 
 Each entry has who, what, the target, the reason, and the state before and after. An action taken [through MCP](console-mcp.mdx) also has `via` set to `mcp`. It is kept in the journal by default. Pass your own `AuditLog` to `Governance.extension(auditLog)` to write it elsewhere. One query covers at most 92 days.
+
+A scoped role sees the entries whose target is in its scope: `Scope.agent("refund")` shows entries about the agent `refund` and its sessions and turns, and none about `refund-review`.
