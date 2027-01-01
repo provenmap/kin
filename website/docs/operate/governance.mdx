@@ -33,6 +33,8 @@ A call the principal may not make fails with `NotAllowedException` and is writte
 
 A `Scope` narrows a role to an agent type, a workflow or a task role. `Scope.role("finance").upTo("500")` lets an approver decide finance tasks up to 500.
 
+In the [console](console.mdx), `Scope.workflow("return-request")` opens the pages of that workflow and its instances, and not those of other workflows. With `POLICY_ADMIN` it also opens the [editor](edit-workflows.mdx) for that workflow, which lists every agent and tool in the application, because a step may use any of them. Tasks are scoped by role, so an operator scoped to a workflow cannot reassign its tasks. The **Participants** and **Policies** pages need a role without a scope.
+
 ## Autonomy
 
 One setting per agent type decides the approval of every tool call that changes something:

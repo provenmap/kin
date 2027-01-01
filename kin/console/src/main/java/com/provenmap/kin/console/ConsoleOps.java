@@ -10,6 +10,7 @@ import com.provenmap.kin.governance.ControlAction;
 import com.provenmap.kin.governance.NotAllowedException;
 import com.provenmap.kin.governance.Policy;
 import com.provenmap.kin.governance.Principal;
+import com.provenmap.kin.governance.Scope;
 import com.provenmap.kin.governance.Target;
 import com.provenmap.kin.inbox.PendingTask;
 import com.provenmap.kin.json.Json;
@@ -118,9 +119,22 @@ final class ConsoleOps extends AllDirectives {
                 .<SpecEntity.SpecReply>ask(r -> new SpecEntity.Get(version, r), svc.askTimeout);
     }
 
-    /** Every published workflow: from the journal where it can list ids, and from the instances seen. */
+    /** True when the principal may publish some workflow: a scope on an agent or a task role covers none. */
+    private static boolean publishes(Principal p) {
+        return p.grants().stream().anyMatch(g -> g.role().includes(ControlAction.PUBLISH_WORKFLOW.role())
+                && (g.scope().kind() == Scope.Kind.ALL || g.scope().kind() == Scope.Kind.WORKFLOW));
+    }
+
+    private static void needsARole(Principal p) {
+        if (!p.has(ConsoleRole.VIEWER)) throw new NotAllowedException(p.id() + " has no console role", true);
+    }
+
+    /**
+     * Every published workflow the principal may see: from the journal where it can list ids, and from the instances
+     * seen.
+     */
     CompletionStage<JsonNode> workflows(Principal p) {
-        api.gov.policy(p);
+        needsARole(p);
         return api.journal.persistenceIds(20_000).thenCompose(ids -> {
             TreeSet<String> wf = new TreeSet<>();
             for (String id : ids) if (id.startsWith(SPEC_PREFIX)) wf.add(id.substring(SPEC_PREFIX.length()));
@@ -149,7 +163,7 @@ final class ConsoleOps extends AllDirectives {
                 ObjectNode out = Json.object();
                 ArrayNode a = out.putArray("workflows");
                 rows.forEach(r -> a.add(r.join()));
-                out.put("mayPublish", p.has(ConsoleRole.POLICY_ADMIN));
+                out.put("mayPublish", publishes(p));
                 return out;
             });
         });
@@ -173,9 +187,14 @@ final class ConsoleOps extends AllDirectives {
         });
     }
 
+    /** Checks a spec as publishing would. For who may see everything, and who may publish this workflow. */
     CompletionStage<JsonNode> validate(Principal p, JsonNode b) {
-        api.gov.policy(p);
         JsonNode spec = b.path("spec");
+        String id = spec.path("id").asText("");
+        if (!api.gov.may(p, ControlAction.PUBLISH_WORKFLOW, Target.workflow(id))
+                && !api.gov.may(p, ControlAction.VIEW, Target.policy())) {
+            throw new NotAllowedException("You may not check a spec of workflow " + id, true);
+        }
         if (!spec.isObject()) throw new IllegalArgumentException("spec must be a JSON object");
         var v = api.runtime.workflows().validate(spec);
         ObjectNode out = Json.object().put("valid", v.valid());
@@ -187,9 +206,14 @@ final class ConsoleOps extends AllDirectives {
     /**
      * What a step can use: the agents, tools, outside systems, abilities, approver roles and workflows this application
      * has. The step editor offers these as choices; {@code validate} still decides whether a spec is right.
+     *
+     * <p>For who may see everything, and who may publish a workflow. A publisher scoped to one workflow gets every
+     * agent and tool, since a step of that workflow may use any of them, and only the workflows in their scope.
      */
     CompletionStage<JsonNode> workflowParts(Principal p) {
-        api.gov.policy(p);
+        if (!publishes(p) && !api.gov.may(p, ControlAction.VIEW, Target.policy())) {
+            throw new NotAllowedException("Editing a workflow needs the policy admin role", true);
+        }
         var svc = api.runtime.services();
         ObjectNode out = Json.object();
         TreeSet<String> roles = new TreeSet<>();
@@ -260,9 +284,12 @@ final class ConsoleOps extends AllDirectives {
         return out;
     }
 
-    /** Instances by workflow, status, subject and age, newest activity first. At most {@code limit} (200). */
+    /**
+     * The instances the principal may see, by workflow, status, subject and age, newest activity first. At most
+     * {@code limit} (200). One whose workflow is not known is in no scope but {@link Scope#all()}.
+     */
     CompletionStage<JsonNode> instances(Principal p, Map<String, String> q) {
-        api.gov.policy(p);
+        needsARole(p);
         String workflow = blank(q.get("workflow"));
         String status = blank(q.get("status"));
         String subject = blank(q.get("subject"));
@@ -271,7 +298,9 @@ final class ConsoleOps extends AllDirectives {
         Duration newerThan = hours(q.get("newerThanHours"));
         int limit = Math.max(1, Math.min(500, q.containsKey("limit") ? Integer.parseInt(q.get("limit")) : 200));
         Instant now = Instant.now();
-        List<ConsoleReadModel.Instance> all = api.model.instances().stream()
+        List<ConsoleReadModel.Instance> visible = api.model.instances().stream()
+                .filter(i -> api.gov.may(p, ControlAction.VIEW, Target.instance(i.id(), i.workflowId()))).toList();
+        List<ConsoleReadModel.Instance> all = visible.stream()
                 .filter(i -> workflow == null || workflow.equals(i.workflowId()))
                 .filter(i -> status == null || status.equalsIgnoreCase(i.status())
                         || ("STUCK".equalsIgnoreCase(status) && "RUNNING".equals(i.status()) && i.lastAt() != null
@@ -280,53 +309,56 @@ final class ConsoleOps extends AllDirectives {
                 .filter(i -> text == null || i.id().toLowerCase(Locale.ROOT).contains(text.toLowerCase(Locale.ROOT)))
                 .filter(i -> olderThan == null || (i.startedAt() != null && i.startedAt().isBefore(now.minus(olderThan))))
                 .filter(i -> newerThan == null || (i.startedAt() != null && i.startedAt().isAfter(now.minus(newerThan))))
-                .filter(i -> i.workflowId() == null || api.gov.may(p, ControlAction.VIEW, Target.workflow(i.workflowId())))
                 .sorted(Comparator.comparing((ConsoleReadModel.Instance i) -> i.lastAt() == null ? Instant.EPOCH : i.lastAt()).reversed())
                 .toList();
         ObjectNode out = Json.object().put("total", all.size()).put("readModelLoaded", api.model.loaded());
         ArrayNode a = out.putArray("instances");
         all.stream().limit(limit).forEach(i -> a.add(ConsoleApi.instanceJson(i)));
         TreeSet<String> wfs = new TreeSet<>();
-        api.model.instances().forEach(i -> { if (i.workflowId() != null) wfs.add(i.workflowId()); });
+        visible.forEach(i -> { if (i.workflowId() != null) wfs.add(i.workflowId()); });
         out.set("workflows", Json.mapper().valueToTree(wfs));
         return CompletableFuture.completedFuture(out);
     }
 
     /** One instance: its status and steps, the spec version it runs, and its open tasks; with what the caller may do. */
     CompletionStage<JsonNode> instance(Principal p, String id) {
-        api.gov.policy(p);
+        needsARole(p);
         var status = api.runtime.workflows().status(id).toCompletableFuture();
         var spec = api.runtime.workflows().specOf(id).toCompletableFuture().exceptionally(e -> null);
         var tasks = api.runtime.tasks().pending(null).toCompletableFuture().exceptionally(e -> List.of());
         return status.thenCombine(spec, (s, sp) -> {
+            // Scope first, so that a scoped reader is not told which ids outside their scope exist.
+            Target t = Target.instance(id, s == null ? null : s.workflowId());
+            if (!api.gov.may(p, ControlAction.VIEW, t)) {
+                throw new NotAllowedException("You may not view instance " + id, true);
+            }
             if (s == null || s.status() == com.provenmap.kin.workflow.WorkflowStatus.Status.NOT_STARTED) {
                 throw new ConsoleApi.NotFound("No workflow instance " + id);
-            }
-            if (s.workflowId() != null && !api.gov.may(p, ControlAction.VIEW, Target.instance(id, s.workflowId()))) {
-                throw new NotAllowedException("You may not view instance " + id, true);
             }
             ObjectNode out = Json.object();
             out.set("status", Json.toJson(s));
             if (sp != null) out.set("spec", sp);
-            Target t = Target.instance(id, s.workflowId());
             out.putObject("may").put("cancel", api.gov.may(p, ControlAction.CANCEL_WORKFLOW, t))
                     .put("retry", api.gov.may(p, ControlAction.RETRY_STEP, t))
-                    .put("skip", api.gov.may(p, ControlAction.SKIP_STEP, t))
-                    .put("reassign", p.has(ConsoleRole.OPERATOR));
+                    .put("skip", api.gov.may(p, ControlAction.SKIP_STEP, t));
             var rm = api.model.instance(id);
             if (rm != null && rm.subjectId() != null) out.put("subjectId", rm.subjectId());
             return out;
         }).thenCombine(tasks, (out, list) -> {
             ArrayNode open = out.putArray("tasks");
+            // Tasks are scoped by role, not by workflow.
+            boolean reassign = api.gov.may(p, ControlAction.REASSIGN_TASK, Target.task(id, null, null));
             for (PendingTask pt : list) {
                 var task = pt.task();
                 if (!ofInstance(task.taskId(), id)) continue;
+                reassign |= api.gov.may(p, ControlAction.REASSIGN_TASK, Target.task(task.taskId(), task.role(), null));
                 open.addObject().put("taskId", task.taskId()).put("title", task.title()).put("role", task.role())
                         .put("kind", task.kind().name())
                         .put("assignee", task.assignee() == null ? null : task.assignee().toString())
                         .put("createdAt", task.createdAt() == null ? null : task.createdAt().toString())
                         .put("deadline", task.deadline() == null ? null : task.deadline().toString());
             }
+            ((ObjectNode) out.get("may")).put("reassign", reassign);
             return (JsonNode) out;
         });
     }

@@ -122,14 +122,17 @@ public final class ConsoleOperations {
         return run(() -> api.ops.spec(p, workflowId, version));
     }
 
-    /** Checks {@code body.spec} as publishing would, and publishes nothing. */
+    /**
+     * Checks {@code body.spec} as publishing would, and publishes nothing. A scoped principal needs to be able to
+     * publish that workflow.
+     */
     public CompletionStage<JsonNode> validateWorkflow(Principal p, JsonNode body) {
         return run(() -> api.ops.validate(p, body));
     }
 
     /**
-     * Workflow instances, latest activity first. {@code query} may hold {@code workflow}, {@code status},
-     * {@code subject}, {@code q}, {@code olderThanHours}, {@code newerThanHours} and {@code limit}.
+     * The workflow instances the principal may see, latest activity first. {@code query} may hold {@code workflow},
+     * {@code status}, {@code subject}, {@code q}, {@code olderThanHours}, {@code newerThanHours} and {@code limit}.
      */
     public CompletionStage<JsonNode> instances(Principal p, Map<String, String> query) {
         return run(() -> api.ops.instances(p, query == null ? Map.of() : query));
@@ -140,7 +143,7 @@ public final class ConsoleOperations {
         return run(() -> api.ops.instance(p, instanceId));
     }
 
-    /** People, robots, agents and triggers, with presence and what each can do. */
+    /** People, robots, agents and triggers, with presence and what each can do. Needs a role without a scope. */
     public CompletionStage<JsonNode> participants(Principal p) {
         return run(() -> api.ops.participants(p));
     }

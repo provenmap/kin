@@ -113,7 +113,10 @@ class ConsoleTest {
                         DevUser.of("olu", "pw-o", RoleGrant.of(ConsoleRole.OPERATOR)),
                         DevUser.of("pat", "pw-t", RoleGrant.of(ConsoleRole.POLICY_ADMIN)),
                         DevUser.of("rae", "pw-r", RoleGrant.of(ConsoleRole.VIEWER, Scope.agent("refunder"))),
-                        DevUser.of("nia", "pw-n", RoleGrant.of(ConsoleRole.VIEWER, Scope.agent("another")))))
+                        DevUser.of("nia", "pw-n", RoleGrant.of(ConsoleRole.VIEWER, Scope.agent("another"))),
+                        DevUser.of("wes", "pw-w", RoleGrant.of(ConsoleRole.VIEWER, Scope.workflow("s-mine"))),
+                        DevUser.of("oda", "pw-d", RoleGrant.of(ConsoleRole.OPERATOR, Scope.workflow("s-mine"))),
+                        DevUser.of("wyn", "pw-y", RoleGrant.of(ConsoleRole.POLICY_ADMIN, Scope.workflow("s-mine")))))
                 .notifier(new Notifier() {
                     @Override
                     public void reviewRequested(Notice n) {
@@ -574,6 +577,91 @@ class ConsoleTest {
         } finally {
             Governance.of(runtime).changePolicy(ana, List.of(new com.provenmap.kin.governance.PolicyChange.SetLimits("another", null)),
                     -1, "test over").toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void someoneScopedToAWorkflowUsesItsPagesAndSeesNoOther() throws Exception {
+        Principal ana = Principal.of("ana", RoleGrant.of(ConsoleRole.ADMIN));
+        String mine = "{\"schemaVersion\":\"1\",\"id\":\"s-mine\",\"start\":\"review\",\"nodes\":[{\"id\":\"review\",\"type\":\"human\","
+                + "\"role\":\"ops\",\"title\":\"Check it\",\"next\":\"done\"},{\"id\":\"done\",\"type\":\"end\"}]}";
+        String other = mine.replace("s-mine", "s-other");
+        for (String spec : List.of(mine, other)) {
+            assertThat(Governance.of(runtime).publishWorkflow(ana, Json.parse(spec), "test").toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS).done()).isTrue();
+        }
+        runtime.workflows().start("s-mine", "sm-1", Json.object(), com.provenmap.kin.workflow.StartOptions.defaults())
+                .toCompletableFuture().get(5, TimeUnit.SECONDS);
+        runtime.workflows().start("s-other", "so-1", Json.object(), com.provenmap.kin.workflow.StartOptions.defaults())
+                .toCompletableFuture().get(5, TimeUnit.SECONDS);
+        // An instance the console first hears of when it ends: its workflow is not known.
+        runtime.services().activity.publish("workflow", "sx-1", "WorkflowCancelled", Json.object());
+        User vic = new User().signIn("vic", "pw-v");
+        waitUntil(() -> {
+            try {
+                String all = vic.json("api/v1/instances?q=s").toString();
+                return all.contains("sm-1") && all.contains("so-1") && all.contains("sx-1")
+                        && vic.json("api/v1/instances/sm-1").path("tasks").size() == 1;
+            } catch (Exception e) {
+                return false;
+            }
+        });
+
+        try {
+            User wes = new User().signIn("wes", "pw-w");
+            JsonNode list = wes.json("api/v1/workflows");
+            assertThat(list.path("workflows").findValuesAsText("id")).containsExactly("s-mine");
+            assertThat(list.path("mayPublish").asBoolean()).isFalse();
+            JsonNode instances = wes.json("api/v1/instances");
+            assertThat(instances.path("instances").findValuesAsText("id")).containsExactly("sm-1");
+            assertThat(instances.path("total").asInt()).isEqualTo(1);
+            assertThat(instances.path("workflows").toString()).isEqualTo("[\"s-mine\"]");
+            assertThat(wes.json("api/v1/instances?workflow=s-other").path("total").asInt()).isZero();
+            JsonNode inst = wes.json("api/v1/instances/sm-1");
+            assertThat(inst.path("status").path("workflowId").asText()).isEqualTo("s-mine");
+            assertThat(inst.path("tasks").size()).isEqualTo(1);
+            assertThat(inst.path("may").path("cancel").asBoolean()).isFalse();
+            // Another workflow's instance and one that does not exist get the same answer.
+            assertThat(wes.get("api/v1/instances/so-1").statusCode()).isEqualTo(403);
+            assertThat(wes.get("api/v1/instances/nope").statusCode()).isEqualTo(403);
+            // A viewer does not edit, and the participants page is for people who may see everything.
+            assertThat(wes.get("api/v1/workflow-parts").statusCode()).isEqualTo(403);
+            assertThat(wes.post("api/v1/workflows/validate", "{\"spec\":" + mine + "}").statusCode()).isEqualTo(403);
+            assertThat(wes.get("api/v1/participants").statusCode()).isEqualTo(403);
+
+            // A scope on an agent reaches no workflow.
+            User rae = new User().signIn("rae", "pw-r");
+            assertThat(rae.json("api/v1/workflows").path("workflows").size()).isZero();
+            assertThat(rae.json("api/v1/instances").path("total").asInt()).isZero();
+            assertThat(rae.json("api/v1/instances").path("workflows").size()).isZero();
+
+            // The workflow's publisher gets what the editor needs, for that workflow only.
+            User wyn = new User().signIn("wyn", "pw-y");
+            assertThat(wyn.json("api/v1/workflows").path("mayPublish").asBoolean()).isTrue();
+            JsonNode parts = wyn.json("api/v1/workflow-parts");
+            assertThat(parts.path("agents").findValuesAsText("name")).contains("refunder");
+            HttpResponse<String> checked = wyn.post("api/v1/workflows/validate", "{\"spec\":" + mine + "}");
+            assertThat(checked.statusCode()).as(checked.body()).isEqualTo(200);
+            assertThat(Json.parse(checked.body()).path("valid").asBoolean()).isTrue();
+            assertThat(wyn.post("api/v1/workflows/validate", "{\"spec\":" + other + "}").statusCode()).isEqualTo(403);
+            HttpResponse<String> published = wyn.post("api/v1/workflows/publish", "{\"spec\":" + mine + ",\"reason\":\"again\"}");
+            assertThat(Json.parse(published.body()).path("done").asBoolean()).as(published.body()).isTrue();
+
+            // The workflow's operator may cancel. Tasks are scoped by role, so the page offers no Reassign.
+            User oda = new User().signIn("oda", "pw-d");
+            JsonNode may = oda.json("api/v1/instances/sm-1").path("may");
+            assertThat(may.path("cancel").asBoolean()).isTrue();
+            assertThat(may.path("reassign").asBoolean()).isFalse();
+            assertThat(new User().signIn("olu", "pw-o").json("api/v1/instances/sm-1").path("may").path("reassign").asBoolean()).isTrue();
+            assertThat(oda.post("api/v1/instances/so-1/cancel", "{\"reason\":\"x\"}").statusCode()).isEqualTo(403);
+            HttpResponse<String> cancelled = oda.post("api/v1/instances/sm-1/cancel", "{\"reason\":\"test over\"}");
+            assertThat(Json.parse(cancelled.body()).path("done").asBoolean()).as(cancelled.body()).isTrue();
+        } finally {
+            for (String id : List.of("sm-1", "so-1")) {
+                runtime.workflows().cancel(id, "ana", "test over").toCompletableFuture().get(5, TimeUnit.SECONDS);
+            }
+            waitUntil(() -> runtime.tasks().pending(null).toCompletableFuture().join().stream().map(t -> t.task().taskId())
+                    .noneMatch(t -> ConsoleOps.ofInstance(t, "sm-1") || ConsoleOps.ofInstance(t, "so-1")));
         }
     }
 
