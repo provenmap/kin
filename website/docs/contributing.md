@@ -5,11 +5,16 @@ description: "Build and test the library, find your way around the repository, a
 
 ## Build and test
 
-You need Java 21. On macOS with Homebrew, set:
+You need Java 17 to 27 to run Gradle 9.9.4. The build compiles and tests with Java 21, and Gradle downloads a JDK 21 if it finds none.
+
+```bash
+./gradlew test
+```
+
+If `java` is not on your `PATH`, set `JAVA_HOME` to your JDK first. For Homebrew's `openjdk@21` on an Apple silicon Mac:
 
 ```bash
 export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
-./gradlew test
 ```
 
 The Postgres tests start their own embedded Postgres. Add `--rerun` to run tests again when nothing has changed.
