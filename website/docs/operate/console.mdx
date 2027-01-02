@@ -30,6 +30,7 @@ Development users have passwords in code. The console logs a warning when they a
 ```
 
 - **Sign-in:** `OidcAuth` uses OpenID Connect. `ConsoleAuth.trustedHeader` trusts a header from a proxy, and is safe only when nothing can reach the console except through that proxy. Or implement `ConsoleAuth`.
+- **Roles that change:** a session lasts 8 hours by default. Set `currentRoles` on `OidcAuth`, or implement `ConsoleAuth.current`, to look up a person's roles on every request. Without it, a role taken away at the identity provider works until the session ends. `trustedHeader` reads roles on every request.
 - **HTTPS:** serve it behind TLS and set `withSecureCookies(true)`.
 - **Signing key:** at least 32 bytes and the same on every node that serves the console. Without one, people are signed out when the node restarts.
 - **Redirect:** set `withPublicUrl` to the address browsers use.

@@ -612,6 +612,93 @@ class ConsoleTest {
     }
 
     @Test
+    void openingAnApprovalAndExportingTheLogAreRecordedAndSoIsARefusal() throws Exception {
+        Principal auditor = Principal.of("auditor", RoleGrant.of(ConsoleRole.ADMIN));
+        runtime.agents().ask("refunder", "read-1", Json.text("refund A2 700"), AskOptions.defaults().subject("cust-44")
+                .timeout(Duration.ofMinutes(1)));
+        waitUntil(() -> pending("/read-1").size() == 1);
+        String id = pending("/read-1").get(0);
+        try {
+            User vic = new User().signIn("vic", "pw-v");
+            assertThat(vic.json("api/v1/approvals/" + enc(id)).path("args").path("amount").asInt()).isEqualTo(700);
+            vic.json("api/v1/approvals/" + enc(id));
+            assertThat(new User().signIn("finn", "pw-f").get("api/v1/approvals/" + enc(id)).statusCode()).isEqualTo(403);
+            assertThat(vic.get("api/v1/audit.csv").statusCode()).isEqualTo(200);
+            assertThat(new User().signIn("zed", "pw-z").get("api/v1/audit.csv").statusCode()).isEqualTo(403);
+
+            waitUntil(() -> reads(auditor, id).size() == 2 && reads(auditor, "audit").size() == 2);
+            // Opened twice, recorded once: a page reads the task again when something changes.
+            assertThat(reads(auditor, id)).extracting(e -> e.by() + " " + e.action() + " " + e.outcome())
+                    .containsExactlyInAnyOrder("vic VIEW_TASK DONE", "finn VIEW_TASK REFUSED");
+            assertThat(reads(auditor, id)).filteredOn(e -> e.by().equals("vic")).singleElement()
+                    .satisfies(e -> assertThat(e.detail()).isEqualTo("subject cust-44"));
+            assertThat(reads(auditor, "audit")).extracting(e -> e.by() + " " + e.action() + " " + e.outcome())
+                    .containsExactlyInAnyOrder("vic EXPORT_AUDIT DONE", "zed EXPORT_AUDIT REFUSED");
+        } finally {
+            Governance.of(runtime).decide(auditor, id, com.provenmap.kin.approval.Decision.Kind.REJECT, "test over", null)
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS);
+            waitUntil(() -> pending("/read-1").isEmpty());
+        }
+    }
+
+    static List<com.provenmap.kin.governance.AuditEntry> reads(Principal who, String target) {
+        return Governance.of(runtime).audit(who, AuditQuery.lastDays(1)).toCompletableFuture().join().stream()
+                .filter(e -> target.equals(e.target()) && (e.action().equals("VIEW_TASK") || e.action().equals("EXPORT_AUDIT"))).toList();
+    }
+
+    @Test
+    void aRoleTakenAwayStopsWorkingInAnOpenSession() throws Exception {
+        var roles = new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CompletionStage<java.util.Optional<Principal>>>();
+        Principal max = Principal.of("max", RoleGrant.of(ConsoleRole.OPERATOR));
+        ConsoleAuth auth = new ConsoleAuth() {
+            @Override
+            public Kind kind() {
+                return Kind.PASSWORD;
+            }
+
+            @Override
+            public java.util.concurrent.CompletionStage<java.util.Optional<Principal>> signIn(String user, String password) {
+                return java.util.concurrent.CompletableFuture.completedFuture(java.util.Optional.of(max));
+            }
+
+            @Override
+            public java.util.concurrent.CompletionStage<java.util.Optional<Principal>> current(Principal signedIn) {
+                return roles.get();
+            }
+        };
+        roles.set(java.util.concurrent.CompletableFuture.completedFuture(java.util.Optional.of(max)));
+        ServerBinding other = Console.builder(runtime, auth).options(Console.Options.local(0)).start()
+                .toCompletableFuture().get(10, TimeUnit.SECONDS);
+        try {
+            String at = "http://127.0.0.1:" + other.localAddress().getPort() + "/api/v1/";
+            HttpClient http = HttpClient.newBuilder().cookieHandler(new CookieManager()).build();
+            http.send(HttpRequest.newBuilder(URI.create(at + "auth/login")).POST(HttpRequest.BodyPublishers.ofString("{}")).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            HttpRequest me = HttpRequest.newBuilder(URI.create(at + "me")).build();
+            JsonNode first = Json.parse(http.send(me, HttpResponse.BodyHandlers.ofString()).body());
+            assertThat(first.path("can").path("operate").asBoolean()).isTrue();
+
+            // Down to viewer, in the same session. The lookup cannot make them someone else.
+            roles.set(java.util.concurrent.CompletableFuture.completedFuture(java.util.Optional.of(
+                    Principal.of("someone", RoleGrant.of(ConsoleRole.VIEWER)))));
+            JsonNode second = Json.parse(http.send(me, HttpResponse.BodyHandlers.ofString()).body());
+            assertThat(second.path("can").path("operate").asBoolean()).isFalse();
+            assertThat(second.path("id").asText()).isEqualTo("max");
+            HttpRequest pause = HttpRequest.newBuilder(URI.create(at + "agents/refunder/pause"))
+                    .header("X-CSRF-Token", first.path("csrf").asText()).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+            assertThat(http.send(pause, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(403);
+
+            // No role any more, and a lookup that fails.
+            roles.set(java.util.concurrent.CompletableFuture.completedFuture(java.util.Optional.empty()));
+            assertThat(http.send(me, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(401);
+            roles.set(java.util.concurrent.CompletableFuture.failedFuture(new java.io.IOException("directory down")));
+            assertThat(http.send(me, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(503);
+        } finally {
+            other.unbind().toCompletableFuture().join();
+        }
+    }
+
+    @Test
     void someoneScopedToAWorkflowUsesItsPagesAndSeesNoOther() throws Exception {
         Principal ana = Principal.of("ana", RoleGrant.of(ConsoleRole.ADMIN));
         String mine = "{\"schemaVersion\":\"1\",\"id\":\"s-mine\",\"start\":\"review\",\"nodes\":[{\"id\":\"review\",\"type\":\"human\","

@@ -326,29 +326,48 @@ public final class Console extends AllDirectives {
      */
     private Route signedIn(Function<ConsoleApi.Caller, Route> inner) {
         return extractRequest(req -> optionalCookie(ConsoleSessions.COOKIE, c -> {
-            Optional<ConsoleApi.Caller> caller = Optional.empty();
             if (auth.kind() == ConsoleAuth.Kind.TRUSTED) {
                 Map<String, String> headers = new HashMap<>();
                 for (HttpHeader h : req.getHeaders()) headers.put(h.lowercaseName(), h.value());
-                caller = auth.fromHeaders(headers).map(p -> new ConsoleApi.Caller(p, "trusted:" + p.id(), options.showPayloads()));
-            } else if (c.isPresent()) {
-                caller = sessions.read(c.get().value()).map(s -> new ConsoleApi.Caller(s.principal(), s.sid(), options.showPayloads()));
+                return signedIn(req, auth.fromHeaders(headers)
+                        .map(p -> new ConsoleApi.Caller(p, "trusted:" + p.id(), options.showPayloads())), inner);
             }
-            if (caller.isEmpty()) return error(StatusCodes.UNAUTHORIZED, "Sign in first");
-            ConsoleApi.Caller who = caller.get();
-            boolean changes = !req.method().equals(HttpMethods.GET) && !req.method().equals(HttpMethods.HEAD);
-            if (changes) {
-                String token = req.getHeader("X-CSRF-Token").map(HttpHeader::value).orElse(null);
-                if (!sessions.csrfMatches(who.sid(), token)) return error(StatusCodes.FORBIDDEN, "Missing or wrong CSRF token");
-                Optional<String> origin = req.getHeader("Origin").map(HttpHeader::value);
-                Optional<String> host = req.getHeader("Host").map(HttpHeader::value);
-                if (origin.isPresent() && host.isPresent() && !origin.get().replaceFirst("^https?://", "").equals(host.get())
-                        && (options.publicUrl() == null || !options.publicUrl().startsWith(origin.get()))) {
-                    return error(StatusCodes.FORBIDDEN, "Request from another site");
+            Optional<ConsoleSessions.Session> session = c.flatMap(x -> sessions.read(x.value()));
+            if (session.isEmpty()) return signedIn(req, Optional.empty(), inner);
+            ConsoleSessions.Session s = session.get();
+            CompletionStage<Optional<Principal>> now;
+            try {
+                now = auth.current(s.principal());
+            } catch (RuntimeException e) {
+                now = CompletableFuture.failedFuture(e);
+            }
+            return onComplete(now, roles -> {
+                if (roles.isFailure()) {
+                    log.warn("Console: could not look up the roles of a signed-in person", roles.failed().get());
+                    return error(StatusCodes.SERVICE_UNAVAILABLE, "Your roles could not be checked. Try again.");
                 }
-            }
-            return inner.apply(who);
+                // The session says who it is; the lookup only says what they may do.
+                return signedIn(req, roles.get().map(p -> new ConsoleApi.Caller(new Principal(s.principal().id(), p.name(),
+                        p.grants()), s.sid(), options.showPayloads())), inner);
+            });
         }));
+    }
+
+    private Route signedIn(HttpRequest req, Optional<ConsoleApi.Caller> caller, Function<ConsoleApi.Caller, Route> inner) {
+        if (caller.isEmpty()) return error(StatusCodes.UNAUTHORIZED, "Sign in first");
+        ConsoleApi.Caller who = caller.get();
+        boolean changes = !req.method().equals(HttpMethods.GET) && !req.method().equals(HttpMethods.HEAD);
+        if (changes) {
+            String token = req.getHeader("X-CSRF-Token").map(HttpHeader::value).orElse(null);
+            if (!sessions.csrfMatches(who.sid(), token)) return error(StatusCodes.FORBIDDEN, "Missing or wrong CSRF token");
+            Optional<String> origin = req.getHeader("Origin").map(HttpHeader::value);
+            Optional<String> host = req.getHeader("Host").map(HttpHeader::value);
+            if (origin.isPresent() && host.isPresent() && !origin.get().replaceFirst("^https?://", "").equals(host.get())
+                    && (options.publicUrl() == null || !options.publicUrl().startsWith(origin.get()))) {
+                return error(StatusCodes.FORBIDDEN, "Request from another site");
+            }
+        }
+        return inner.apply(who);
     }
 
     String csrf(ConsoleApi.Caller c) {

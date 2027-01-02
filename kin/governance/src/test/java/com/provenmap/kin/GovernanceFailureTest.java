@@ -2,10 +2,16 @@ package com.provenmap.kin;
 
 import com.typesafe.config.ConfigFactory;
 import com.provenmap.kin.agent.AgentDefinition;
+import com.provenmap.kin.governance.AuditEntry;
+import com.provenmap.kin.governance.AuditLog;
+import com.provenmap.kin.governance.AuditQuery;
+import com.provenmap.kin.governance.ConsoleRole;
 import com.provenmap.kin.governance.Governance;
 import com.provenmap.kin.governance.Policy;
 import com.provenmap.kin.governance.PolicyChange;
 import com.provenmap.kin.governance.PolicyVersion;
+import com.provenmap.kin.governance.Principal;
+import com.provenmap.kin.governance.RoleGrant;
 import com.provenmap.kin.governance.ToolSwitch;
 import com.provenmap.kin.governance.internal.PolicyCache;
 import com.provenmap.kin.governance.internal.PolicyEntity;
@@ -31,14 +37,19 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Predicate;
 
 import static com.provenmap.kin.TestSupport.await;
 import static com.provenmap.kin.TestSupport.waitUntil;
 import static com.provenmap.kin.model.ScriptedModelGateway.reply;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** Governance when the policy is not loaded yet, or an update is lost. */
+/** Governance when the audit log cannot be written, the policy is not loaded yet, or an update is lost. */
 class GovernanceFailureTest {
+
+    static final Principal ADMIN = Principal.of("ada", RoleGrant.of(ConsoleRole.ADMIN));
+    static final Principal VIEWER = Principal.of("vic", RoleGrant.of(ConsoleRole.VIEWER));
 
     record Refund() implements Tool {
         public ToolDescriptor descriptor() {
@@ -50,6 +61,26 @@ class GovernanceFailureTest {
         }
     }
 
+    /** Keeps entries in memory, and fails the writes it is told to. */
+    static final class FlakyLog implements AuditLog {
+        final List<AuditEntry> written = new CopyOnWriteArrayList<>();
+        final List<AuditEntry> failed = new CopyOnWriteArrayList<>();
+        volatile Predicate<AuditEntry> fails = e -> false;
+
+        public CompletionStage<Void> record(AuditEntry e) {
+            if (fails.test(e)) {
+                failed.add(e);
+                return CompletableFuture.failedFuture(new java.io.IOException("the log is down"));
+            }
+            written.add(e);
+            return CompletableFuture.completedFuture(null);
+        }
+
+        public CompletionStage<List<AuditEntry>> search(AuditQuery q) {
+            return CompletableFuture.completedFuture(List.copyOf(written));
+        }
+    }
+
     static Kin.Builder builder(ActorTestKit kit, List<ModelRequest> seen) {
         return Kin.builder(kit.system())
                 .modelGateway(new ScriptedModelGateway(r -> {
@@ -58,6 +89,42 @@ class GovernanceFailureTest {
                 }))
                 .tools(new ToolRegistry().register(new Refund()))
                 .agent(AgentDefinition.builder("clerk", "1").systemPrompt("c", "1", "Clerk.").model("m").tool("refund").build());
+    }
+
+    @Test
+    void anActionIsNotTakenUnlessTheLogHasItFirstAndItsOutcomeIsWrittenAgainUntilItIs() {
+        ActorTestKit kit = TestSupport.testKit();
+        try {
+            FlakyLog log = new FlakyLog();
+            Kin runtime = builder(kit, new CopyOnWriteArrayList<>()).extension(Governance.extension(log)).start();
+            Governance gov = Governance.of(runtime);
+
+            log.fails = e -> true;
+            assertThatThrownBy(() -> gov.pauseAgent(ADMIN, "clerk", "spike").toCompletableFuture().join())
+                    .hasRootCauseInstanceOf(IllegalStateException.class).hasMessageContaining("Nothing was done");
+            assertThat(await(runtime.agents().status("clerk")).paused()).isFalse();
+            assertThat(log.failed).extracting(AuditEntry::outcome).containsOnly("STARTED").hasSize(2);
+
+            // The log takes the start, and then is down for the first two tries of the outcome.
+            log.failed.clear();
+            log.fails = e -> !e.outcome().equals("STARTED") && log.failed.size() < 2;
+            assertThat(await(gov.pauseAgent(ADMIN, "clerk", "spike")).done()).isTrue();
+            assertThat(await(runtime.agents().status("clerk")).paused()).isTrue();
+            assertThat(log.written).extracting(AuditEntry::outcome).containsExactly("STARTED");
+            waitUntil(Duration.ofSeconds(8), () -> log.written.size() == 2);
+            assertThat(log.written).extracting(AuditEntry::outcome).containsExactly("STARTED", "DONE");
+            assertThat(log.written.get(1).id()).isEqualTo(log.written.get(0).id());
+            assertThat(log.written.get(0).before().path("paused").asBoolean()).isFalse();
+
+            // A refusal is tried again too.
+            log.failed.clear();
+            log.fails = e -> log.failed.isEmpty();
+            assertThatThrownBy(() -> gov.pauseAgent(VIEWER, "clerk", "x").toCompletableFuture().join());
+            waitUntil(Duration.ofSeconds(5), () -> log.written.size() == 3);
+            assertThat(log.written.get(2).outcome()).isEqualTo("REFUSED");
+        } finally {
+            kit.shutdownTestKit();
+        }
     }
 
     @Test

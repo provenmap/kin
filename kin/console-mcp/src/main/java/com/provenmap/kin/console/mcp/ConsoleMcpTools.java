@@ -162,7 +162,7 @@ final class ConsoleMcpTools {
                         .optional("by", "Only actions by this principal id")
                         .optional("action", "Only this action, such as PAUSE_AGENT")
                         .optional("targetKind", "Only this kind of target: agent, session, turn, task, workflow, "
-                                + "instance, step, trigger, robot, policy or subject")
+                                + "instance, step, trigger, robot, policy, subject or audit")
                         .optional("target", "Only this target id")
                         .optional("q", "Only entries that contain this text")
                         .integer("limit", "How many, 1 to 5000. Default 200."),

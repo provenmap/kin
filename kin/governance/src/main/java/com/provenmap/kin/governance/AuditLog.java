@@ -9,6 +9,11 @@ import java.util.concurrent.CompletionStage;
  */
 public interface AuditLog {
 
+    /**
+     * Writes an entry. {@link Governance} writes each action twice under one id: as {@link AuditEntry#STARTED} before it
+     * runs, and with its outcome after, which should replace the first. It does not run an action whose first entry
+     * could not be written. A failed call is tried again, so the same entry can arrive more than once.
+     */
     CompletionStage<Void> record(AuditEntry entry);
 
     CompletionStage<List<AuditEntry>> search(AuditQuery query);

@@ -63,6 +63,17 @@ public interface ConsoleAuth {
         return Optional.empty();
     }
 
+    /**
+     * The roles a signed-in person has now. Asked on every request of a session, so a role that is taken away stops
+     * working at once; empty ends the session. Answer quickly, from memory or a cache. The default keeps the roles the
+     * person signed in with until the session ends. Not asked for {@link Kind#TRUSTED}, which reads them each time.
+     *
+     * @param signedIn the person as they signed in
+     */
+    default CompletionStage<Optional<Principal>> current(Principal signedIn) {
+        return CompletableFuture.completedFuture(Optional.of(signedIn));
+    }
+
     // ------------------------------------------------------------------------------------------- built in
 
     /** One development user: a name, a password, and their roles. */
@@ -132,6 +143,11 @@ public interface ConsoleAuth {
             boolean ok = u != null && password != null && MessageDigest.isEqual(
                     u.password().getBytes(StandardCharsets.UTF_8), password.getBytes(StandardCharsets.UTF_8));
             return CompletableFuture.completedFuture(ok ? Optional.of(u.principal()) : Optional.empty());
+        }
+
+        @Override
+        public CompletionStage<Optional<Principal>> current(Principal signedIn) {
+            return CompletableFuture.completedFuture(Optional.ofNullable(users.get(signedIn.id())).map(DevUser::principal));
         }
 
         /** The user ids, for the sign-in page's hint in development. */

@@ -73,6 +73,10 @@ After that, a change reaches every node as a message. Each node also reads the p
 
 Each entry has who, what, the target, the reason, and the state before and after. An action taken [through MCP](console-mcp.mdx) also has `via` set to `mcp`. It is kept in the journal by default. Pass your own `AuditLog` to `Governance.extension(auditLog)` to write it elsewhere; for a scoped reader its `search` is asked for every match (`limit` is `Integer.MAX_VALUE`), and the limit is applied after the scope. One query covers at most 92 days.
 
+An action is written before it runs, with the outcome `STARTED`, and again with its outcome when it ends. If the first write fails twice, the action is not taken and the call fails. This holds for every control, including pausing an agent, so a log of your own that is down stops them all; `runtime.agents().pause(...)` still works from code. If the last write keeps failing for about a minute, or the node stops, the entry stays `STARTED`. Your `AuditLog` gets both under one id, and the second should replace the first.
+
+Opening a task in the console or over MCP is recorded as `VIEW_TASK` when its arguments were shown, with the data subject, and so is a refusal. The same person opening the same task again within 10 minutes is recorded once by each node. Exporting the audit log is recorded as `EXPORT_AUDIT`.
+
 The output given to `skipStep` is not in the log, only its hash. The output is the step's result, in the payload store.
 
 A scoped role sees the entries whose target is in its scope: `Scope.agent("refund")` shows entries about the agent `refund` and its sessions and turns, and none about `refund-review`.

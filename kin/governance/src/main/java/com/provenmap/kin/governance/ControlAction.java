@@ -3,6 +3,10 @@ package com.provenmap.kin.governance;
 /** Every action {@link Governance} offers, with the role it needs and whether a reason is required. */
 public enum ControlAction {
     VIEW(ConsoleRole.VIEWER, false),
+    /** Opened a task and was shown its arguments, results and details. */
+    VIEW_TASK(ConsoleRole.VIEWER, false),
+    /** Took audit entries away as a file. */
+    EXPORT_AUDIT(ConsoleRole.VIEWER, false),
 
     DECIDE_TASK(ConsoleRole.APPROVER, false),
     ACCEPT_TASK(ConsoleRole.APPROVER, false),

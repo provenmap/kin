@@ -51,6 +51,7 @@ public final class OidcAuth implements ConsoleAuth {
     private final String scopes;
     private final String label;
     private final Function<JsonNode, Optional<Principal>> principal;
+    private final Function<Principal, CompletionStage<Optional<Principal>>> current;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     private volatile JsonNode discovery;
     private final Map<String, PublicKey> keys = new ConcurrentHashMap<>();
@@ -62,6 +63,7 @@ public final class OidcAuth implements ConsoleAuth {
         this.scopes = b.scopes;
         this.label = b.label;
         this.principal = b.principal;
+        this.current = b.current;
     }
 
     public static Builder builder(String issuer, String clientId) {
@@ -89,6 +91,11 @@ public final class OidcAuth implements ConsoleAuth {
         q.put("state", state);
         q.put("nonce", nonce);
         return d.path("authorization_endpoint").asText() + "?" + form(q);
+    }
+
+    @Override
+    public CompletionStage<Optional<Principal>> current(Principal signedIn) {
+        return current.apply(signedIn);
     }
 
     @Override
@@ -195,6 +202,8 @@ public final class OidcAuth implements ConsoleAuth {
         private String scopes = "openid profile email";
         private String label = "Sign in with your organization";
         private Function<JsonNode, Optional<Principal>> principal;
+        private Function<Principal, CompletionStage<Optional<Principal>>> current =
+                p -> CompletableFuture.completedFuture(Optional.of(p));
 
         private Builder(String issuer, String clientId) {
             this.issuer = issuer;
@@ -220,6 +229,15 @@ public final class OidcAuth implements ConsoleAuth {
         /** Turns the ID token's claims into a principal; empty refuses the sign-in. Required. */
         public Builder principal(Function<JsonNode, Optional<Principal>> fromClaims) {
             this.principal = fromClaims;
+            return this;
+        }
+
+        /**
+         * Looks up the roles a signed-in person has now, on every request; see {@link ConsoleAuth#current}. Without it
+         * the roles from the ID token hold until the session ends, whatever changes at the identity provider.
+         */
+        public Builder currentRoles(Function<Principal, CompletionStage<Optional<Principal>>> lookup) {
+            this.current = lookup;
             return this;
         }
 

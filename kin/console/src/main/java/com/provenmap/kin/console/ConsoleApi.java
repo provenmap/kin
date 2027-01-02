@@ -410,12 +410,11 @@ final class ConsoleApi extends AllDirectives {
             CompletionStage<java.util.Optional<JsonNode>> details = t.detailsRef() == null
                     ? CompletableFuture.completedFuture(java.util.Optional.empty())
                     : runtime.services().payloads.get(t.detailsRef());
-            return details.thenCompose(dOpt -> {
+            return details.thenCompose(dOpt -> gov.openTask(p, Target.task(t, dOpt.orElse(null)), t.subjectId(), c.payloads())
+                    .thenApply(v -> dOpt)).thenCompose(dOpt -> {
                 JsonNode d = dOpt.orElse(Json.object());
                 Target target = Target.task(t, dOpt.orElse(null));
                 BigDecimal amount = target.amount();
-                if (!gov.may(p, ControlAction.VIEW, target)) throw new com.provenmap.kin.governance.NotAllowedException(
-                        p.id() + " may not see task " + id, true);
                 ObjectNode out = Json.object().put("id", id).put("kind", t.kind().name()).put("title", t.title())
                         .put("role", t.role()).put("source", t.source()).put("subjectId", t.subjectId())
                         .put("open", st.open()).put("closedBy", st.closedBy())

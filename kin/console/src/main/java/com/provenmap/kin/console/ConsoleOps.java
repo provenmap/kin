@@ -66,7 +66,7 @@ final class ConsoleOps extends AllDirectives {
                         taskId -> post(() -> api.body(b -> async(() -> reassign(p, taskId, b))))),
                 pathPrefix("participants", () -> participantRoutes(p)),
                 path("audit", () -> get(() -> parameterMap(q -> async(() -> audit(p, q).thenApply(l -> auditJson(l, c.payloads())))))),
-                path("audit.csv", () -> get(() -> parameterMap(q -> csv(audit(p, q), c.payloads())))),
+                path("audit.csv", () -> get(() -> parameterMap(q -> csv(api.gov.exportAudit(p, query(q)), c.payloads())))),
                 pathPrefix("subjects", () -> subjectRoutes(p)));
     }
 
@@ -482,11 +482,15 @@ final class ConsoleOps extends AllDirectives {
     // ------------------------------------------------------------------------------------------- audit
 
     CompletionStage<List<AuditEntry>> audit(Principal p, Map<String, String> q) {
+        return api.gov.audit(p, query(q));
+    }
+
+    private static AuditQuery query(Map<String, String> q) {
         Instant to = q.containsKey("to") ? day(q.get("to"), true) : Instant.now();
         Instant from = q.containsKey("from") ? day(q.get("from"), false) : to.minus(Duration.ofDays(7));
         int limit = Math.max(1, Math.min(5000, q.containsKey("limit") ? Integer.parseInt(q.get("limit")) : 200));
-        return api.gov.audit(p, new AuditQuery(from, to, blank(q.get("by")), blank(q.get("action")),
-                blank(q.get("targetKind")), blank(q.get("target")), blank(q.get("q")), limit));
+        return new AuditQuery(from, to, blank(q.get("by")), blank(q.get("action")),
+                blank(q.get("targetKind")), blank(q.get("target")), blank(q.get("q")), limit);
     }
 
     /** The kinds of target whose state before and after is settings, and not about one customer's work. */

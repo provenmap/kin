@@ -63,14 +63,19 @@ public final class AuditDayEntity extends EventSourcedBehavior<AuditDayEntity.Co
     @Override
     public CommandHandler<Command, Recorded, State> commandHandler() {
         return newCommandHandlerBuilder().forAnyState()
-                .onCommand(Record.class, (s, c) -> s.entries().stream().anyMatch(e -> e.id().equals(c.entry().id()))
+                .onCommand(Record.class, (s, c) -> s.entries().stream().anyMatch(e -> e.id().equals(c.entry().id())
+                        && !(started(e) && !started(c.entry())))
                         ? Effect().reply(c.replyTo(), Done.getInstance())
                         : Effect().persist(new Recorded(c.entry())).thenReply(c.replyTo(), ns -> Done.getInstance()))
                 .onCommand(Get.class, (s, c) -> Effect().reply(c.replyTo(), page(s.entries(), c.from())))
                 .build();
     }
 
-    /** Positions stay the same while a reader pages: entries are only added. */
+    private static boolean started(AuditEntry e) {
+        return AuditEntry.STARTED.equals(e.outcome());
+    }
+
+    /** Positions stay the same while a reader pages: entries are only added, or replaced where they are. */
     private static Entries page(List<AuditEntry> all, int from) {
         int to = Math.max(0, from);
         int bytes = 0;
@@ -87,7 +92,10 @@ public final class AuditDayEntity extends EventSourcedBehavior<AuditDayEntity.Co
         return newEventHandlerBuilder().forAnyState()
                 .onEvent(Recorded.class, (s, e) -> {
                     List<AuditEntry> l = new ArrayList<>(s.entries());
-                    l.add(e.entry());
+                    int at = -1;
+                    for (int i = l.size() - 1; i >= 0 && at < 0; i--) if (l.get(i).id().equals(e.entry().id())) at = i;
+                    if (at >= 0) l.set(at, e.entry());
+                    else l.add(e.entry());
                     return new State(l);
                 })
                 .build();

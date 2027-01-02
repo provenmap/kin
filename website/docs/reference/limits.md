@@ -23,6 +23,9 @@ What the library does not do today, and where it behaves in a way you might not 
 
 ## Governance and audit
 
+- The list of approvals shows arguments too, and reading it is not recorded. Opening one approval is.
+- Reading the audit log on the page or with `search_audit` is not recorded. Exporting it is.
+- With `OidcAuth`, roles are fixed for the session unless the application sets `currentRoles`.
 - An audit entry larger than Pekko's message limit between nodes (256 KiB by default, after compression) cannot be written from another node. A policy change holds the whole policy twice.
 - A reason or note a person types goes into the audit log as it is, and erasing a data subject does not remove it.
 
