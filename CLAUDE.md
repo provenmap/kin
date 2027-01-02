@@ -29,7 +29,7 @@ Detail: `website/docs/concepts/participants.md`, and `docs/abstract-agents.md` f
 
 ## Commands
 
-No `java` is on the default PATH on this machine. Set `JAVA_HOME` before any Gradle command:
+Gradle 9.9.4 needs Java 17 to 27 to run. The build compiles and tests with a Java 21 toolchain, which Gradle downloads if it finds none. If `java -version` works, leave `JAVA_HOME` unset. If it does not, set `JAVA_HOME` to an installed JDK; a path that does not exist stops `./gradlew` with an error. For Homebrew's `openjdk@21`:
 
 ```sh
 export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home

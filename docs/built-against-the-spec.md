@@ -5,9 +5,10 @@ Moved from the README: the test suites and what they cover, where the library di
 ## Run the tests
 
 ```sh
-export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 ./gradlew test
 ```
+
+If `java` is not on your `PATH`, set `JAVA_HOME` first; see [Contributing](../website/docs/contributing.md#build-and-test).
 
 252 tests. The Postgres tests start their own embedded Postgres. Add `--rerun` to run them again when nothing has changed.
 
