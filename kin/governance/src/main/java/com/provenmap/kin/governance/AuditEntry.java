@@ -11,7 +11,9 @@ import java.time.Instant;
  *
  * @param action     the {@link ControlAction} name, such as {@code PAUSE_AGENT}
  * @param targetKind agent, session, turn, task, workflow, instance, step, trigger, robot, policy or subject
- * @param outcome    {@code DONE}, {@code REFUSED} (not allowed), or {@code FAILED} with the reason in {@code detail}
+ * @param outcome    {@code DONE}, {@code NOT_DONE}, {@code REFUSED} (not allowed), or {@code FAILED} with the reason in
+ *                   {@code detail}. {@link #STARTED} while the action runs; an entry that stays so is one whose
+ *                   outcome could not be written
  * @param via        the principal's {@link Principal#via()}, such as {@code mcp}; null for the console and for
  *                   entries recorded before this field existed
  * @param checked    the target with the agent type, workflow, role and amount that scopes are checked against; null
@@ -21,6 +23,9 @@ public record AuditEntry(String id, Instant at, String by, String action, String
                          String reason, JsonNode before, JsonNode after, String outcome, String detail, String via,
                          Target checked)
         implements JsonSerializable {
+
+    /** The outcome of an entry written before its action runs. The entry with the same id that follows replaces it. */
+    public static final String STARTED = "STARTED";
 
     public AuditEntry(String id, Instant at, String by, String action, String targetKind, String target,
                       String reason, JsonNode before, JsonNode after, String outcome, String detail, String via) {
@@ -35,6 +40,11 @@ public record AuditEntry(String id, Instant at, String by, String action, String
     public AuditEntry {
         before = Json.orNull(before);
         after = Json.orNull(after);
+    }
+
+    /** The same entry once the action has ended. */
+    AuditEntry ended(JsonNode after, String outcome, String detail) {
+        return new AuditEntry(id, at, by, action, targetKind, target, reason, before, after, outcome, detail, via, checked);
     }
 
     /** The same entry with another state before and after, for a reader who may not see all of it. */

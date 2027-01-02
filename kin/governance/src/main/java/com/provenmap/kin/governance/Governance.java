@@ -11,13 +11,13 @@ import com.provenmap.kin.json.Json;
 import com.provenmap.kin.participant.ParticipantId;
 import com.provenmap.kin.workflow.WorkflowStatus;
 
-import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -27,7 +27,9 @@ import java.util.function.Supplier;
  *
  * <p>A call the principal may not make fails with {@link NotAllowedException} ({@code forbidden = true}) and is
  * recorded as {@code REFUSED}. A call missing a required reason fails the same way with {@code forbidden = false}
- * and is not recorded.
+ * and is not recorded. An action runs only after the audit log has taken an entry that says it is starting; if the log
+ * cannot be written, the call fails with an {@link IllegalStateException} and nothing is done. Pausing and cancelling
+ * ({@link ControlAction#stops()}) go ahead without that entry, and the outcome's message says so.
  */
 public final class Governance {
 
@@ -118,6 +120,51 @@ public final class Governance {
                 .map(e -> !ControlAction.CHANGE_POLICY.name().equals(e.action()) ? e
                         : e.withState(policySeenBy(who, e.before()), policySeenBy(who, e.after())))
                 .toList());
+    }
+
+    /**
+     * {@link #audit} for entries the person takes away, such as a file. The export itself is recorded, and so is a
+     * refused one.
+     */
+    public CompletionStage<List<AuditEntry>> exportAudit(Principal who, AuditQuery query) {
+        Target log = new Target("audit", "audit", null, null, null, null);
+        if (!who.has(ConsoleRole.VIEWER)) return refuse(who, ControlAction.EXPORT_AUDIT, log, null);
+        return audit(who, query).thenApply(list -> {
+            record(read(who, ControlAction.EXPORT_AUDIT, log, list.size() + " entries"));
+            return list;
+        });
+    }
+
+    /** How long the same person opening the same task again is not recorded again. */
+    private static final java.time.Duration SAME_READ = java.time.Duration.ofMinutes(10);
+    private static final int MAX_READS = 10_000;
+    private final java.util.Map<String, Instant> reads = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Checks that the person may see this task, and records that they were shown its arguments, results and details
+     * when {@code payloads} is true. A refusal is always recorded. A page reads a task again whenever something
+     * changes, so the same person on the same task is recorded once in 10 minutes by each node.
+     *
+     * @param task from {@link Target#task(com.provenmap.kin.inbox.HumanTask, JsonNode)}
+     */
+    public CompletionStage<Void> openTask(Principal who, Target task, String subjectId, boolean payloads) {
+        if (!who.may(ControlAction.VIEW_TASK, task)) return refuse(who, ControlAction.VIEW_TASK, task, null);
+        if (payloads) {
+            Instant now = Instant.now();
+            if (reads.size() >= MAX_READS) reads.values().removeIf(at -> at.plus(SAME_READ).isBefore(now));
+            if (reads.size() >= MAX_READS) reads.clear();
+            Instant last = reads.get(who.id() + "|" + who.via() + "|" + task.id());
+            if (last == null || last.plus(SAME_READ).isBefore(now)) {
+                reads.put(who.id() + "|" + who.via() + "|" + task.id(), now);
+                record(read(who, ControlAction.VIEW_TASK, task, subjectId == null ? null : "subject " + subjectId));
+            }
+        }
+        return CompletableFuture.completedFuture(null);
+    }
+
+    private static AuditEntry read(Principal who, ControlAction action, Target target, String detail) {
+        return new AuditEntry(UUID.randomUUID().toString(), Instant.now(), who.id(), action.name(), target.kind(),
+                target.id(), null, null, null, "DONE", detail, who.via(), target);
     }
 
     /** The parts of {@link Policy} keyed by agent type. */
@@ -221,14 +268,18 @@ public final class Governance {
     // Tasks and approvals
     // ------------------------------------------------------------------------------------------------
 
-    /** Decides an approval or task. An approver's amount limit is checked against the call's {@code amount}. */
+    /**
+     * Decides an approval or task. An approver's amount limit is checked against the call's {@code amount} and, when
+     * {@code edits} has one, against that too.
+     */
     public CompletionStage<Outcome> decide(Principal who, String taskId, Decision.Kind kind, String note, JsonNode edits) {
         Decision d = switch (kind) {
             case APPROVE -> edits == null ? Decision.approve(who.id()) : Decision.edit(edits, who.id());
             case REJECT -> Decision.reject(note, who.id());
             default -> new Decision(kind, edits, note, who.id());
         };
-        return taskTarget(taskId).thenCompose(target -> act(who, ControlAction.DECIDE_TASK, target,
+        return taskTarget(taskId).thenApply(t -> t.withDecision(d.data(), d.kind() == Decision.Kind.EDIT_AND_APPROVE))
+                .thenCompose(target -> act(who, ControlAction.DECIDE_TASK, target,
                 note == null ? kind.name().toLowerCase() : note, () -> taskState(taskId),
                 () -> runtime.tasks().decide(taskId, d).thenApply(r -> Outcome.of(r.accepted(), r.message()))));
     }
@@ -282,12 +333,17 @@ public final class Governance {
                         .thenApply(r -> Outcome.of(r.accepted(), r.message()))));
     }
 
+    /**
+     * Finishes a step with {@code output}. The output is stored as the step's result, under the instance's data subject;
+     * the audit entry has only its hash, so that erasing the subject leaves none of it behind.
+     */
     public CompletionStage<Outcome> skipStep(Principal who, String instanceId, String stepKey, JsonNode output,
                                              String reason) {
         return instanceTarget(instanceId, stepKey).thenCompose(target -> act(who, ControlAction.SKIP_STEP, target,
                 reason, () -> instanceStatus(instanceId),
                 () -> runtime.workflows().skipStep(instanceId, stepKey, output, who.id(), reason)
-                        .thenApply(r -> new Outcome(r.accepted(), r.message(), output))));
+                        .thenApply(r -> new Outcome(r.accepted(), r.message(), output)),
+                o -> !o.done() ? null : Json.object().put("outputHash", Json.hash(output == null ? Json.object() : output))));
     }
 
     public CompletionStage<Outcome> publishWorkflow(Principal who, JsonNode spec, String reason) {
@@ -389,6 +445,26 @@ public final class Governance {
                     return new Outcome(r.accepted(), r.accepted() ? "Policy version " + toVersion + " is in force again as version "
                             + r.policy().version() : r.message(), Json.toJson(r.policy()));
                 }));
+    }
+
+    /**
+     * {@link #revertPolicy}, held to a second person's review as the console does it: when going back to that version
+     * gives agents more room, nothing is applied and the outcome's {@code after} is a proposal that waits for review.
+     */
+    public CompletionStage<Outcome> revertPolicyOrPropose(Principal who, long toVersion, long expectedVersion,
+                                                          String reason) {
+        boolean checks = who.may(ControlAction.REVERT_POLICY, Target.policy()) && reason != null && !reason.isBlank();
+        // Refused, and recorded, in the one place that does it.
+        if (!checks) return revertPolicy(who, toVersion, expectedVersion, reason);
+        return policyEntity().<PolicyEntity.Versions>ask(r -> new PolicyEntity.GetVersion(toVersion, r), svc.askTimeout)
+                .thenCompose(v -> {
+                    // What is decided here holds for this version only; if the policy changes meanwhile, nothing applies.
+                    long expected = expectedVersion >= 0 ? expectedVersion : v.current().version();
+                    List<PolicyChange> changes = v.earlier() == null ? List.of() : Policy.changes(v.current(), v.earlier());
+                    return expected == v.current().version() && changes.stream().anyMatch(c -> c.loosens(v.current()))
+                            ? proposePolicy(who, changes, expected, "Back to version " + toVersion + ": " + reason, null, true)
+                            : revertPolicy(who, toVersion, expected, reason);
+                });
     }
 
     /**
@@ -597,6 +673,13 @@ public final class Governance {
     private CompletionStage<Outcome> act(Principal who, ControlAction action, Target target, String reason,
                                          Supplier<CompletionStage<JsonNode>> before,
                                          Supplier<CompletionStage<Outcome>> run) {
+        return act(who, action, target, reason, before, run, Outcome::after);
+    }
+
+    /** @param after the state to record, when it is not what the caller gets */
+    private CompletionStage<Outcome> act(Principal who, ControlAction action, Target target, String reason,
+                                         Supplier<CompletionStage<JsonNode>> before,
+                                         Supplier<CompletionStage<Outcome>> run, Function<Outcome, JsonNode> after) {
         if (action.needsReason() && (reason == null || reason.isBlank())) {
             return CompletableFuture.failedFuture(new NotAllowedException(
                     "A reason is required to " + words(action), false));
@@ -605,6 +688,23 @@ public final class Governance {
         CompletionStage<JsonNode> b = before == null ? CompletableFuture.completedFuture(null)
                 : before.get().exceptionally(e -> null);
         return b.thenCompose(beforeState -> {
+            AuditEntry entry = new AuditEntry(UUID.randomUUID().toString(), Instant.now(), who.id(), action.name(),
+                    target.kind(), target.id(), reason, beforeState, null, AuditEntry.STARTED, null, who.via(), target);
+            // A stop does not wait for a second try or a log that hangs: its outcome is written again later anyway.
+            CompletionStage<Void> start = action.stops()
+                    ? write(entry, List.of()).toCompletableFuture().copy().orTimeout(STOP_WAIT.toMillis(), TimeUnit.MILLISECONDS)
+                    : write(entry, START_RETRIES);
+            return start.handle((v, err) -> {
+                if (err == null) return new Started(entry, true);
+                if (action.stops()) {
+                    svc.system.log().warn("Going ahead with {} {} by {}, which the audit log does not have yet",
+                            words(action), target.id(), who.id(), err);
+                    return new Started(entry, false);
+                }
+                svc.system.log().error("Did not {} {}: the audit log could not be written", words(action), target.id(), err);
+                throw new IllegalStateException("Nothing was done: the audit log could not be written. Try again.");
+            });
+        }).thenCompose(started -> {
             CompletionStage<Outcome> result;
             try {
                 result = run.get();
@@ -616,27 +716,56 @@ public final class Governance {
                         ? ce.getCause() : err;
                 String outcome = cause != null ? "FAILED" : o.done() ? "DONE" : "NOT_DONE";
                 String detail = cause != null ? cause.getMessage() : o.message();
-                record(new AuditEntry(UUID.randomUUID().toString(), Instant.now(), who.id(), action.name(), target.kind(),
-                        target.id(), reason, beforeState, o == null ? null : o.after(), outcome, detail, who.via(),
-                        target));
+                record(started.entry().ended(o == null ? null : after.apply(o), outcome, detail));
                 if (cause != null) throw new java.util.concurrent.CompletionException(cause);
-                return o;
+                return started.logged() || !o.done() ? o
+                        : new Outcome(true, o.message() + ". The audit log could not be written yet; trying again", o.after());
             });
         });
     }
 
-    private CompletionStage<Outcome> refuse(Principal who, ControlAction action, Target target, String reason) {
+    /** @param logged false when a stop goes ahead without its first entry */
+    private record Started(AuditEntry entry, boolean logged) {}
+
+    private <T> CompletionStage<T> refuse(Principal who, ControlAction action, Target target, String reason) {
         String msg = who.id() + " may not " + words(action) + " " + target.kind() + " " + target.id();
         record(new AuditEntry(UUID.randomUUID().toString(), Instant.now(), who.id(), action.name(), target.kind(),
                 target.id(), reason, null, null, "REFUSED", msg, who.via(), target));
         return CompletableFuture.failedFuture(new NotAllowedException(msg, true));
     }
 
+    /** Waits before another try: short before an action, since a person waits for it, and longer after. */
+    private static final List<java.time.Duration> START_RETRIES = List.of(java.time.Duration.ofMillis(200));
+    /** How long a stop waits for the audit log before it goes ahead. */
+    private static final java.time.Duration STOP_WAIT = java.time.Duration.ofSeconds(2);
+    private static final List<java.time.Duration> END_RETRIES = List.of(java.time.Duration.ofMillis(200),
+            java.time.Duration.ofSeconds(2), java.time.Duration.ofSeconds(10), java.time.Duration.ofSeconds(60));
+
+    private CompletionStage<Void> write(AuditEntry e, List<java.time.Duration> retries) {
+        CompletionStage<Void> written;
+        try {
+            written = audit.record(e);
+        } catch (RuntimeException err) {
+            written = CompletableFuture.failedFuture(err);
+        }
+        if (retries.isEmpty()) return written;
+        CompletableFuture<Void> out = new CompletableFuture<>();
+        written.whenComplete((v, err) -> {
+            if (err == null) out.complete(null);
+            else svc.system.scheduler().scheduleOnce(retries.get(0), () -> write(e, retries.subList(1, retries.size()))
+                    .whenComplete((v2, err2) -> {
+                        if (err2 == null) out.complete(null);
+                        else out.completeExceptionally(err2);
+                    }), svc.system.executionContext());
+        });
+        return out;
+    }
+
     private void record(AuditEntry e) {
-        audit.record(e).whenComplete((v, err) -> {
+        write(e, END_RETRIES).whenComplete((v, err) -> {
             if (err != null) {
-                svc.system.log().error("Could not write audit entry {} ({} by {}): {}", e.id(), e.action(), e.by(),
-                        err.getMessage());
+                svc.system.log().error("Could not write audit entry {} ({} by {}, {})", e.id(), e.action(), e.by(),
+                        e.outcome(), err);
             }
         });
         svc.activity.publish("audit", e.target() == null ? "" : e.target(), "ControlAction", Json.object()
@@ -680,19 +809,10 @@ public final class Governance {
     private CompletionStage<Target> taskTarget(String taskId) {
         return runtime.tasks().get(taskId).thenCompose(st -> {
             if (st.task() == null) return CompletableFuture.completedFuture(Target.task(taskId, null, null));
-            String role = st.task().role();
-            if (st.task().detailsRef() == null) return CompletableFuture.completedFuture(Target.task(taskId, role, null));
-            return svc.payloads.get(st.task().detailsRef()).thenApply(d -> Target.task(taskId, role,
-                    d.map(Governance::amountIn).orElse(null))).exceptionally(e -> Target.task(taskId, role, null));
+            if (st.task().detailsRef() == null) return CompletableFuture.completedFuture(Target.task(st.task(), null));
+            return svc.payloads.get(st.task().detailsRef()).exceptionally(e -> java.util.Optional.empty())
+                    .thenApply(d -> Target.task(st.task(), d.orElse(null)));
         });
-    }
-
-    static BigDecimal amountIn(JsonNode details) {
-        for (JsonNode n : new JsonNode[] {details.path("args").path("amount"), details.path("amount"),
-                details.path("input").path("amount")}) {
-            if (n.isNumber()) return n.decimalValue();
-        }
-        return null;
     }
 
     private CompletionStage<Target> instanceTarget(String instanceId, String stepKey) {

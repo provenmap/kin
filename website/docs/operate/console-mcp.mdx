@@ -41,12 +41,12 @@ A tool whose group is off answers as a tool that does not exist.
 
 `propose_policy_change` always makes a proposal that waits for a second person, whatever it changes and whatever `withSecondReview` says. That person approves or rejects it on the console's Policies page, and cannot be the principal that proposed it. `withdraw_policy_proposal` withdraws only the caller's own proposals.
 
-To let a caller change the policy at once, turn on `CHANGE_POLICY`.
+To let a caller change the policy at once, turn on `CHANGE_POLICY`. A change or a revert that gives agents more room still follows the console's `withSecondReview`.
 
 ## Before you turn on more
 
 :::warning[A model reads what these tools return]
-An MCP client passes tool results to the model it uses. Tool arguments, results and task details are left out unless you set `payloads(true)`, because they can hold personal data.
+An MCP client passes tool results to the model it uses. Tool arguments, results, task details and the state in audit entries about tasks and workflow instances are left out unless you set `payloads(true)`, because they can hold personal data.
 :::
 
 - **`DECIDE_TASKS`** lets the caller decide approvals that were meant for a person. The decision is recorded under the caller's principal id and cannot be taken back. With payloads off, the caller decides without seeing the arguments of the call it approves.

@@ -348,8 +348,8 @@ final class ConsoleApi extends AllDirectives {
             List<CompletableFuture<JsonNode>> items = new ArrayList<>();
             for (PendingTask pt : list) {
                 HumanTask t = pt.task();
-                BigDecimal amount = amountOf(pt.details());
-                Target target = Target.task(t.taskId(), t.role(), amount);
+                Target target = Target.task(t, pt.details());
+                BigDecimal amount = target.amount();
                 boolean may = gov.may(p, ControlAction.DECIDE_TASK, target);
                 if ("mine".equals(view) ? !may : !gov.may(p, ControlAction.VIEW, target)) continue;
                 items.add(runtime.tasks().get(t.taskId()).toCompletableFuture()
@@ -401,20 +401,6 @@ final class ConsoleApi extends AllDirectives {
         return String.join(", ", parts);
     }
 
-    static BigDecimal amountOf(JsonNode details) {
-        if (details == null) return null;
-        JsonNode a = details.path("args").path("amount");
-        if (a.isNumber()) return a.decimalValue().stripTrailingZeros();
-        if (a.isTextual()) {
-            try {
-                return new BigDecimal(a.asText()).stripTrailingZeros();
-            } catch (NumberFormatException e) {
-                return null;
-            }
-        }
-        return null;
-    }
-
     /** One task with everything needed to decide it. */
     CompletionStage<JsonNode> approval(Caller c, String id) {
         Principal p = c.principal();
@@ -424,12 +410,11 @@ final class ConsoleApi extends AllDirectives {
             CompletionStage<java.util.Optional<JsonNode>> details = t.detailsRef() == null
                     ? CompletableFuture.completedFuture(java.util.Optional.empty())
                     : runtime.services().payloads.get(t.detailsRef());
-            return details.thenCompose(dOpt -> {
+            return details.thenCompose(dOpt -> gov.openTask(p, Target.task(t, dOpt.orElse(null)), t.subjectId(), c.payloads())
+                    .thenApply(v -> dOpt)).thenCompose(dOpt -> {
                 JsonNode d = dOpt.orElse(Json.object());
-                BigDecimal amount = amountOf(d);
-                Target target = Target.task(id, t.role(), amount);
-                if (!gov.may(p, ControlAction.VIEW, target)) throw new com.provenmap.kin.governance.NotAllowedException(
-                        p.id() + " may not see task " + id, true);
+                Target target = Target.task(t, dOpt.orElse(null));
+                BigDecimal amount = target.amount();
                 ObjectNode out = Json.object().put("id", id).put("kind", t.kind().name()).put("title", t.title())
                         .put("role", t.role()).put("source", t.source()).put("subjectId", t.subjectId())
                         .put("open", st.open()).put("closedBy", st.closedBy())
@@ -579,9 +564,9 @@ final class ConsoleApi extends AllDirectives {
     }
 
     private CompletionStage<Target> taskTargetOf(HumanTask t) {
-        if (t.detailsRef() == null) return CompletableFuture.completedFuture(Target.task(t.taskId(), t.role(), null));
+        if (t.detailsRef() == null) return CompletableFuture.completedFuture(Target.task(t, null));
         return runtime.services().payloads.get(t.detailsRef())
-                .thenApply(d -> Target.task(t.taskId(), t.role(), amountOf(d.orElse(null))));
+                .thenApply(d -> Target.task(t, d.orElse(null)));
     }
 
     CompletionStage<JsonNode> decide(Caller c, String id, JsonNode b) {

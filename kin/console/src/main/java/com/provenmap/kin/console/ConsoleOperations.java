@@ -151,10 +151,11 @@ public final class ConsoleOperations {
     /**
      * Audit entries the principal may see. {@code query} may hold {@code from} and {@code to} (a day or an instant),
      * {@code by}, {@code action}, {@code targetKind}, {@code target}, {@code q} and {@code limit}; without
-     * {@code from} it covers the last 7 days.
+     * {@code from} it covers the last 7 days. With payloads left out, so is the state before and after of entries about
+     * sessions, tasks and workflow instances.
      */
     public CompletionStage<JsonNode> audit(Principal p, Map<String, String> query) {
-        return run(() -> api.ops.audit(p, query == null ? Map.of() : query).thenApply(api.ops::auditJson));
+        return run(() -> api.ops.audit(p, query == null ? Map.of() : query).thenApply(l -> api.ops.auditJson(l, payloads)));
     }
 
     /** What erasing a data subject would delete. Needs the admin role. */
@@ -183,6 +184,14 @@ public final class ConsoleOperations {
      */
     public CompletionStage<JsonNode> changePolicy(Principal p, JsonNode body) {
         return run(() -> api.policies.change(caller(p), body));
+    }
+
+    /**
+     * Goes back to policy version {@code body.toVersion}. With second review on, a revert that gives agents more room is
+     * not applied: it becomes a proposal that waits for a second person.
+     */
+    public CompletionStage<JsonNode> revertPolicy(Principal p, JsonNode body) {
+        return run(() -> api.policies.revert(caller(p), body));
     }
 
     /**

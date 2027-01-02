@@ -6,7 +6,8 @@ import java.math.BigDecimal;
  * Limits a role to part of the system: one agent type, one workflow type, or one task role (such as a capability's
  * inbox), optionally up to an amount. {@link #all()} covers everything.
  *
- * @param maxAmount for approvers: the largest {@code amount} argument they may approve; null for no limit
+ * @param maxAmount for approvers: the largest {@code amount} argument they may approve, also after they edit it; null
+ *                  for no limit. A task whose amount cannot be read is not covered by a limited scope
  */
 public record Scope(Kind kind, String value, BigDecimal maxAmount) {
 
@@ -40,7 +41,8 @@ public record Scope(Kind kind, String value, BigDecimal maxAmount) {
             case ROLE -> value.equals(t.role());
         };
         if (!inScope) return false;
-        return maxAmount == null || t.amount() == null || t.amount().compareTo(maxAmount) <= 0;
+        if (maxAmount == null) return true;
+        return !t.amountUnknown() && (t.amount() == null || t.amount().compareTo(maxAmount) <= 0);
     }
 
     @Override

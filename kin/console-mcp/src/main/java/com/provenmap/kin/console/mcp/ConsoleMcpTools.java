@@ -162,7 +162,7 @@ final class ConsoleMcpTools {
                         .optional("by", "Only actions by this principal id")
                         .optional("action", "Only this action, such as PAUSE_AGENT")
                         .optional("targetKind", "Only this kind of target: agent, session, turn, task, workflow, "
-                                + "instance, step, trigger, robot, policy or subject")
+                                + "instance, step, trigger, robot, policy, subject or audit")
                         .optional("target", "Only this target id")
                         .optional("q", "Only entries that contain this text")
                         .integer("limit", "How many, 1 to 5000. Default 200."),
@@ -314,13 +314,13 @@ final class ConsoleMcpTools {
                         .integer("expectedVersion", "The policy version the changes were written against, from "
                                 + "get_policy; refused if the policy has changed since"),
                 ops::changePolicy);
-        act(g, r, false, "revert_policy", "Puts the policy back to an earlier version, as a new version.",
+        add(g, r, false, false, "revert_policy", "Puts the policy back to an earlier version, as a new version. Where the "
+                + "console asks for a second review, a revert that gives agents more room waits for one as a proposal.",
                 new Schema().integer("toVersion", "The version to go back to, from get_policy_history", true)
                         .integer("expectedVersion", "The current policy version, from get_policy; refused if it has "
                                 + "changed since")
                         .required("reason", "Why, for the audit log"),
-                (p, a) -> gov.revertPolicy(p, a.path("toVersion").asLong(), a.path("expectedVersion").asLong(-1),
-                        required(a, "reason")));
+                ops::revertPolicy);
         act(g, r, false, "review_policy_proposal", "Approves or rejects a policy proposal someone else made. Approving "
                 + "applies it, at once or at its scheduled time.",
                 new Schema().required("proposalId", "The proposal id, from list_policy_proposals")

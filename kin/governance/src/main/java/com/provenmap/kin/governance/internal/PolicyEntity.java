@@ -46,6 +46,12 @@ public final class PolicyEntity extends EventSourcedBehavior<PolicyEntity.Comman
 
     public record Get(ActorRef<Policy> replyTo) implements Command {}
 
+    /** The policy in force and an earlier version of it, for working out what going back would change. */
+    public record GetVersion(long version, ActorRef<Versions> replyTo) implements Command {}
+
+    /** @param earlier null when there is no such version */
+    public record Versions(Policy current, Policy earlier) implements JsonSerializable {}
+
     public record GetHistory(int limit, ActorRef<History> replyTo) implements Command {}
 
     /** A change that waits for a second person's review, a time, or both. With neither it applies at once. */
@@ -132,8 +138,7 @@ public final class PolicyEntity extends EventSourcedBehavior<PolicyEntity.Comman
                 .onCommand(Revert.class, (s, c) -> {
                     String stale = stale(s, c.expectedVersion());
                     if (stale != null) return Effect().reply(c.replyTo(), new Result(false, stale, s.current(), List.of()));
-                    Policy target = c.toVersion() == 0 ? Policy.empty() : s.versions().stream()
-                            .filter(v -> v.version() == c.toVersion()).map(PolicyVersion::policy).findFirst().orElse(null);
+                    Policy target = version(s, c.toVersion());
                     if (target == null) {
                         return Effect().reply(c.replyTo(), new Result(false, "There is no policy version " + c.toVersion(),
                                 s.current(), List.of()));
@@ -164,6 +169,8 @@ public final class PolicyEntity extends EventSourcedBehavior<PolicyEntity.Comman
                     return applyProposal(s, p, null);
                 })
                 .onCommand(Get.class, (s, c) -> Effect().reply(c.replyTo(), s.current()))
+                .onCommand(GetVersion.class, (s, c) -> Effect().reply(c.replyTo(),
+                        new Versions(s.current(), version(s, c.version()))))
                 .onCommand(GetHistory.class, (s, c) -> {
                     List<PolicyVersion> v = s.versions();
                     int from = Math.max(0, v.size() - Math.max(1, c.limit()));
@@ -275,6 +282,12 @@ public final class PolicyEntity extends EventSourcedBehavior<PolicyEntity.Comman
         activity.publish("policy", "proposal:" + p.id(), kind, Json.object().put("id", p.id()).put("by", p.by())
                 .put("status", p.status().name()).put("reviewedBy", p.reviewedBy())
                 .put("changes", String.join("; ", p.diff())));
+    }
+
+    /** A version of the policy, 0 being the empty one; null when there is none. */
+    private static Policy version(State s, long version) {
+        return version == 0 ? Policy.empty() : s.versions().stream().filter(v -> v.version() == version)
+                .map(PolicyVersion::policy).findFirst().orElse(null);
     }
 
     private static String stale(State s, long expected) {

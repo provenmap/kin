@@ -82,7 +82,9 @@ public final class Triggers {
     }
 
     private CompletionStage<?> fire(Trigger t, JsonNode ctx, String defaultId, JsonNode defaultInput, String turnId) {
-        return fire(t, ctx, defaultId, defaultInput, turnId, false);
+        // Whether the trigger is paused is only known once the policy is loaded.
+        return svc.overrides.ready().thenCompose(v -> fire(t, ctx, defaultId, defaultInput, turnId, false)
+                .thenApply(x -> (Object) x));
     }
 
     private CompletionStage<?> fire(Trigger t, JsonNode ctx, String defaultId, JsonNode defaultInput, String turnId,

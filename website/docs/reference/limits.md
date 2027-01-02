@@ -21,6 +21,16 @@ What the library does not do today, and where it behaves in a way you might not 
 - Publishing checks that the `state` fields an expression reads exist, but not their types.
 - A plan node does not yet enforce that expressions read only the plan's input and earlier steps, or that a plan carries no free text.
 
+## Governance and audit
+
+- The list of approvals shows arguments too, and reading it is not recorded. Opening one approval is.
+- Reading the audit log on the page or with `search_audit` is not recorded. Exporting it is.
+- With `OidcAuth`, roles are fixed for the session unless the application sets `currentRoles`.
+- An audit entry larger than Pekko's message limit between nodes (256 KiB by default, after compression) cannot be written from another node. A policy change holds the whole policy twice.
+- A pause or cancel made while the audit log is down is missing from it when the log stays down for more than about a minute or the node stops. The application's own log still says who did it.
+- The default audit log is in the same journal as everything else. When the whole journal is down, pausing an agent fails too, because the pause itself cannot be recorded.
+- A reason or note a person types goes into the audit log as it is, and erasing a data subject does not remove it.
+
 ## Console over MCP
 
 - With payloads off, `list_participants` and `search` still return people's display names.

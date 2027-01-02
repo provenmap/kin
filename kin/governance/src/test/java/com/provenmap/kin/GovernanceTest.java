@@ -140,6 +140,7 @@ class GovernanceTest {
         b.agent(AgentDefinition.builder("roller", "1").systemPrompt("roller", "1", "You are roller one.").model("roller").build());
         b.agent(AgentDefinition.builder("roller", "2").systemPrompt("roller", "2", "You are roller two.").model("roller").build());
         b.agent(def("stepper").build());
+        b.agent(def("wirer").tool("refund", ApprovalRule.always("finance")).build());
         b.agent(def("payer").tool("refund", ApprovalRule.above("args.amount > 50", "finance")).build());
         runtime = b.start();
         gov = Governance.of(runtime);
@@ -398,7 +399,13 @@ class GovernanceTest {
                 Json.object().put("text", "done by hand"), "did it myself"));
         assertThat(skipped.done()).as(skipped.message()).isTrue();
         waitUntil(Duration.ofSeconds(5), () -> await(runtime.workflows().status("steps-1")).status() == WorkflowStatus.Status.COMPLETED);
-        assertThat(audit(AuditQuery.lastDays(1).action("SKIP_STEP"))).extracting(AuditEntry::outcome).contains("DONE");
+        AuditEntry entry = audit(AuditQuery.lastDays(1).action("SKIP_STEP").text("did it myself")).get(0);
+        assertThat(entry.outcome()).isEqualTo("DONE");
+        // The output is the step's result, in the payload store, where erasing the subject reaches it.
+        assertThat(skipped.after().path("text").asText()).isEqualTo("done by hand");
+        assertThat(entry.after()).isEqualTo(Json.object().put("outputHash", Json.hash(Json.object().put("text", "done by hand"))));
+        assertThat(journal.persistedInStorage("kin-audit|" + java.time.LocalDate.now(java.time.ZoneOffset.UTC)).toString())
+                .doesNotContain("done by hand");
     }
 
     @Test
@@ -454,6 +461,93 @@ class GovernanceTest {
         Principal p9 = Principal.of("p-9", RoleGrant.of(ConsoleRole.APPROVER));
         assertThat(await(gov.decide(p9, taskId, Decision.Kind.APPROVE, null, null)).done()).isTrue();
         assertThat(await(f).text()).isEqualTo("paid");
+    }
+
+    /** Opens an approval for a refund with these arguments; the amount is not always a number. */
+    static String approvalFor(String session, Map<String, Object> args) {
+        script("wirer", r -> hasToolResult(r, "refund") ? reply(r, "paid") : callTool(r, "", "refund", args));
+        runtime.agents().ask("wirer", session, "refund");
+        waitUntil(Duration.ofSeconds(5), () -> await(runtime.tasks().pending("finance")).stream()
+                .anyMatch(t -> t.task().source().contains(session)));
+        return await(runtime.tasks().pending("finance")).stream().filter(t -> t.task().source().contains(session))
+                .findFirst().orElseThrow().task().taskId();
+    }
+
+    @Test
+    void anApproverCannotGoPastTheirLimitByEditingTheRequest() {
+        String taskId = approvalFor("wire-edit", Map.of("amount", 80, "order", "E-1"));
+        int before = refunds.size();
+        for (String edits : List.of("{\"amount\":5000}", "{\"amount\":\"5000\"}", "{\"amount\":\"5,000\"}", "{\"amount\":[5000]}",
+                // Leaving it out may mean "all of it" to the tool, and another amount elsewhere does not stand in for it.
+                "{\"order\":\"E-1\"}", "{\"amount\":5000,\"args\":{\"amount\":1}}", "{\"amount\":\"1e999999999\"}")) {
+            assertThat(notAllowed(gov.decide(SMALL_APPROVER, taskId, Decision.Kind.APPROVE, null, Json.parse(edits))).forbidden)
+                    .as(edits).isTrue();
+            assertThat(notAllowed(gov.decide(SMALL_APPROVER, taskId, Decision.Kind.EDIT_AND_APPROVE, null, Json.parse(edits)))
+                    .forbidden).as(edits).isTrue();
+        }
+        assertThat(refunds).hasSize(before);
+        // Within the limit an edit still works.
+        assertThat(await(gov.decide(SMALL_APPROVER, taskId, Decision.Kind.APPROVE, null, Json.parse("{\"amount\":60}"))).done()).isTrue();
+        waitUntil(Duration.ofSeconds(5), () -> refunds.size() == before + 1);
+        assertThat(refunds.get(before).path("amount").asInt()).isEqualTo(60);
+    }
+
+    @Test
+    void anAmountSentAsTextCountsAndOneThatCannotBeReadIsNotWithinALimit() {
+        String text = approvalFor("wire-text", Map.of("amount", "500"));
+        assertThat(notAllowed(gov.decide(SMALL_APPROVER, text, Decision.Kind.APPROVE, null, null)).forbidden).isTrue();
+        String words = approvalFor("wire-words", Map.of("amount", "500 EUR"));
+        assertThat(notAllowed(gov.decide(SMALL_APPROVER, words, Decision.Kind.APPROVE, null, null)).forbidden).isTrue();
+        // Without a limit both can be decided, and so can one within it.
+        assertThat(await(gov.decide(ADMIN, text, Decision.Kind.REJECT, "test over", null)).done()).isTrue();
+        assertThat(await(gov.decide(ADMIN, words, Decision.Kind.REJECT, "test over", null)).done()).isTrue();
+        String small = approvalFor("wire-small", Map.of("amount", " 99.50 "));
+        assertThat(await(gov.decide(SMALL_APPROVER, small, Decision.Kind.APPROVE, null, null)).done()).isTrue();
+        String none = approvalFor("wire-none", Map.of("order", "N-1"));
+        assertThat(await(gov.decide(SMALL_APPROVER, none, Decision.Kind.APPROVE, null, null)).done()).isTrue();
+    }
+
+    @Test
+    void goingBackToAPolicyThatGivesMoreRoomWaitsForASecondPerson() {
+        Principal pam = Principal.of("pam", RoleGrant.of(ConsoleRole.POLICY_ADMIN));
+        long base = gov.policyInForce().version();
+        // One of each kind of setting, so that going back has to undo them all.
+        change(new PolicyChange.SetAutonomy("switchy", Autonomy.SUGGEST),
+                new PolicyChange.SetRule("switchy", "refund", ApprovalRule.always("finance")),
+                new PolicyChange.SetLimits("switchy", Json.object().put("n", 1)),
+                new PolicyChange.SetBudget("switchy", Budget.unlimited().perCall(20, null)),
+                new PolicyChange.SetToolSwitch("switchy", "lookup", ToolSwitch.OFF),
+                new PolicyChange.BlockModel("revert-model", true),
+                new PolicyChange.SetAssignment("revert-flow", List.of("person")),
+                new PolicyChange.SetSkillSettings("skilled-gov", "limits", Json.object().put("max", 3)),
+                new PolicyChange.SetRollout("roller", new Rollout("2", 10)),
+                new PolicyChange.PauseTrigger("gov-nightly", true),
+                new PolicyChange.PauseRobot("R-9", true),
+                new PolicyChange.SetApprover("finance"));
+        Policy tight = gov.policyInForce();
+
+        Governance.Outcome o = await(gov.revertPolicyOrPropose(pam, base, tight.version(), "too strict"));
+        assertThat(o.after().path("status").asText()).as(o.message()).isEqualTo("WAITING_REVIEW");
+        assertThat(gov.policyInForce()).isEqualTo(tight);
+        String id = o.after().path("id").asText();
+        assertThat(await(gov.reviewProposal(pam, id, true, null)).done()).isFalse();
+        assertThat(await(gov.reviewProposal(ADMIN, id, true, "fine")).done()).isTrue();
+        waitUntil(Duration.ofSeconds(5), () -> gov.policyInForce().version() == tight.version() + 1);
+        await(gov.policyHistory(ADMIN, 100)).stream().filter(v -> v.version() == base).findFirst()
+                .ifPresent(v -> assertThat(Policy.diff(v.policy(), gov.policyInForce())).isEmpty());
+
+        // Going back to the stricter one needs nobody else.
+        Governance.Outcome strict = await(gov.revertPolicyOrPropose(pam, tight.version(), -1, "stricter again"));
+        assertThat(strict.done()).as(strict.message()).isTrue();
+        assertThat(Policy.diff(tight, gov.policyInForce())).isEmpty();
+        assertThat(await(gov.policyHistory(ADMIN, 1)).get(0).revertedTo()).isEqualTo(tight.version());
+
+        // Refused as before: no such version, an old expected version, no role, no reason.
+        assertThat(await(gov.revertPolicyOrPropose(pam, 99_999, -1, "x")).message()).contains("no policy version");
+        assertThat(await(gov.revertPolicyOrPropose(pam, base, base, "x")).message()).contains("changed since");
+        assertThat(notAllowed(gov.revertPolicyOrPropose(AUTO_ADMIN, base, -1, "x")).forbidden).isTrue();
+        assertThat(notAllowed(gov.revertPolicyOrPropose(pam, base, -1, " ")).forbidden).isFalse();
+        assertThat(await(gov.revertPolicy(ADMIN, base, -1, "test over")).done()).isTrue();
     }
 
     /** The targets of the audit entries {@code who} can see, among those written with {@code reason}. */
@@ -663,6 +757,41 @@ class GovernanceTest {
             // A node that starts later reads the current policy.
             assertThat(Policy.diff(Governance.of(runtimes.get(1)).policyInForce(), Governance.of(runtimes.get(2)).policyInForce()))
                     .isEmpty();
+        } finally {
+            for (int i = nodes.size() - 1; i >= 0; i--) nodes.get(i).shutdownTestKit();
+        }
+    }
+
+    @Test
+    void aDayOfAuditEntriesTooLargeForOneMessageIsReadFromEveryNode() {
+        var config = ConfigFactory.parseString("""
+                pekko.cluster.min-nr-of-members = 1
+                pekko.actor.testkit.typed.system-shutdown-default = 30s
+                pekko.actor.testkit.typed.throw-on-shutdown-timeout = off
+                """).withFallback(TestSupport.config());
+        List<ActorTestKit> nodes = List.of(ActorTestKit.create("big", config), ActorTestKit.create("big", config));
+        try {
+            var seed = Cluster.get(nodes.get(0).system()).selfMember().address();
+            for (ActorTestKit n : nodes) Cluster.get(n.system()).manager().tell(Join.create(seed));
+            waitUntil(Duration.ofSeconds(20), () -> nodes.stream().allMatch(n ->
+                    java.util.stream.StreamSupport.stream(Cluster.get(n.system()).state().getMembers().spliterator(), false)
+                            .filter(m -> m.status() == MemberStatus.up()).count() == 2));
+            List<Kin> runtimes = nodes.stream().map(n -> Kin.builder(n.system()).extension(Governance.extension())
+                    .modelGateway(new ScriptedModelGateway(r -> reply(r, "ok"))).start()).toList();
+            // About 800 KB that does not compress, against a limit of 256 KiB for one message between nodes.
+            var random = new java.util.Random(7);
+            java.time.Instant at = java.time.Instant.now().minusSeconds(1);
+            for (int i = 0; i < 80; i++) {
+                byte[] noise = new byte[7_500];
+                random.nextBytes(noise);
+                await(Governance.of(runtimes.get(0)).auditLog().record(new AuditEntry("big-" + i, at, "ola", "X", "agent", "a",
+                        "big", Json.object().put("noise", java.util.Base64.getEncoder().encodeToString(noise)), null, "DONE", null)));
+            }
+            // One of the two nodes does not hold the day.
+            for (Kin rt : runtimes) {
+                assertThat(await(Governance.of(rt).audit(ADMIN, AuditQuery.lastDays(1).text("big")))).extracting(AuditEntry::id)
+                        .doesNotHaveDuplicates().hasSize(80);
+            }
         } finally {
             for (int i = nodes.size() - 1; i >= 0; i--) nodes.get(i).shutdownTestKit();
         }

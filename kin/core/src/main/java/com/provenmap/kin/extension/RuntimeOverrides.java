@@ -10,6 +10,8 @@ import com.provenmap.kin.participant.AssignmentPolicy;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 
 /**
  * Settings that change while the application runs, read by the runtime at each turn, tool call, assignment and
@@ -22,6 +24,14 @@ import java.util.List;
 public interface RuntimeOverrides {
 
     RuntimeOverrides NONE = new RuntimeOverrides() {};
+
+    /**
+     * Completes once the settings are loaded. Until then this node starts no session, workflow or trigger: what
+     * arrives for them waits. Complete by default.
+     */
+    default CompletionStage<Void> ready() {
+        return CompletableFuture.completedFuture(null);
+    }
 
     /** Wraps the application's approval policy. The result should only make calls stricter. */
     default ApprovalPolicy approvals(ApprovalPolicy application) {
@@ -84,6 +94,13 @@ public interface RuntimeOverrides {
         if (all.isEmpty()) return NONE;
         if (all.size() == 1) return all.get(0);
         return new RuntimeOverrides() {
+            private final CompletionStage<Void> ready = CompletableFuture.allOf(all.stream()
+                    .map(o -> o.ready().toCompletableFuture()).toArray(CompletableFuture[]::new));
+
+            public CompletionStage<Void> ready() {
+                return ready;
+            }
+
             public ApprovalPolicy approvals(ApprovalPolicy a) {
                 for (RuntimeOverrides o : all) a = o.approvals(a);
                 return a;

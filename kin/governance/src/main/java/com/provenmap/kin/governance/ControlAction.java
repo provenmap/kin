@@ -3,6 +3,10 @@ package com.provenmap.kin.governance;
 /** Every action {@link Governance} offers, with the role it needs and whether a reason is required. */
 public enum ControlAction {
     VIEW(ConsoleRole.VIEWER, false),
+    /** Opened a task and was shown its arguments, results and details. */
+    VIEW_TASK(ConsoleRole.VIEWER, false),
+    /** Took audit entries away as a file. */
+    EXPORT_AUDIT(ConsoleRole.VIEWER, false),
 
     DECIDE_TASK(ConsoleRole.APPROVER, false),
     ACCEPT_TASK(ConsoleRole.APPROVER, false),
@@ -35,6 +39,10 @@ public enum ControlAction {
 
     ERASE_SUBJECT(ConsoleRole.ADMIN, true);
 
+    /** The actions that only stop something, which a person may need most when other things are failing. */
+    private static final java.util.Set<ControlAction> STOPS = java.util.EnumSet.of(PAUSE_AGENT, PAUSE_ALL_AGENTS,
+            PAUSE_SESSION, CANCEL_TURN, CANCEL_WORKFLOW, PAUSE_TRIGGER, PAUSE_ROBOT);
+
     private final ConsoleRole role;
     private final boolean needsReason;
 
@@ -49,5 +57,10 @@ public enum ControlAction {
 
     public boolean needsReason() {
         return needsReason;
+    }
+
+    /** True for pausing and cancelling, which {@link Governance} does even when the audit log cannot be written. */
+    public boolean stops() {
+        return STOPS.contains(this);
     }
 }

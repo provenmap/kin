@@ -707,9 +707,11 @@ public final class Kin implements AutoCloseable {
             ClusterSharding sharding = ClusterSharding.get(system);
             ClusterShardingSettings remember = ClusterShardingSettings.create(system).withRememberEntities(true)
                     .withRememberEntitiesStoreMode(ClusterShardingSettings.rememberEntitiesStoreModeEventSourced());
-            Entity<SessionCommand, ?> sessions = Entity.of(AgentSessionEntity.TYPE_KEY, ec -> AgentSessionEntity.create(ec, svc))
+            Entity<SessionCommand, ?> sessions = Entity.of(AgentSessionEntity.TYPE_KEY, ec -> com.provenmap.kin.internal.HeldUntilReady.of(
+                            svc.overrides.ready(), () -> AgentSessionEntity.create(ec, svc)))
                     .withSettings(remember);
-            Entity<WorkflowCommand, ?> workflows = Entity.of(WorkflowEntity.TYPE_KEY, ec -> WorkflowEntity.create(ec, svc))
+            Entity<WorkflowCommand, ?> workflows = Entity.of(WorkflowEntity.TYPE_KEY, ec -> com.provenmap.kin.internal.HeldUntilReady.of(
+                            svc.overrides.ready(), () -> WorkflowEntity.create(ec, svc)))
                     .withSettings(remember);
             Entity<BudgetEntity.Command, ?> budgets = Entity.of(BudgetEntity.TYPE_KEY, ec -> BudgetEntity.create(ec.getEntityId()));
             Entity<AgentControlEntity.Command, ?> controls = Entity.of(AgentControlEntity.TYPE_KEY,

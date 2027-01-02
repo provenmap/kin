@@ -12,6 +12,8 @@ import com.provenmap.kin.hook.AgentHook;
 import com.provenmap.kin.participant.AssignmentPolicy;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 
 /** What the runtime reads from the live policy: autonomy and rules, switches, budgets, rollouts, hooks and pauses. */
@@ -20,19 +22,28 @@ public final class PolicyOverrides implements RuntimeOverrides {
     private final Supplier<Policy> policy;
     private volatile PolicyApprovals approvals;
 
-    public PolicyOverrides(Supplier<Policy> policy) {
+    private final CompletionStage<Void> ready;
+
+    /** @param ready completes when {@code policy} gives the policy in force and not the empty one */
+    public PolicyOverrides(Supplier<Policy> policy, CompletionStage<Void> ready) {
         this.policy = policy;
+        this.ready = ready;
     }
 
     /** These overrides as policy {@code p} would set them; for previews. */
     public static PolicyOverrides view(Policy p) {
-        return new PolicyOverrides(() -> p);
+        return new PolicyOverrides(() -> p, CompletableFuture.completedFuture(null));
     }
 
     /** The approval policy the runtime uses: the application's, under the policy's autonomy and rules. */
     public PolicyApprovals approvals() {
         PolicyApprovals a = approvals;
         return a != null ? a : new PolicyApprovals(null, policy);
+    }
+
+    @Override
+    public CompletionStage<Void> ready() {
+        return ready;
     }
 
     @Override

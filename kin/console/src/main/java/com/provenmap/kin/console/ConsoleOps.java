@@ -65,8 +65,8 @@ final class ConsoleOps extends AllDirectives {
                 path(PathMatchers.segment("tasks").slash(PathMatchers.segment()).slash("reassign"),
                         taskId -> post(() -> api.body(b -> async(() -> reassign(p, taskId, b))))),
                 pathPrefix("participants", () -> participantRoutes(p)),
-                path("audit", () -> get(() -> parameterMap(q -> async(() -> audit(p, q).thenApply(this::auditJson))))),
-                path("audit.csv", () -> get(() -> parameterMap(q -> csv(audit(p, q))))),
+                path("audit", () -> get(() -> parameterMap(q -> async(() -> audit(p, q).thenApply(l -> auditJson(l, c.payloads())))))),
+                path("audit.csv", () -> get(() -> parameterMap(q -> csv(api.gov.exportAudit(p, query(q)), c.payloads())))),
                 pathPrefix("subjects", () -> subjectRoutes(p)));
     }
 
@@ -482,23 +482,35 @@ final class ConsoleOps extends AllDirectives {
     // ------------------------------------------------------------------------------------------- audit
 
     CompletionStage<List<AuditEntry>> audit(Principal p, Map<String, String> q) {
+        return api.gov.audit(p, query(q));
+    }
+
+    private static AuditQuery query(Map<String, String> q) {
         Instant to = q.containsKey("to") ? day(q.get("to"), true) : Instant.now();
         Instant from = q.containsKey("from") ? day(q.get("from"), false) : to.minus(Duration.ofDays(7));
         int limit = Math.max(1, Math.min(5000, q.containsKey("limit") ? Integer.parseInt(q.get("limit")) : 200));
-        return api.gov.audit(p, new AuditQuery(from, to, blank(q.get("by")), blank(q.get("action")),
-                blank(q.get("targetKind")), blank(q.get("target")), blank(q.get("q")), limit));
+        return new AuditQuery(from, to, blank(q.get("by")), blank(q.get("action")),
+                blank(q.get("targetKind")), blank(q.get("target")), blank(q.get("q")), limit);
     }
 
-    JsonNode auditJson(List<AuditEntry> entries) {
+    /** The kinds of target whose state before and after is settings, and not about one customer's work. */
+    private static final java.util.Set<String> SETTINGS = java.util.Set.of("policy", "agent", "workflow", "trigger", "robot");
+
+    JsonNode auditJson(List<AuditEntry> entries, boolean payloads) {
         ObjectNode out = Json.object();
-        out.set("entries", Json.toJson(entries));
+        ArrayNode list = out.putArray("entries");
+        for (AuditEntry e : entries) {
+            ObjectNode o = (ObjectNode) Json.toJson(e);
+            if (!payloads && !SETTINGS.contains(String.valueOf(e.targetKind()))) o.remove(List.of("before", "after"));
+            list.add(o);
+        }
         ArrayNode actions = out.putArray("actions");
         for (ControlAction a : com.provenmap.kin.governance.Governance.actions()) actions.add(a.name());
         return out;
     }
 
     /** The audit entries as CSV, one row each, for a spreadsheet. */
-    private Route csv(CompletionStage<List<AuditEntry>> entries) {
+    private Route csv(CompletionStage<List<AuditEntry>> entries, boolean payloads) {
         return completeWithFuture(entries.handle((list, err) -> {
             if (err != null) {
                 Throwable e = err instanceof CompletionException && err.getCause() != null ? err.getCause() : err;
@@ -507,11 +519,12 @@ final class ConsoleOps extends AllDirectives {
             }
             StringBuilder sb = new StringBuilder("at,by,action,target_kind,target,outcome,reason,detail,before,after\r\n");
             for (AuditEntry e : list) {
+                boolean states = payloads || SETTINGS.contains(String.valueOf(e.targetKind()));
                 sb.append(cell(e.at() == null ? "" : e.at().toString())).append(',').append(cell(e.by())).append(',')
                         .append(cell(e.action())).append(',').append(cell(e.targetKind())).append(',').append(cell(e.target()))
                         .append(',').append(cell(e.outcome())).append(',').append(cell(e.reason())).append(',')
-                        .append(cell(e.detail())).append(',').append(cell(e.before() == null ? "" : Json.write(e.before())))
-                        .append(',').append(cell(e.after() == null ? "" : Json.write(e.after()))).append("\r\n");
+                        .append(cell(e.detail())).append(',').append(cell(!states || e.before() == null ? "" : Json.write(e.before())))
+                        .append(',').append(cell(!states || e.after() == null ? "" : Json.write(e.after()))).append("\r\n");
             }
             return HttpResponse.create()
                     .addHeader(RawHeader.create("Content-Disposition", "attachment; filename=\"audit.csv\""))
