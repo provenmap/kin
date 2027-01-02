@@ -385,7 +385,7 @@ final class ConsoleOps extends AllDirectives {
 
     /** People with presence, capabilities and open tasks; robots with their last report; triggers with their next run. */
     CompletionStage<JsonNode> participants(Principal p) {
-        api.gov.policy(p);
+        if (!api.seesParticipants(p)) throw new NotAllowedException("People and robots need a role without a scope", true);
         var svc = api.runtime.services();
         Policy policy = api.gov.policyInForce();
         var regs = api.runtime.directory().find(null, null).toCompletableFuture();

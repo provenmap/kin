@@ -9,7 +9,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 ./gradlew test
 ```
 
-251 tests. The Postgres tests start their own embedded Postgres. Add `--rerun` to run them again when nothing has changed.
+252 tests. The Postgres tests start their own embedded Postgres. Add `--rerun` to run them again when nothing has changed.
 
 | Module | Tests | Covers |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 | governance: PolicySkillsTest | 2 | Skill settings and hooks set in the policy reach the next turn |
 | governance: GovernanceSerializationTest | 1 | Policy versions and audit entries survive the journal |
 | console-mcp: ConsoleMcpTest | 4 | The console over MCP: tools offered by group and role, 401 without a valid token, actions checked and audited with `via` `mcp`, a refusal outside the caller's scope, a proposal that waits for a second person, payloads and deciding off until turned on |
-| console: ConsoleTest | 8 | Sign-in, CSRF, approvals within scope, an agent page for a viewer scoped to that agent, the workflow pages for people scoped to one workflow, a live feed that names nothing, policy preview, apply and revert, workflows and erasure, second review and scheduled changes, what a workflow step can use |
+| console: ConsoleTest | 9 | Sign-in, CSRF, approvals within scope, an agent page for a viewer scoped to that agent, the workflow pages for people scoped to one workflow, a live feed that names nothing, people and robots hidden from scoped roles on Home and in search, policy preview, apply and revert, workflows and erasure, second review and scheduled changes, what a workflow step can use |
 | core: ReplayTest | 6 | Step replay with the same and a different model, run replay divergence, replay writes nothing, expressions |
 | postgres | 2 | Full restart on a new actor system recovers a waiting workflow and its human task; payload write, read and erase |
 | langchain4j | 5 | The gateway against fake LangChain4j models |

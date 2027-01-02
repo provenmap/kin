@@ -294,8 +294,22 @@ final class ConsoleApi extends AllDirectives {
         });
     }
 
-    /** People with open tasks who are away or offline; robots that faulted or went offline. */
+    /** People and robots have no scope of their own, so only a role without a scope covers them. */
+    boolean seesParticipants(Principal p) {
+        return gov.may(p, ControlAction.VIEW, Target.policy());
+    }
+
+    /**
+     * People with open tasks who are away or offline; robots that faulted or went offline. Empty for who may not see
+     * participants.
+     */
     CompletionStage<ObjectNode> participantProblems(Principal p) {
+        if (!seesParticipants(p)) {
+            ObjectNode none = Json.object();
+            none.putArray("people");
+            none.putArray("robots");
+            return CompletableFuture.completedFuture(none);
+        }
         var regs = runtime.directory().find(null, null).toCompletableFuture();
         var robots = runtime.robots().all().toCompletableFuture().exceptionally(e -> List.of());
         return regs.thenCombine(robots, (rs, rv) -> {
@@ -613,7 +627,10 @@ final class ConsoleApi extends AllDirectives {
 
     // ------------------------------------------------------------------------------------------- search
 
-    /** The command palette: agents, workflows, instances, sessions and people whose id or name contains the text. */
+    /**
+     * The command palette: the agents, workflows, instances, people and robots the caller may see whose id or name
+     * contains the text.
+     */
     CompletionStage<JsonNode> search(Caller c, String q) {
         String needle = q.trim().toLowerCase(Locale.ROOT);
         Principal p = c.principal();
@@ -645,6 +662,7 @@ final class ConsoleApi extends AllDirectives {
                 n++;
             }
         }
+        if (!seesParticipants(p)) return CompletableFuture.completedFuture(out);
         return runtime.directory().find(null, null).thenApply(regs -> {
             for (var r : regs) {
                 String id = r.id().toString();
