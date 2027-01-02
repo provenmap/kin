@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -27,7 +28,8 @@ import java.util.function.Supplier;
  * <p>A call the principal may not make fails with {@link NotAllowedException} ({@code forbidden = true}) and is
  * recorded as {@code REFUSED}. A call missing a required reason fails the same way with {@code forbidden = false}
  * and is not recorded. An action runs only after the audit log has taken an entry that says it is starting; if the log
- * cannot be written, the call fails with an {@link IllegalStateException} and nothing is done.
+ * cannot be written, the call fails with an {@link IllegalStateException} and nothing is done. Pausing and cancelling
+ * ({@link ControlAction#stops()}) go ahead without that entry, and the outcome's message says so.
  */
 public final class Governance {
 
@@ -688,12 +690,21 @@ public final class Governance {
         return b.thenCompose(beforeState -> {
             AuditEntry entry = new AuditEntry(UUID.randomUUID().toString(), Instant.now(), who.id(), action.name(),
                     target.kind(), target.id(), reason, beforeState, null, AuditEntry.STARTED, null, who.via(), target);
-            return write(entry, START_RETRIES).handle((v, err) -> {
-                if (err == null) return entry;
+            // A stop does not wait for a second try or a log that hangs: its outcome is written again later anyway.
+            CompletionStage<Void> start = action.stops()
+                    ? write(entry, List.of()).toCompletableFuture().copy().orTimeout(STOP_WAIT.toMillis(), TimeUnit.MILLISECONDS)
+                    : write(entry, START_RETRIES);
+            return start.handle((v, err) -> {
+                if (err == null) return new Started(entry, true);
+                if (action.stops()) {
+                    svc.system.log().warn("Going ahead with {} {} by {}, which the audit log does not have yet",
+                            words(action), target.id(), who.id(), err);
+                    return new Started(entry, false);
+                }
                 svc.system.log().error("Did not {} {}: the audit log could not be written", words(action), target.id(), err);
                 throw new IllegalStateException("Nothing was done: the audit log could not be written. Try again.");
             });
-        }).thenCompose(entry -> {
+        }).thenCompose(started -> {
             CompletionStage<Outcome> result;
             try {
                 result = run.get();
@@ -705,12 +716,16 @@ public final class Governance {
                         ? ce.getCause() : err;
                 String outcome = cause != null ? "FAILED" : o.done() ? "DONE" : "NOT_DONE";
                 String detail = cause != null ? cause.getMessage() : o.message();
-                record(entry.ended(o == null ? null : after.apply(o), outcome, detail));
+                record(started.entry().ended(o == null ? null : after.apply(o), outcome, detail));
                 if (cause != null) throw new java.util.concurrent.CompletionException(cause);
-                return o;
+                return started.logged() || !o.done() ? o
+                        : new Outcome(true, o.message() + ". The audit log could not be written yet; trying again", o.after());
             });
         });
     }
+
+    /** @param logged false when a stop goes ahead without its first entry */
+    private record Started(AuditEntry entry, boolean logged) {}
 
     private <T> CompletionStage<T> refuse(Principal who, ControlAction action, Target target, String reason) {
         String msg = who.id() + " may not " + words(action) + " " + target.kind() + " " + target.id();
@@ -721,6 +736,8 @@ public final class Governance {
 
     /** Waits before another try: short before an action, since a person waits for it, and longer after. */
     private static final List<java.time.Duration> START_RETRIES = List.of(java.time.Duration.ofMillis(200));
+    /** How long a stop waits for the audit log before it goes ahead. */
+    private static final java.time.Duration STOP_WAIT = java.time.Duration.ofSeconds(2);
     private static final List<java.time.Duration> END_RETRIES = List.of(java.time.Duration.ofMillis(200),
             java.time.Duration.ofSeconds(2), java.time.Duration.ofSeconds(10), java.time.Duration.ofSeconds(60));
 

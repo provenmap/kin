@@ -12,7 +12,8 @@ public interface AuditLog {
     /**
      * Writes an entry. {@link Governance} writes each action twice under one id: as {@link AuditEntry#STARTED} before it
      * runs, and with its outcome after, which should replace the first. It does not run an action whose first entry
-     * could not be written. A failed call is tried again, so the same entry can arrive more than once.
+     * could not be written, unless the action pauses or cancels something ({@link ControlAction#stops()}). A failed call
+     * is tried again, so the same entry can arrive more than once, and a slow first entry can arrive after the second.
      */
     CompletionStage<Void> record(AuditEntry entry);
 

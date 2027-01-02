@@ -66,8 +66,10 @@ class GovernanceFailureTest {
         final List<AuditEntry> written = new CopyOnWriteArrayList<>();
         final List<AuditEntry> failed = new CopyOnWriteArrayList<>();
         volatile Predicate<AuditEntry> fails = e -> false;
+        volatile boolean hangs;
 
         public CompletionStage<Void> record(AuditEntry e) {
+            if (hangs) return new CompletableFuture<>();
             if (fails.test(e)) {
                 failed.add(e);
                 return CompletableFuture.failedFuture(new java.io.IOException("the log is down"));
@@ -99,11 +101,13 @@ class GovernanceFailureTest {
             Kin runtime = builder(kit, new CopyOnWriteArrayList<>()).extension(Governance.extension(log)).start();
             Governance gov = Governance.of(runtime);
 
+            await(runtime.agents().pause("clerk", "ada", "before the test"));
             log.fails = e -> true;
-            assertThatThrownBy(() -> gov.pauseAgent(ADMIN, "clerk", "spike").toCompletableFuture().join())
+            assertThatThrownBy(() -> gov.resumeAgent(ADMIN, "clerk", "fixed").toCompletableFuture().join())
                     .hasRootCauseInstanceOf(IllegalStateException.class).hasMessageContaining("Nothing was done");
-            assertThat(await(runtime.agents().status("clerk")).paused()).isFalse();
+            assertThat(await(runtime.agents().status("clerk")).paused()).isTrue();
             assertThat(log.failed).extracting(AuditEntry::outcome).containsOnly("STARTED").hasSize(2);
+            await(runtime.agents().resume("clerk", "ada"));
 
             // The log takes the start, and then is down for the first two tries of the outcome.
             log.failed.clear();
@@ -122,6 +126,57 @@ class GovernanceFailureTest {
             assertThatThrownBy(() -> gov.pauseAgent(VIEWER, "clerk", "x").toCompletableFuture().join());
             waitUntil(Duration.ofSeconds(5), () -> log.written.size() == 3);
             assertThat(log.written.get(2).outcome()).isEqualTo("REFUSED");
+        } finally {
+            kit.shutdownTestKit();
+        }
+    }
+
+    @Test
+    void pausingAndCancellingWorkWhileTheLogIsDownAndAreWrittenOnceItIsBack() {
+        ActorTestKit kit = TestSupport.testKit();
+        try {
+            FlakyLog log = new FlakyLog();
+            Kin runtime = builder(kit, new CopyOnWriteArrayList<>()).extension(Governance.extension(log)).start();
+            Governance gov = Governance.of(runtime);
+            assertThat(await(runtime.workflows().publish(Json.parse("""
+                    {"schemaVersion":"1","id":"waits","start":"wait","nodes":[
+                      {"id":"wait","type":"event","event":"never","correlation":"instance.id","next":"done"},
+                      {"id":"done","type":"end"}]}"""), "test")).published()).isTrue();
+            await(runtime.workflows().start("waits", "w-1", Json.object(), com.provenmap.kin.workflow.StartOptions.defaults()));
+
+            log.fails = e -> true;
+            List<Governance.Outcome> stops = List.of(
+                    await(gov.pauseAgent(ADMIN, "clerk", "spike")), await(gov.pauseAllAgents(ADMIN, "spike")),
+                    await(gov.pauseSession(ADMIN, "clerk", "s-1", "spike")), await(gov.cancelTurn(ADMIN, "clerk", "s-1", "t-1", "spike")),
+                    await(gov.cancelWorkflow(ADMIN, "w-1", "spike")), await(gov.pauseTrigger(ADMIN, "nightly", "spike")),
+                    await(gov.pauseRobot(ADMIN, "R-1", "spike")));
+            assertThat(stops).allSatisfy(o -> {
+                assertThat(o.done()).as(o.message()).isTrue();
+                assertThat(o.message()).contains("The audit log could not be written yet");
+            });
+            assertThat(await(runtime.agents().status("clerk")).paused()).isTrue();
+            assertThat(await(runtime.workflows().status("w-1")).status())
+                    .isEqualTo(com.provenmap.kin.workflow.WorkflowStatus.Status.CANCELLED);
+            assertThat(gov.policyInForce().triggerPaused("nightly")).isTrue();
+
+            // The roles are checked as always, and starting things again waits for the log.
+            assertThatThrownBy(() -> gov.pauseAgent(VIEWER, "clerk", "x").toCompletableFuture().join())
+                    .hasRootCauseInstanceOf(com.provenmap.kin.governance.NotAllowedException.class);
+            assertThatThrownBy(() -> gov.resumeAgent(ADMIN, "clerk", "x").toCompletableFuture().join())
+                    .hasMessageContaining("Nothing was done");
+            assertThat(log.written).isEmpty();
+
+            log.fails = e -> false;
+            waitUntil(Duration.ofSeconds(15), () -> log.written.size() == 8);
+            assertThat(log.written).filteredOn(e -> e.by().equals("ada")).allMatch(e -> e.outcome().equals("DONE"))
+                    .extracting(AuditEntry::action).containsExactlyInAnyOrder("PAUSE_AGENT", "PAUSE_ALL_AGENTS", "PAUSE_SESSION",
+                            "CANCEL_TURN", "CANCEL_WORKFLOW", "PAUSE_TRIGGER", "PAUSE_ROBOT");
+
+            // A log that never answers holds a pause up for two seconds, not for good.
+            await(runtime.agents().resume("clerk", "ada"));
+            log.hangs = true;
+            assertThat(await(gov.pauseAgent(ADMIN, "clerk", "again")).done()).isTrue();
+            assertThat(await(runtime.agents().status("clerk")).paused()).isTrue();
         } finally {
             kit.shutdownTestKit();
         }
