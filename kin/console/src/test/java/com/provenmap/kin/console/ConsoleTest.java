@@ -370,9 +370,23 @@ class ConsoleTest {
             assertThat(newest.path("diff").toString()).contains("autonomy.refunder").contains("APPROVE");
             HttpResponse<String> reverted = pia.post("api/v1/policy/revert", "{\"toVersion\":" + before
                     + ",\"expectedVersion\":" + (before + 1) + ",\"reason\":\"Too many asks\"}");
-            assertThat(Json.parse(reverted.body()).path("done").asBoolean()).as(reverted.body()).isTrue();
-            assertThat(vic.json("api/v1/policy").path("agents").get(0).path("autonomy").asText()).isEqualTo("LIMITED");
-            assertThat(vic.json("api/v1/policy/history").path("versions").get(0).path("revertedTo").asLong()).isEqualTo(before);
+            // Going back gives the agent more room again, so a second person has to agree.
+            JsonNode waiting = Json.parse(reverted.body()).path("after");
+            assertThat(waiting.path("status").asText()).as(reverted.body()).isEqualTo("WAITING_REVIEW");
+            assertThat(notices).anyMatch(n -> n.id().equals(waiting.path("id").asText()));
+            assertThat(vic.json("api/v1/policy").path("agents").get(0).path("autonomy").asText()).isEqualTo("APPROVE");
+            String review = "api/v1/policy/proposals/" + waiting.path("id").asText() + "/review";
+            assertThat(Json.parse(pia.post(review, "{\"approve\":true}").body()).path("done").asBoolean()).isFalse();
+            HttpResponse<String> agreed = ana.post(review, "{\"approve\":true}");
+            assertThat(Json.parse(agreed.body()).path("done").asBoolean()).as(agreed.body()).isTrue();
+            waitUntil(() -> autonomy().equals("LIMITED"));
+            // Making it stricter again applies at once, and so does undoing that in code.
+            HttpResponse<String> stricter = pia.post("api/v1/policy/revert", "{\"toVersion\":" + (before + 1)
+                    + ",\"reason\":\"Strict after all\"}");
+            assertThat(Json.parse(stricter.body()).path("done").asBoolean()).as(stricter.body()).isTrue();
+            assertThat(vic.json("api/v1/policy/history").path("versions").get(0).path("revertedTo").asLong()).isEqualTo(before + 1);
+            Governance.of(runtime).revertPolicy(Principal.of("ana", RoleGrant.of(ConsoleRole.ADMIN)), before, -1, "Test")
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS);
 
             // Pause with a reason shows on the agents list; resume.
             assertThat(vic.post("api/v1/agents/refunder/pause", "{\"reason\":\"x\"}").statusCode()).isEqualTo(403);
@@ -398,7 +412,7 @@ class ConsoleTest {
             Principal auditor = Principal.of("auditor", RoleGrant.of(ConsoleRole.ADMIN));
             var entries = Governance.of(runtime).audit(auditor, AuditQuery.lastDays(1)).toCompletableFuture().get(5, TimeUnit.SECONDS);
             assertThat(entries).anyMatch(e -> e.action().equals("CHANGE_POLICY") && e.reason().contains("New refund flow"));
-            assertThat(entries).anyMatch(e -> e.action().equals("REVERT_POLICY") && e.reason().equals("Too many asks"));
+            assertThat(entries).anyMatch(e -> e.action().equals("REVERT_POLICY") && e.reason().equals("Strict after all"));
         } finally {
             // Leave the agent running, the policy as it was and no approvals behind for the other test.
             runtime.agents().resume("refunder", "test").toCompletableFuture().get(5, TimeUnit.SECONDS);
@@ -578,11 +592,20 @@ class ConsoleTest {
             assertThat(page.path("policy").path("autonomy").asText()).isEqualTo("LIMITED");
             assertThat(page.path("mayOperate").asBoolean()).isFalse();
             assertThat(page.toString()).doesNotContain("hidden-limit");
+            // They see how many approvals wait for the agent, and not the approvals, which are scoped by role.
+            runtime.agents().ask("refunder", "rae-1", Json.text("refund A1 99"), AskOptions.defaults().timeout(Duration.ofMinutes(1)));
+            waitUntil(() -> pending("/rae-1").size() == 1);
+            assertThat(rae.json("api/v1/agents/refunder").path("openApprovals").asInt()).isEqualTo(pending("agent:refunder/").size());
+            assertThat(rae.json("api/v1/agents").path("agents").get(0).path("openApprovals").asInt()).isPositive();
+            assertThat(rae.json("api/v1/approvals?view=all").path("items").size()).isZero();
             // The whole policy stays closed to them, and the page to people without this agent in scope.
             assertThat(rae.get("api/v1/policy").statusCode()).isEqualTo(403);
             assertThat(new User().signIn("nia", "pw-n").get("api/v1/agents/refunder").statusCode()).isEqualTo(403);
             assertThat(new User().signIn("finn", "pw-f").get("api/v1/agents/refunder").statusCode()).isEqualTo(403);
         } finally {
+            for (String id : pending("/rae-1")) Governance.of(runtime).decide(ana, id,
+                    com.provenmap.kin.approval.Decision.Kind.REJECT, "test over", null).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            waitUntil(() -> pending("/rae-1").isEmpty());
             Governance.of(runtime).changePolicy(ana, List.of(new com.provenmap.kin.governance.PolicyChange.SetLimits("another", null)),
                     -1, "test over").toCompletableFuture().get(5, TimeUnit.SECONDS);
         }

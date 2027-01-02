@@ -285,12 +285,17 @@ public final class Governance {
                         .thenApply(r -> Outcome.of(r.accepted(), r.message()))));
     }
 
+    /**
+     * Finishes a step with {@code output}. The output is stored as the step's result, under the instance's data subject;
+     * the audit entry has only its hash, so that erasing the subject leaves none of it behind.
+     */
     public CompletionStage<Outcome> skipStep(Principal who, String instanceId, String stepKey, JsonNode output,
                                              String reason) {
         return instanceTarget(instanceId, stepKey).thenCompose(target -> act(who, ControlAction.SKIP_STEP, target,
                 reason, () -> instanceStatus(instanceId),
                 () -> runtime.workflows().skipStep(instanceId, stepKey, output, who.id(), reason)
-                        .thenApply(r -> new Outcome(r.accepted(), r.message(), output))));
+                        .thenApply(r -> new Outcome(r.accepted(), r.message(), output)),
+                o -> !o.done() ? null : Json.object().put("outputHash", Json.hash(output == null ? Json.object() : output))));
     }
 
     public CompletionStage<Outcome> publishWorkflow(Principal who, JsonNode spec, String reason) {
@@ -392,6 +397,26 @@ public final class Governance {
                     return new Outcome(r.accepted(), r.accepted() ? "Policy version " + toVersion + " is in force again as version "
                             + r.policy().version() : r.message(), Json.toJson(r.policy()));
                 }));
+    }
+
+    /**
+     * {@link #revertPolicy}, held to a second person's review as the console does it: when going back to that version
+     * gives agents more room, nothing is applied and the outcome's {@code after} is a proposal that waits for review.
+     */
+    public CompletionStage<Outcome> revertPolicyOrPropose(Principal who, long toVersion, long expectedVersion,
+                                                          String reason) {
+        boolean checks = who.may(ControlAction.REVERT_POLICY, Target.policy()) && reason != null && !reason.isBlank();
+        // Refused, and recorded, in the one place that does it.
+        if (!checks) return revertPolicy(who, toVersion, expectedVersion, reason);
+        return policyEntity().<PolicyEntity.Versions>ask(r -> new PolicyEntity.GetVersion(toVersion, r), svc.askTimeout)
+                .thenCompose(v -> {
+                    // What is decided here holds for this version only; if the policy changes meanwhile, nothing applies.
+                    long expected = expectedVersion >= 0 ? expectedVersion : v.current().version();
+                    List<PolicyChange> changes = v.earlier() == null ? List.of() : Policy.changes(v.current(), v.earlier());
+                    return expected == v.current().version() && changes.stream().anyMatch(c -> c.loosens(v.current()))
+                            ? proposePolicy(who, changes, expected, "Back to version " + toVersion + ": " + reason, null, true)
+                            : revertPolicy(who, toVersion, expected, reason);
+                });
     }
 
     /**
@@ -600,6 +625,13 @@ public final class Governance {
     private CompletionStage<Outcome> act(Principal who, ControlAction action, Target target, String reason,
                                          Supplier<CompletionStage<JsonNode>> before,
                                          Supplier<CompletionStage<Outcome>> run) {
+        return act(who, action, target, reason, before, run, Outcome::after);
+    }
+
+    /** @param after the state to record, when it is not what the caller gets */
+    private CompletionStage<Outcome> act(Principal who, ControlAction action, Target target, String reason,
+                                         Supplier<CompletionStage<JsonNode>> before,
+                                         Supplier<CompletionStage<Outcome>> run, Function<Outcome, JsonNode> after) {
         if (action.needsReason() && (reason == null || reason.isBlank())) {
             return CompletableFuture.failedFuture(new NotAllowedException(
                     "A reason is required to " + words(action), false));
@@ -620,7 +652,7 @@ public final class Governance {
                 String outcome = cause != null ? "FAILED" : o.done() ? "DONE" : "NOT_DONE";
                 String detail = cause != null ? cause.getMessage() : o.message();
                 record(new AuditEntry(UUID.randomUUID().toString(), Instant.now(), who.id(), action.name(), target.kind(),
-                        target.id(), reason, beforeState, o == null ? null : o.after(), outcome, detail, who.via(),
+                        target.id(), reason, beforeState, o == null ? null : after.apply(o), outcome, detail, who.via(),
                         target));
                 if (cause != null) throw new java.util.concurrent.CompletionException(cause);
                 return o;

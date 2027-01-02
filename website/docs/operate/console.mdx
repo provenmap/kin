@@ -33,9 +33,9 @@ Development users have passwords in code. The console logs a warning when they a
 - **HTTPS:** serve it behind TLS and set `withSecureCookies(true)`.
 - **Signing key:** at least 32 bytes and the same on every node that serves the console. Without one, people are signed out when the node restarts.
 - **Redirect:** set `withPublicUrl` to the address browsers use.
-- **Payloads:** task details are shown by default, because people need them to decide. `withPayloads(false)` hides them.
+- **Payloads:** task details are shown by default, because people need them to decide. `withPayloads(false)` hides them, and leaves the state before and after out of audit entries about sessions, tasks and workflow instances.
 
-A policy change that gives agents more room needs a second person's approval by default. `withSecondReview(false)` turns that off.
+A policy change that gives agents more room, or going back to a version that does, needs a second person's approval by default. `withSecondReview(false)` turns that off.
 
 ## Send notices elsewhere
 

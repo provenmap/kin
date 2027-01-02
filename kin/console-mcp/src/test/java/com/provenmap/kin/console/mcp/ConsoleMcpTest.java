@@ -310,5 +310,12 @@ class ConsoleMcpTest {
         waitUntil(() -> refunds.get() == before + 1);
         waitUntil(() -> !audit("finn", "DECIDE_TASK").isEmpty());
         assertThat(audit("finn", "DECIDE_TASK").get(0).via()).isEqualTo("mcp");
+
+        // The audit log follows the same setting.
+        JsonNode decisions = Json.object().put("action", "DECIDE_TASK").put("by", "finn");
+        JsonNode without = ok(ana, "search_audit", decisions).path("entries").get(0);
+        assertThat(without.path("outcome").asText()).isEqualTo("DONE");
+        assertThat(without.has("before")).isFalse();
+        assertThat(ok(client(deciding, ANA), "search_audit", decisions).path("entries").get(0).path("before").has("task")).isTrue();
     }
 }

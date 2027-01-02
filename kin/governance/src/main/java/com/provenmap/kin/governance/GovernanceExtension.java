@@ -12,6 +12,8 @@ import com.provenmap.kin.governance.internal.PolicyEntity;
 import com.provenmap.kin.governance.internal.PolicyOverrides;
 import org.apache.pekko.cluster.sharding.typed.javadsl.Entity;
 
+import java.util.concurrent.CompletableFuture;
+
 /**
  * Adds governance to a runtime: the live policy (autonomy, rules, limits, budgets, switches, rollouts, hooks and
  * pauses, changed while running and shared by every node), roles and scopes for every control, and the audit log.
@@ -23,7 +25,9 @@ public final class GovernanceExtension implements RuntimeExtension {
     private volatile PolicyCache cache;
     private volatile AuditLog audit;
     private volatile Governance governance;
-    private final PolicyOverrides overrides = new PolicyOverrides(() -> cache == null ? Policy.empty() : cache.current());
+    private final CompletableFuture<Void> policyLoaded = new CompletableFuture<>();
+    private final PolicyOverrides overrides = new PolicyOverrides(() -> cache == null ? Policy.empty() : cache.current(),
+            policyLoaded);
 
     GovernanceExtension(AuditLog auditLog) {
         this.requestedAudit = auditLog;
@@ -36,7 +40,7 @@ public final class GovernanceExtension implements RuntimeExtension {
 
     @Override
     public void start(ExtensionContext ctx) {
-        PolicyCache c = new PolicyCache(ctx.system());
+        PolicyCache c = new PolicyCache(ctx.system(), policyLoaded);
         c.reportTo(ctx.activity());
         cache = c;
         // Remembered, so it is never passivated and a scheduled change's timer keeps running.
@@ -44,6 +48,7 @@ public final class GovernanceExtension implements RuntimeExtension {
                 .withSettings(ctx.remembered()));
         ctx.init(Entity.of(AuditDayEntity.TYPE_KEY, ec -> AuditDayEntity.create(ec.getEntityId())));
         c.load(ctx.system(), ctx.askTimeout());
+        c.refresh(ctx.system(), ctx.askTimeout(), ctx.system().settings().config().getDuration("kin.policy-refresh-interval"));
         audit = requestedAudit != null ? requestedAudit : new JournalAuditLog(ctx.sharding(), ctx.askTimeout());
     }
 

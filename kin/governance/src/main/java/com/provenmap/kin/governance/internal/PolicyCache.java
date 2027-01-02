@@ -11,10 +11,13 @@ import org.apache.pekko.actor.typed.pubsub.Topic;
 import org.apache.pekko.cluster.sharding.typed.javadsl.ClusterSharding;
 
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 
 /**
  * This node's copy of the current policy, read on every turn and tool call without a round trip. Filled from the
- * policy entity at start-up and kept current through a cluster topic; an older version never replaces a newer one.
+ * policy entity at start-up and kept current through a cluster topic. The topic can lose a message, so the entity is
+ * also asked again on a timer. An older version never replaces a newer one.
  */
 public final class PolicyCache {
 
@@ -25,7 +28,11 @@ public final class PolicyCache {
     private volatile Policy current = Policy.empty();
     private final ActorRef<Topic.Command<Update>> topic;
 
-    public PolicyCache(ActorSystem<?> system) {
+    private final CompletableFuture<Void> loaded;
+
+    /** @param loaded completed when this node first has the policy */
+    public PolicyCache(ActorSystem<?> system, CompletableFuture<Void> loaded) {
+        this.loaded = loaded;
         this.topic = system.systemActorOf(Topic.create(Update.class, TOPIC), "kin-policy-topic", Props.empty());
         Behavior<Update> listener = Behaviors.receiveMessage(u -> {
             put(u.policy());
@@ -37,13 +44,28 @@ public final class PolicyCache {
 
     /** Asks the policy entity for the current policy, again every few seconds until it answers. */
     public void load(ActorSystem<?> system, Duration timeout) {
-        ClusterSharding.get(system).entityRefFor(PolicyEntity.TYPE_KEY, PolicyEntity.ID)
-                .<Policy>ask(PolicyEntity.Get::new, timeout)
-                .whenComplete((p, err) -> {
-                    if (p != null) put(p);
-                    else system.scheduler().scheduleOnce(Duration.ofSeconds(2), () -> load(system, timeout),
-                            system.executionContext());
-                });
+        ask(system, timeout).whenComplete((p, err) -> {
+            if (p != null) {
+                put(p);
+                return;
+            }
+            system.log().warn("Could not read the policy; no session, workflow or trigger starts on this node until it "
+                    + "can. Asking again in 2 seconds: {}", String.valueOf(err));
+            system.scheduler().scheduleOnce(Duration.ofSeconds(2), () -> load(system, timeout), system.executionContext());
+        });
+    }
+
+    /** Asks again every {@code every}. When the entity does not answer, the node keeps the policy it has. */
+    public void refresh(ActorSystem<?> system, Duration timeout, Duration every) {
+        if (every.isZero() || every.isNegative()) return;
+        system.scheduler().scheduleWithFixedDelay(every, every, () -> ask(system, timeout).whenComplete((p, err) -> {
+            if (p != null) put(p);
+        }), system.executionContext());
+    }
+
+    private static CompletionStage<Policy> ask(ActorSystem<?> system, Duration timeout) {
+        return ClusterSharding.get(system).entityRefFor(PolicyEntity.TYPE_KEY, PolicyEntity.ID)
+                .ask(PolicyEntity.Get::new, timeout);
     }
 
     public void publish(Policy p) {
@@ -57,6 +79,7 @@ public final class PolicyCache {
             newer = p != null && p.version() > current.version();
             if (p != null && p.version() >= current.version()) current = p;
         }
+        if (p != null) loaded.complete(null);
         com.provenmap.kin.activity.ActivityFeed feed = reportTo;
         if (newer && feed != null) {
             feed.publish("policy", feed.node(), "PolicyApplied", com.provenmap.kin.json.Json.object().put("version", p.version()));

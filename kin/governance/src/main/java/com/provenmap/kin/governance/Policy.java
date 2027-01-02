@@ -184,6 +184,54 @@ public record Policy(long version, Map<String, Autonomy> autonomy, Map<String, M
         return out;
     }
 
+    /** The changes that turn {@code before} into {@code after}, apart from the version. */
+    static List<PolicyChange> changes(Policy before, Policy after) {
+        List<PolicyChange> out = new ArrayList<>();
+        each(before.autonomy, after.autonomy, (k, v) -> out.add(new PolicyChange.SetAutonomy(k, v)));
+        eachNested(before.rules, after.rules, (k, n, v) -> out.add(new PolicyChange.SetRule(k, n, v)));
+        each(before.limits, after.limits, (k, v) -> out.add(new PolicyChange.SetLimits(k, v)));
+        each(before.budgets, after.budgets, (k, v) -> out.add(new PolicyChange.SetBudget(k, v)));
+        eachNested(before.tools, after.tools, (k, n, v) -> out.add(new PolicyChange.SetToolSwitch(k, n, v)));
+        eachListed(before.blockedModels, after.blockedModels, (m, on) -> out.add(new PolicyChange.BlockModel(m, on)));
+        each(before.assignment, after.assignment, (k, v) -> out.add(new PolicyChange.SetAssignment(k, v)));
+        eachNested(before.skillSettings, after.skillSettings,
+                (k, n, v) -> out.add(new PolicyChange.SetSkillSettings(k, n, v)));
+        each(before.rollouts, after.rollouts, (k, v) -> out.add(new PolicyChange.SetRollout(k, v)));
+        eachListed(before.pausedTriggers, after.pausedTriggers, (t, on) -> out.add(new PolicyChange.PauseTrigger(t, on)));
+        eachListed(before.pausedRobots, after.pausedRobots, (r, on) -> out.add(new PolicyChange.PauseRobot(r, on)));
+        if (!before.approver.equals(after.approver)) out.add(new PolicyChange.SetApprover(after.approver));
+        // Hooks run in order, and setting one puts it last: take the agent type's hooks out and add them again.
+        each(before.hooks, after.hooks, (k, v) -> {
+            for (var h : before.hooks.getOrDefault(k, List.of())) out.add(new PolicyChange.RemoveHook(k, h.id()));
+            if (v != null) for (var h : v) out.add(new PolicyChange.SetHook(k, h));
+        });
+        return out;
+    }
+
+    private interface Nested<V> {
+        void accept(String outer, String inner, V value);
+    }
+
+    /** Calls {@code changed} for each key whose value differs, with the new value or null. */
+    private static <V> void each(Map<String, V> a, Map<String, V> b, java.util.function.BiConsumer<String, V> changed) {
+        TreeSet<String> keys = new TreeSet<>(a.keySet());
+        keys.addAll(b.keySet());
+        for (String k : keys) if (!java.util.Objects.equals(a.get(k), b.get(k))) changed.accept(k, b.get(k));
+    }
+
+    private static <V> void eachNested(Map<String, Map<String, V>> a, Map<String, Map<String, V>> b, Nested<V> changed) {
+        TreeSet<String> keys = new TreeSet<>(a.keySet());
+        keys.addAll(b.keySet());
+        for (String k : keys) {
+            each(a.getOrDefault(k, Map.of()), b.getOrDefault(k, Map.of()), (n, v) -> changed.accept(k, n, v));
+        }
+    }
+
+    private static void eachListed(List<String> a, List<String> b, java.util.function.BiConsumer<String, Boolean> changed) {
+        for (String x : a) if (!b.contains(x)) changed.accept(x, false);
+        for (String x : b) if (!a.contains(x)) changed.accept(x, true);
+    }
+
     private static void diff(String path, JsonNode a, JsonNode b, List<String> out) {
         // A side that is missing next to an object counts as an empty object, so each value gets its own line.
         boolean aNone = a == null || a.isNull(), bNone = b == null || b.isNull();

@@ -73,9 +73,7 @@ final class ConsolePolicies extends AllDirectives {
                                 path(PathMatchers.segment().slash("withdraw"), id -> post(() -> api.body(b -> console.jsonAsync(safe(() ->
                                         ConsoleApi.outcome(api.gov.withdrawProposal(c.principal(), id, ConsoleApi.text(b, "reason"))))))))
                         )),
-                        path("revert", () -> post(() -> api.body(b -> console.jsonAsync(ConsoleApi.outcome(
-                                api.gov.revertPolicy(c.principal(), b.path("toVersion").asLong(),
-                                        b.path("expectedVersion").asLong(-1), ConsoleApi.text(b, "reason")))))))
+                        path("revert", () -> post(() -> api.body(b -> console.jsonAsync(safe(() -> revert(c, b))))))
                 )));
     }
 
@@ -137,15 +135,31 @@ final class ConsolePolicies extends AllDirectives {
         }
         boolean review = alwaysReview || (console.options.secondReview() && api.gov.loosens(changes));
         return ConsoleApi.outcome(api.gov.proposePolicy(c.principal(), changes, b.path("expectedVersion").asLong(-1),
-                ConsoleApi.text(b, "reason"), applyAt, review)).thenApply(out -> {
-            JsonNode prop = out.path("after");
-            if (out.path("done").asBoolean() && "WAITING_REVIEW".equals(prop.path("status").asText())) {
-                console.notifier.reviewRequested(new Notifier.Notice("review", prop.path("id").asText(),
-                        "Policy change by " + c.principal().id() + " waiting for review", null,
-                        "#/policies/reviews/" + prop.path("id").asText(), java.time.Instant.now()));
-            }
-            return out;
-        });
+                ConsoleApi.text(b, "reason"), applyAt, review)).thenApply(out -> askForReview(c, out));
+    }
+
+    /**
+     * Goes back to version {@code toVersion}. With second review on, a revert that gives agents more room becomes a
+     * proposal that waits for a second person.
+     */
+    CompletionStage<JsonNode> revert(ConsoleApi.Caller c, JsonNode b) {
+        long to = b.path("toVersion").asLong(), expected = b.path("expectedVersion").asLong(-1);
+        String reason = ConsoleApi.text(b, "reason");
+        return console.options.secondReview()
+                ? ConsoleApi.outcome(api.gov.revertPolicyOrPropose(c.principal(), to, expected, reason))
+                        .thenApply(out -> askForReview(c, out))
+                : ConsoleApi.outcome(api.gov.revertPolicy(c.principal(), to, expected, reason));
+    }
+
+    /** Tells the notifier when an outcome is a proposal that waits for review. */
+    private JsonNode askForReview(ConsoleApi.Caller c, JsonNode out) {
+        JsonNode prop = out.path("after");
+        if (out.path("done").asBoolean() && "WAITING_REVIEW".equals(prop.path("status").asText())) {
+            console.notifier.reviewRequested(new Notifier.Notice("review", prop.path("id").asText(),
+                    "Policy change by " + c.principal().id() + " waiting for review", null,
+                    "#/policies/reviews/" + prop.path("id").asText(), java.time.Instant.now()));
+        }
+        return out;
     }
 
     /** Proposals, newest first, with what this caller may do with each. */
@@ -225,12 +239,16 @@ final class ConsolePolicies extends AllDirectives {
         });
     }
 
+    /**
+     * Open tasks per agent type the caller may see. A number only: a task is scoped by its role, so someone scoped to
+     * the agent sees how many wait and not the tasks themselves.
+     */
     private CompletableFuture<Map<String, Integer>> openApprovals(ConsoleApi.Caller c) {
-        return api.approvals(c, "all").toCompletableFuture().thenApply(j -> {
+        return api.runtime.tasks().pending(null).toCompletableFuture().thenApply(list -> {
             Map<String, Integer> m = new HashMap<>();
-            for (JsonNode i : j.path("items")) {
-                String t = i.path("agentType").asText(null);
-                if (t != null) m.merge(t, 1, Integer::sum);
+            for (var pt : list) {
+                String t = pt.details() == null ? null : pt.details().path("agentType").asText(null);
+                if (t != null && api.gov.may(c.principal(), ControlAction.VIEW, Target.agent(t))) m.merge(t, 1, Integer::sum);
             }
             return m;
         }).exceptionally(e -> Map.of());

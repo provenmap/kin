@@ -21,6 +21,11 @@ What the library does not do today, and where it behaves in a way you might not 
 - Publishing checks that the `state` fields an expression reads exist, but not their types.
 - A plan node does not yet enforce that expressions read only the plan's input and earlier steps, or that a plan carries no free text.
 
+## Governance and audit
+
+- An audit entry larger than Pekko's message limit between nodes (256 KiB by default, after compression) cannot be written from another node. A policy change holds the whole policy twice.
+- A reason or note a person types goes into the audit log as it is, and erasing a data subject does not remove it.
+
 ## Console over MCP
 
 - With payloads off, `list_participants` and `search` still return people's display names.

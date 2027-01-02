@@ -39,6 +39,16 @@ public final class JournalAuditLog implements AuditLog {
                 .thenApply(d -> null);
     }
 
+    /** One day, page after page. */
+    private CompletionStage<List<AuditEntry>> read(String day, int from, List<AuditEntry> soFar) {
+        return sharding.entityRefFor(AuditDayEntity.TYPE_KEY, day)
+                .<AuditDayEntity.Entries>ask(r -> new AuditDayEntity.Get(from, r), timeout)
+                .thenCompose(p -> {
+                    soFar.addAll(p.entries());
+                    return p.next() == null ? CompletableFuture.completedFuture(soFar) : read(day, p.next(), soFar);
+                });
+    }
+
     @Override
     public CompletionStage<List<AuditEntry>> search(AuditQuery q) {
         Instant to = q.to() != null ? q.to() : Instant.now();
@@ -46,16 +56,15 @@ public final class JournalAuditLog implements AuditLog {
         LocalDate first = LocalDate.ofInstant(from, ZoneOffset.UTC);
         LocalDate last = LocalDate.ofInstant(to, ZoneOffset.UTC);
         if (first.plusDays(MAX_DAYS).isBefore(last)) first = last.minusDays(MAX_DAYS);
-        List<CompletableFuture<AuditDayEntity.Entries>> asks = new ArrayList<>();
+        List<CompletableFuture<List<AuditEntry>>> asks = new ArrayList<>();
         for (LocalDate d = first; !d.isAfter(last); d = d.plusDays(1)) {
             String id = d.toString();
-            asks.add(sharding.entityRefFor(AuditDayEntity.TYPE_KEY, id)
-                    .<AuditDayEntity.Entries>ask(AuditDayEntity.Get::new, timeout).toCompletableFuture());
+            asks.add(read(id, 0, new ArrayList<>()).toCompletableFuture());
         }
         int limit = q.limit() <= 0 ? AuditQuery.DEFAULT_LIMIT : q.limit();
         return CompletableFuture.allOf(asks.toArray(CompletableFuture[]::new)).thenApply(v -> {
             List<AuditEntry> out = new ArrayList<>();
-            for (var f : asks) for (AuditEntry e : f.join().entries()) if (q.matches(e)) out.add(e);
+            for (var f : asks) for (AuditEntry e : f.join()) if (q.matches(e)) out.add(e);
             out.sort(Comparator.comparing(AuditEntry::at).reversed());
             return out.size() > limit ? List.copyOf(out.subList(0, limit)) : out;
         });
