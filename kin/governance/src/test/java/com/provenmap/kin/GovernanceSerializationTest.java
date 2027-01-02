@@ -81,5 +81,11 @@ class GovernanceSerializationTest {
                 null, null, "DONE", null, null,
                 com.provenmap.kin.governance.Target.task("t-1", "finance", new java.math.BigDecimal("500.50"))));
         assertThat(roundTrip(scoped)).isEqualTo(scoped);
+        // A target recorded before it could say that the amount is unknown.
+        var old = (com.fasterxml.jackson.databind.node.ObjectNode) Json.toJson(scoped.entry().checked());
+        old.remove("amountUnknown");
+        var read = Json.fromJson(old, com.provenmap.kin.governance.Target.class);
+        assertThat(read.amountUnknown()).isFalse();
+        assertThat(read.amount()).isEqualByComparingTo("500.50");
     }
 }

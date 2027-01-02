@@ -140,6 +140,7 @@ class GovernanceTest {
         b.agent(AgentDefinition.builder("roller", "1").systemPrompt("roller", "1", "You are roller one.").model("roller").build());
         b.agent(AgentDefinition.builder("roller", "2").systemPrompt("roller", "2", "You are roller two.").model("roller").build());
         b.agent(def("stepper").build());
+        b.agent(def("wirer").tool("refund", ApprovalRule.always("finance")).build());
         b.agent(def("payer").tool("refund", ApprovalRule.above("args.amount > 50", "finance")).build());
         runtime = b.start();
         gov = Governance.of(runtime);
@@ -454,6 +455,50 @@ class GovernanceTest {
         Principal p9 = Principal.of("p-9", RoleGrant.of(ConsoleRole.APPROVER));
         assertThat(await(gov.decide(p9, taskId, Decision.Kind.APPROVE, null, null)).done()).isTrue();
         assertThat(await(f).text()).isEqualTo("paid");
+    }
+
+    /** Opens an approval for a refund with these arguments; the amount is not always a number. */
+    static String approvalFor(String session, Map<String, Object> args) {
+        script("wirer", r -> hasToolResult(r, "refund") ? reply(r, "paid") : callTool(r, "", "refund", args));
+        runtime.agents().ask("wirer", session, "refund");
+        waitUntil(Duration.ofSeconds(5), () -> await(runtime.tasks().pending("finance")).stream()
+                .anyMatch(t -> t.task().source().contains(session)));
+        return await(runtime.tasks().pending("finance")).stream().filter(t -> t.task().source().contains(session))
+                .findFirst().orElseThrow().task().taskId();
+    }
+
+    @Test
+    void anApproverCannotGoPastTheirLimitByEditingTheRequest() {
+        String taskId = approvalFor("wire-edit", Map.of("amount", 80, "order", "E-1"));
+        int before = refunds.size();
+        for (String edits : List.of("{\"amount\":5000}", "{\"amount\":\"5000\"}", "{\"amount\":\"5,000\"}", "{\"amount\":[5000]}",
+                // Leaving it out may mean "all of it" to the tool, and another amount elsewhere does not stand in for it.
+                "{\"order\":\"E-1\"}", "{\"amount\":5000,\"args\":{\"amount\":1}}", "{\"amount\":\"1e999999999\"}")) {
+            assertThat(notAllowed(gov.decide(SMALL_APPROVER, taskId, Decision.Kind.APPROVE, null, Json.parse(edits))).forbidden)
+                    .as(edits).isTrue();
+            assertThat(notAllowed(gov.decide(SMALL_APPROVER, taskId, Decision.Kind.EDIT_AND_APPROVE, null, Json.parse(edits)))
+                    .forbidden).as(edits).isTrue();
+        }
+        assertThat(refunds).hasSize(before);
+        // Within the limit an edit still works.
+        assertThat(await(gov.decide(SMALL_APPROVER, taskId, Decision.Kind.APPROVE, null, Json.parse("{\"amount\":60}"))).done()).isTrue();
+        waitUntil(Duration.ofSeconds(5), () -> refunds.size() == before + 1);
+        assertThat(refunds.get(before).path("amount").asInt()).isEqualTo(60);
+    }
+
+    @Test
+    void anAmountSentAsTextCountsAndOneThatCannotBeReadIsNotWithinALimit() {
+        String text = approvalFor("wire-text", Map.of("amount", "500"));
+        assertThat(notAllowed(gov.decide(SMALL_APPROVER, text, Decision.Kind.APPROVE, null, null)).forbidden).isTrue();
+        String words = approvalFor("wire-words", Map.of("amount", "500 EUR"));
+        assertThat(notAllowed(gov.decide(SMALL_APPROVER, words, Decision.Kind.APPROVE, null, null)).forbidden).isTrue();
+        // Without a limit both can be decided, and so can one within it.
+        assertThat(await(gov.decide(ADMIN, text, Decision.Kind.REJECT, "test over", null)).done()).isTrue();
+        assertThat(await(gov.decide(ADMIN, words, Decision.Kind.REJECT, "test over", null)).done()).isTrue();
+        String small = approvalFor("wire-small", Map.of("amount", " 99.50 "));
+        assertThat(await(gov.decide(SMALL_APPROVER, small, Decision.Kind.APPROVE, null, null)).done()).isTrue();
+        String none = approvalFor("wire-none", Map.of("order", "N-1"));
+        assertThat(await(gov.decide(SMALL_APPROVER, none, Decision.Kind.APPROVE, null, null)).done()).isTrue();
     }
 
     /** The targets of the audit entries {@code who} can see, among those written with {@code reason}. */

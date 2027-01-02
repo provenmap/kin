@@ -11,7 +11,6 @@ import com.provenmap.kin.json.Json;
 import com.provenmap.kin.participant.ParticipantId;
 import com.provenmap.kin.workflow.WorkflowStatus;
 
-import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -221,14 +220,18 @@ public final class Governance {
     // Tasks and approvals
     // ------------------------------------------------------------------------------------------------
 
-    /** Decides an approval or task. An approver's amount limit is checked against the call's {@code amount}. */
+    /**
+     * Decides an approval or task. An approver's amount limit is checked against the call's {@code amount} and, when
+     * {@code edits} has one, against that too.
+     */
     public CompletionStage<Outcome> decide(Principal who, String taskId, Decision.Kind kind, String note, JsonNode edits) {
         Decision d = switch (kind) {
             case APPROVE -> edits == null ? Decision.approve(who.id()) : Decision.edit(edits, who.id());
             case REJECT -> Decision.reject(note, who.id());
             default -> new Decision(kind, edits, note, who.id());
         };
-        return taskTarget(taskId).thenCompose(target -> act(who, ControlAction.DECIDE_TASK, target,
+        return taskTarget(taskId).thenApply(t -> t.withDecision(d.data(), d.kind() == Decision.Kind.EDIT_AND_APPROVE))
+                .thenCompose(target -> act(who, ControlAction.DECIDE_TASK, target,
                 note == null ? kind.name().toLowerCase() : note, () -> taskState(taskId),
                 () -> runtime.tasks().decide(taskId, d).thenApply(r -> Outcome.of(r.accepted(), r.message()))));
     }
@@ -680,19 +683,10 @@ public final class Governance {
     private CompletionStage<Target> taskTarget(String taskId) {
         return runtime.tasks().get(taskId).thenCompose(st -> {
             if (st.task() == null) return CompletableFuture.completedFuture(Target.task(taskId, null, null));
-            String role = st.task().role();
-            if (st.task().detailsRef() == null) return CompletableFuture.completedFuture(Target.task(taskId, role, null));
-            return svc.payloads.get(st.task().detailsRef()).thenApply(d -> Target.task(taskId, role,
-                    d.map(Governance::amountIn).orElse(null))).exceptionally(e -> Target.task(taskId, role, null));
+            if (st.task().detailsRef() == null) return CompletableFuture.completedFuture(Target.task(st.task(), null));
+            return svc.payloads.get(st.task().detailsRef()).exceptionally(e -> java.util.Optional.empty())
+                    .thenApply(d -> Target.task(st.task(), d.orElse(null)));
         });
-    }
-
-    static BigDecimal amountIn(JsonNode details) {
-        for (JsonNode n : new JsonNode[] {details.path("args").path("amount"), details.path("amount"),
-                details.path("input").path("amount")}) {
-            if (n.isNumber()) return n.decimalValue();
-        }
-        return null;
     }
 
     private CompletionStage<Target> instanceTarget(String instanceId, String stepKey) {
