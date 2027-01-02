@@ -64,7 +64,7 @@ public final class ConsoleOperations {
         return run(() -> api.home(caller(p)));
     }
 
-    /** Agents, workflows, instances and participants whose id or name contains the text. */
+    /** The agents, workflows, instances, people and robots the principal may see whose id or name contains the text. */
     public CompletionStage<JsonNode> search(Principal p, String text) {
         return run(() -> api.search(caller(p), text == null ? "" : text));
     }

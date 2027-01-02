@@ -55,6 +55,9 @@ class ConsoleTest {
     static ActorTestKit kit;
     static Kin runtime;
     static ServerBinding binding;
+    static final com.provenmap.kin.robot.SimulatedFleet fleet = new com.provenmap.kin.robot.SimulatedFleet(
+            List.of(new com.provenmap.kin.robot.RobotInfo("cart-1", List.of(com.provenmap.kin.participant.Capability.of("carry")), "dock")),
+            Duration.ofMillis(300), null);
     static String base;
     static final AtomicInteger refunds = new AtomicInteger();
     static final List<Notifier.Notice> notices = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -93,6 +96,9 @@ class ConsoleTest {
         });
         runtime = Kin.builder(kit.system())
                 .extension(Governance.extension())
+                .people(new com.provenmap.kin.participant.StaticPersonDirectory(List.of(
+                        new com.provenmap.kin.participant.Person("p-77", "Test Person", List.of(), null))))
+                .fleet(fleet.type(), fleet)
                 .modelGateway(model)
                 .tools(new ToolRegistry().registerAnnotated(new Shop()))
                 .approvalPolicy(new ApprovalPolicy() {
@@ -114,6 +120,7 @@ class ConsoleTest {
                         DevUser.of("pat", "pw-t", RoleGrant.of(ConsoleRole.POLICY_ADMIN)),
                         DevUser.of("rae", "pw-r", RoleGrant.of(ConsoleRole.VIEWER, Scope.agent("refunder"))),
                         DevUser.of("nia", "pw-n", RoleGrant.of(ConsoleRole.VIEWER, Scope.agent("another"))),
+                        DevUser.of("zed", "pw-z"),
                         DevUser.of("wes", "pw-w", RoleGrant.of(ConsoleRole.VIEWER, Scope.workflow("s-mine"))),
                         DevUser.of("oda", "pw-d", RoleGrant.of(ConsoleRole.OPERATOR, Scope.workflow("s-mine"))),
                         DevUser.of("wyn", "pw-y", RoleGrant.of(ConsoleRole.POLICY_ADMIN, Scope.workflow("s-mine")))))
@@ -131,6 +138,7 @@ class ConsoleTest {
     @AfterAll
     static void stop() {
         binding.unbind().toCompletableFuture().join();
+        fleet.stop();
         kit.shutdownTestKit();
     }
 
@@ -662,6 +670,101 @@ class ConsoleTest {
             }
             waitUntil(() -> runtime.tasks().pending(null).toCompletableFuture().join().stream().map(t -> t.task().taskId())
                     .noneMatch(t -> ConsoleOps.ofInstance(t, "sm-1") || ConsoleOps.ofInstance(t, "so-1")));
+        }
+    }
+
+    @Test
+    void peopleAndRobotsAreShownOnHomeAndInSearchOnlyToARoleWithoutAScope() throws Exception {
+        Principal ana = Principal.of("ana", RoleGrant.of(ConsoleRole.ADMIN));
+        var person = com.provenmap.kin.participant.ParticipantId.person("p-77");
+        String spec = "{\"schemaVersion\":\"1\",\"id\":\"s-people\",\"start\":\"review\",\"nodes\":[{\"id\":\"review\",\"type\":\"human\","
+                + "\"role\":\"ops\",\"title\":\"Check it\",\"next\":\"done\"},{\"id\":\"done\",\"type\":\"end\"}]}";
+        assertThat(Governance.of(runtime).publishWorkflow(ana, Json.parse(spec), "test").toCompletableFuture()
+                .get(5, TimeUnit.SECONDS).done()).isTrue();
+        runtime.workflows().start("s-people", "sp-1", Json.object(), com.provenmap.kin.workflow.StartOptions.defaults())
+                .toCompletableFuture().get(5, TimeUnit.SECONDS);
+        try {
+            waitUntil(() -> taskOf("sp-1") != null);
+            assertThat(Governance.of(runtime).reassignTask(ana, taskOf("sp-1"), null, person, "test").toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS).done()).isTrue();
+            runtime.directory().setPresence(person, com.provenmap.kin.participant.Presence.State.AWAY);
+            fleet.goOffline("cart-1");
+
+            // Someone who may see everything gets both, which also shows there is something to hide.
+            User vic = new User().signIn("vic", "pw-v");
+            waitUntil(() -> {
+                try {
+                    JsonNode home = vic.json("api/v1/home");
+                    return home.path("people").toString().contains("Test Person") && home.path("robots").toString().contains("cart-1");
+                } catch (Exception e) {
+                    return false;
+                }
+            });
+            assertThat(vic.json("api/v1/search?q=test%20person").toString()).contains("Test Person").contains("person:p-77");
+            assertThat(vic.json("api/v1/search?q=cart").toString()).contains("robot:cart-1");
+
+            // A scope on an agent, a workflow or a task role covers neither; zed has no role at all.
+            for (String[] who : new String[][]{{"rae", "pw-r"}, {"wes", "pw-w"}, {"finn", "pw-f"}, {"zed", "pw-z"}}) {
+                User u = new User().signIn(who[0], who[1]);
+                JsonNode home = u.json("api/v1/home");
+                assertThat(home.path("people").isArray() && home.path("people").isEmpty()).as(who[0]).isTrue();
+                assertThat(home.path("robots").isArray() && home.path("robots").isEmpty()).as(who[0]).isTrue();
+                for (String q : List.of("test%20person", "p-77", "person", "cart", "robot")) {
+                    assertThat(u.json("api/v1/search?q=" + q).toString()).as(who[0] + " " + q)
+                            .doesNotContain("Test Person").doesNotContain("p-77").doesNotContain("cart-1");
+                }
+            }
+            assertThat(new User().signIn("rae", "pw-r").json("api/v1/search?q=refund").toString()).contains("refunder");
+        } finally {
+            fleet.comeOnline("cart-1");
+            runtime.workflows().cancel("sp-1", "ana", "test over").toCompletableFuture().get(5, TimeUnit.SECONDS);
+            waitUntil(() -> taskOf("sp-1") == null);
+        }
+    }
+
+    /** The open task of a workflow instance, or null. */
+    static String taskOf(String instanceId) {
+        return runtime.tasks().pending(null).toCompletableFuture().join().stream().map(t -> t.task().taskId())
+                .filter(t -> ConsoleOps.ofInstance(t, instanceId)).findFirst().orElse(null);
+    }
+
+    @Test
+    void theLiveFeedSaysWhichPagesChangedAndNamesNothing() throws Exception {
+        assertThat(new User().get("api/v1/stream").statusCode()).isEqualTo(401);
+        User rae = new User().signIn("rae", "pw-r");
+        HttpResponse<java.io.InputStream> feed = rae.http.sendAsync(HttpRequest.newBuilder(URI.create(base + "api/v1/stream")).build(),
+                HttpResponse.BodyHandlers.ofInputStream()).get(10, TimeUnit.SECONDS);
+        assertThat(feed.statusCode()).isEqualTo(200);
+        List<String> events = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Thread reader = Thread.ofVirtual().start(() -> {
+            try (var in = new java.io.BufferedReader(new java.io.InputStreamReader(feed.body(), StandardCharsets.UTF_8))) {
+                for (String line; (line = in.readLine()) != null; ) {
+                    if (line.startsWith("data:") && line.length() > 5) events.add(line.substring(5));
+                }
+            } catch (java.io.IOException e) {
+                // The test closed the feed.
+            }
+        });
+        try {
+            var activity = runtime.services().activity;
+            waitUntil(() -> {
+                // Again each time: the feed may not be listening yet when its response starts.
+                activity.publish("workflow", "secret-order-7", "WorkflowStarted", Json.object().put("workflowId", "secret-flow"));
+                activity.publish("workflow", "secret-order-7", "WorkflowCancelled", Json.object());
+                activity.publish("session", "another|secret-customer-7", "TurnCompleted", Json.object());
+                activity.publish("participant", "person:secret-7", "PresenceChanged", Json.object());
+                String all = String.join("", events);
+                return all.contains("\"workflows\"") && all.contains("\"agents\"") && all.contains("\"participants\"");
+            });
+            for (String event : events) {
+                for (JsonNode change : Json.parse(event)) {
+                    assertThat(change.properties()).extracting(Map.Entry::getKey).as(event).containsExactly("topic");
+                }
+            }
+            assertThat(String.join("", events)).doesNotContain("secret").doesNotContain("another");
+        } finally {
+            feed.body().close();
+            reader.join(5_000);
         }
     }
 

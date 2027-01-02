@@ -238,10 +238,20 @@ public final class Console extends AllDirectives {
                         signedIn(p -> concat(
                                 path("stream", () -> get(() -> completeOK(changes
                                         .groupedWithin(200, Duration.ofMillis(300))
-                                        .map(list -> ServerSentEvent.create(Json.write(Json.mapper().valueToTree(list))))
+                                        .map(list -> ServerSentEvent.create(Json.write(topics(list))))
                                         .keepAlive(Duration.ofSeconds(15), ServerSentEvent::heartbeat), toEventStream()))),
                                 api.routes(p))))),
                 complete(StatusCodes.NOT_FOUND, "Not found")));
+    }
+
+    /**
+     * Which pages have something new, and no more: everyone signed in gets the same feed, whatever their scope. A page
+     * reads what changed through its own request, which checks it.
+     */
+    private static JsonNode topics(List<ConsoleReadModel.Change> changes) {
+        var out = Json.mapper().createArrayNode();
+        changes.stream().map(ConsoleReadModel.Change::topic).distinct().forEach(t -> out.addObject().put("topic", t));
+        return out;
     }
 
     private List<HttpHeader> securityHeaders() {

@@ -32,7 +32,7 @@ export async function api<T = any>(path: string, body?: unknown, method?: string
 /** The outcome every control returns. */
 export type Outcome = { done: boolean; message: string; after?: unknown };
 
-export type Change = { topic: string; id: string; kind: string };
+export type Change = { topic: string };
 type Listener = (changes: Change[]) => void;
 const listeners = new Set<Listener>();
 let source: EventSource | null = null;
